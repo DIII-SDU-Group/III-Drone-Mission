@@ -4,6 +4,7 @@
 
 #include <iii_drone_mission/mission/rosbag_recorder_node/rosbag_recorder_node.hpp>
 #include <iii_drone_mission/mission/rosbag_recorder_node/rosbag_qos_overrides.hpp>
+#include <iii_drone_mission/mission/rosbag_recorder_node/rosbag_record_arguments.hpp>
 #include <iii_drone_mission/mission/rosbag_recorder_node/rosbag_retention.hpp>
 
 #include <algorithm>
@@ -269,21 +270,10 @@ void RosbagRecorderNode::startRecordingCallback(
     }
 
     std::vector<std::string> args = {"ros2", "bag", "record"};
-    if (request->all_topics) {
-        args.push_back("--all-topics");
-    } else {
-        for (const auto & topic : request->topics) {
-            args.push_back(topic);
-        }
-    }
-    if (!exclude_topic_types_.empty()) {
-        args.push_back("--exclude-topic-types");
-        args.insert(args.end(), exclude_topic_types_.begin(), exclude_topic_types_.end());
-    }
-    if (!exclude_regex_.empty()) {
-        args.push_back("--exclude-regex");
-        args.push_back(exclude_regex_);
-    }
+    const auto selection = topicSelectionArguments(request->all_topics,
+        std::vector<std::string>(request->topics.begin(), request->topics.end()),
+        exclude_topic_types_, exclude_regex_);
+    args.insert(args.end(), selection.begin(), selection.end());
     if (!storage_preset_profile_.empty() && storage_preset_profile_ != "none") {
         args.push_back("--storage-preset-profile");
         args.push_back(storage_preset_profile_);
