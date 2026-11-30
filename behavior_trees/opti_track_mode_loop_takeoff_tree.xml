@@ -22,7 +22,7 @@
                  the loop rectangle at the lower altitude. Adapt to the cage
                  here. -->
             <SetBlackboard name="set_takeoff_altitude" output_key="takeoff_altitude" value="1.2"/>
-            <SetBlackboard name="set_corner_a" output_key="corner_a" value="0.6,0.4,1.2"/>
+            <SetBlackboard name="set_corner_a" output_key="corner_a" value="0.4,0.6,1.2"/>
             <SetBlackboard name="set_yaw_zero" output_key="yaw_zero" value="0"/>
 
             <!-- One recording for the whole run. -->

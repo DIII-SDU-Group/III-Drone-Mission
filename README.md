@@ -98,9 +98,9 @@ ends selects `/mission/mission_done_select_mode` (PX4 Hold).
 
 | Mission | Classification | Modes | Flight |
 | --- | --- | --- | --- |
-| `opti-track-hover` | production, default | OT Hover | hold 10 s, climb 0.3 m, return, hover |
+| `opti-track-hover` | production, default | OT Hover | hold 10 s, centre at 1.2 m, climb to 1.5 m, return to 1.2 m, hover |
 | `opti-track-maneuvers` | experimental | OT Maneuvers | centre at 1.2 m, stop-and-go and blended 1 m box, yaw steps, height step to 1.5 m, waypoint path |
-| `opti-track-cycle` | experimental | OT Takeoff, OT Shuttle, OT Land | take off, hover until Proceed, shuttle across the cage, land |
+| `opti-track-cycle` | experimental | OT Takeoff, OT Shuttle, OT Land | take off, hover until Proceed, shuttle across the cage along y, land |
 | `opti-track-mode-loop` | experimental | OT Loop Takeoff, four rectangle modes | take off, then loop stop-and-go and blended laps at 1.2 m and 1.6 m |
 
 `opti-track-hover` is production because the qualified and field-candidate
@@ -108,8 +108,8 @@ catalogs carry no test entries (and no experimental ones unless explicitly
 included), yet need a default for every commissioned onboard profile.
 
 - **opti-track-hover and opti-track-maneuvers**: select them only while the
-  vehicle hovers; the pilot hands over from a steady hover (at least 1.1 m for
-  the hover mission). Their modes may not run disarmed, so the mode executor
+  vehicle hovers; the pilot hands over from a steady hover in the cage. Their
+  modes may not run disarmed, so the mode executor
   activates only while the vehicle is armed and never arms it.
 - **opti-track-cycle**: OT Takeoff takes off unless PX4 reports the vehicle
   airborne, flies to the centre and hovers until the operator calls

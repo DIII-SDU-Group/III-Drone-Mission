@@ -1,6 +1,7 @@
 <root BTCPP_format="4" main_tree_to_execute="OptiTrackCycleShuttle">
-    <!-- OT Shuttle (mission opti-track-cycle): shuttle across the cage and
-         back to the centre, turning to face the direction of travel.
+    <!-- OT Shuttle (mission opti-track-cycle): shuttle across the cage along
+         the world y axis (its longer side) and back to the centre, turning
+         to face the direction of travel.
 
          When OT Takeoff set opti_track.cycle_land_now (no Proceed within
          60 s) the shuttle is skipped and the mission continues with OT Land.
@@ -11,11 +12,12 @@
 
             <!-- Geometry: world frame (metres), yaw in radians. Adapt to the
                  cage here. -->
-            <SetBlackboard name="set_shuttle_positive_end" output_key="shuttle_positive_end" value="0.6,0,1.2"/>
-            <SetBlackboard name="set_shuttle_negative_end" output_key="shuttle_negative_end" value="-0.6,0,1.2"/>
+            <SetBlackboard name="set_shuttle_positive_end" output_key="shuttle_positive_end" value="0,0.6,1.2"/>
+            <SetBlackboard name="set_shuttle_negative_end" output_key="shuttle_negative_end" value="0,-0.6,1.2"/>
             <SetBlackboard name="set_cycle_center" output_key="cycle_center" value="0,0,1.2"/>
             <SetBlackboard name="set_yaw_zero" output_key="yaw_zero" value="0"/>
-            <SetBlackboard name="set_yaw_half" output_key="yaw_half" value="3.1415927"/>
+            <SetBlackboard name="set_yaw_quarter" output_key="yaw_quarter" value="1.5707963"/>
+            <SetBlackboard name="set_yaw_minus_quarter" output_key="yaw_minus_quarter" value="-1.5707963"/>
 
             <!-- Reuses the run's recording (or starts one when this mode is
                  selected directly). -->
@@ -67,9 +69,9 @@
                     />
                 </Sequence>
                 <Sequence name="fly_shuttle">
-                    <Action ID="FlyToPosition" name="fly_to_positive_end" frame_id="world" target_position="{shuttle_positive_end}" target_yaw="{yaw_zero}"/>
+                    <Action ID="FlyToPosition" name="fly_to_positive_end" frame_id="world" target_position="{shuttle_positive_end}" target_yaw="{yaw_quarter}"/>
                     <Action ID="Hover" name="hover_at_positive_end" duration_s="2" sustain_action="true"/>
-                    <Action ID="FlyToPosition" name="fly_to_negative_end" frame_id="world" target_position="{shuttle_negative_end}" target_yaw="{yaw_half}"/>
+                    <Action ID="FlyToPosition" name="fly_to_negative_end" frame_id="world" target_position="{shuttle_negative_end}" target_yaw="{yaw_minus_quarter}"/>
                     <Action ID="Hover" name="hover_at_negative_end" duration_s="2" sustain_action="true"/>
                     <Action ID="FlyToPosition" name="return_to_cycle_center" frame_id="world" target_position="{cycle_center}" target_yaw="{yaw_zero}"/>
                     <Action ID="Hover" name="hover_at_cycle_center" duration_s="3" sustain_action="true"/>

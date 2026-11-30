@@ -1,12 +1,11 @@
 # OptiTrack lab flight basics (opti_track profile; no cable): hold the
-# takeover position, climb 0.3 m, return, then end in
-# /mission/mission_done_select_mode (PX4 Hold).
+# takeover position, fly to the cage centre at 1.2 m, climb to 1.5 m, return
+# to 1.2 m, then end in /mission/mission_done_select_mode (PX4 Hold).
 #
-# Precondition: the pilot hands over from a steady hover at least 1.1 m above
-# the ground. FlyToPosition rejects targets below
+# Precondition: the pilot hands over from a steady hover in the cage. Every
+# target is absolute in the world frame and lies above
 # /control/maneuver_controller/minimum_target_altitude (1.0 m in the real
-# parameter set), and no target of this mission lies below the takeover
-# altitude.
+# parameter set).
 executor_owned_mode: "ot_hover"
 
 entries:

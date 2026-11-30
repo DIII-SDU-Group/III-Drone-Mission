@@ -3,14 +3,17 @@
 #include <atomic>
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <thread>
 #include <vector>
 
@@ -29,6 +32,7 @@
 #include <iii_drone_interfaces/action/cable_landing.hpp>
 #include <iii_drone_interfaces/action/cable_takeoff.hpp>
 #include <iii_drone_interfaces/action/custom_operation.hpp>
+#include <iii_drone_interfaces/msg/maneuver_goal_rejection.hpp>
 #include <iii_drone_interfaces/action/fly_to_object.hpp>
 #include <iii_drone_interfaces/action/fly_to_position.hpp>
 #include <iii_drone_interfaces/action/follow_waypoint_path.hpp>
@@ -339,6 +343,20 @@ public:
             }
         );
 
+        // Why the maneuver controller refused a goal; a refused action goal
+        // carries no reason, so the operator would only see "rejected".
+        goal_rejection_sub_ = node.create_subscription<iii_drone_interfaces::msg::ManeuverGoalRejection>(
+            "/control/maneuver_controller/goal_rejections",
+            rclcpp::QoS(rclcpp::KeepLast(10)).reliable(),
+            [this](const iii_drone_interfaces::msg::ManeuverGoalRejection::SharedPtr msg) {
+                std::lock_guard<std::mutex> lock(goal_rejection_mutex_);
+                recent_goal_rejections_.emplace_back(msg->request_identity, msg->reason);
+                while (recent_goal_rejections_.size() > kRecentGoalRejections) {
+                    recent_goal_rejections_.pop_front();
+                }
+            }
+        );
+
         vehicle_command_pub_ = node.create_publisher<px4_msgs::msg::VehicleCommand>(
             kVehicleCommandTopic,
             rclcpp::QoS(rclcpp::KeepLast(10)).best_effort()
@@ -512,6 +530,12 @@ private:
     std::thread odometry_thread_;
     rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr vehicle_status_sub_;
     rclcpp::Subscription<px4_msgs::msg::ManualControlSetpoint>::SharedPtr manual_control_setpoint_sub_;
+    static constexpr std::size_t kRecentGoalRejections = 16;
+    static constexpr int kGoalRejectionReasonWaitMs = 300;
+    rclcpp::Subscription<iii_drone_interfaces::msg::ManeuverGoalRejection>::SharedPtr goal_rejection_sub_;
+    std::mutex goal_rejection_mutex_;
+    std::deque<std::pair<std::string, std::string>> recent_goal_rejections_;
+    std::set<rclcpp::TimerBase::SharedPtr> pending_rejection_timers_;
     rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr vehicle_command_pub_;
     rclcpp::CallbackGroup::SharedPtr get_reference_callback_group_;
     rclcpp::CallbackGroup::SharedPtr operation_callback_group_;
@@ -1029,7 +1053,7 @@ private:
                     return;
                 }
                 if (!forwarded_goal_handle) {
-                    abortOperation(context, "underlying maneuver goal rejected: " + operation_name);
+                    abortWithGoalRejectionReason(context, operation_name);
                     return;
                 }
                 if (!confirmed) {
@@ -1386,6 +1410,41 @@ private:
             completeTerminal(claim.context);
         });
         return true;
+    }
+
+    std::optional<std::string> goalRejectionReason(const std::string & request_identity) {
+        std::lock_guard<std::mutex> lock(goal_rejection_mutex_);
+        for (auto it = recent_goal_rejections_.rbegin(); it != recent_goal_rejections_.rend(); ++it) {
+            if (it->first == request_identity) {
+                return it->second;
+            }
+        }
+        return std::nullopt;
+    }
+
+    // The controller publishes the reason before it answers the goal, but the
+    // topic and the action response are separate streams: wait briefly for it.
+    void abortWithGoalRejectionReason(const ForwardedOperationContextPtr & context, const std::string & operation_name) {
+        const auto message = [operation_name](const std::optional<std::string> & reason) {
+            return operation_name + " rejected: " + reason.value_or("the maneuver controller refused the goal");
+        };
+        if (const auto reason = goalRejectionReason(context->request_identity)) {
+            abortOperation(context, message(reason));
+            return;
+        }
+        auto timer = std::make_shared<rclcpp::TimerBase::SharedPtr>();
+        *timer = node_.create_wall_timer(
+            std::chrono::milliseconds(kGoalRejectionReasonWaitMs),
+            [this, context, message, timer]() {
+                (*timer)->cancel();
+                abortOperation(context, message(goalRejectionReason(context->request_identity)));
+                std::lock_guard<std::mutex> lock(goal_rejection_mutex_);
+                pending_rejection_timers_.erase(*timer);
+            },
+            operation_callback_group_
+        );
+        std::lock_guard<std::mutex> lock(goal_rejection_mutex_);
+        pending_rejection_timers_.insert(*timer);
     }
 
     bool abortCurrentOperation(const std::string & error) {
