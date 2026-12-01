@@ -207,6 +207,8 @@ void MissionExecutor::Start(
 
     mode_provider_->Register();
 
+    registerMissionSwitchMode();
+
     executor_.add_node(mode_provider_->mode_node());
 
     is_started_ = true;
@@ -259,6 +261,45 @@ void waitForNodeCallbacksIdle(const rclcpp::Node::SharedPtr & node) {
 
 } // namespace
 
+void MissionExecutor::registerMissionSwitchMode() {
+
+    std::weak_ptr<iii_drone::px4::ModeProvider> provider = mode_provider_;
+    const std::string owned_key = mission_specification_->executor_owned_mode();
+
+    mission_switch_mode_ = std::make_shared<iii_drone::px4::MissionSwitchMode>(
+        *mode_provider_->mode_node(),
+        [provider, owned_key]() {
+            auto locked = provider.lock();
+            if (!locked) {
+                return px4_ros2::ModeBase::kModeIDInvalid;
+            }
+            auto mode = locked->GetMode(owned_key);
+            return mode ? mode->id() : px4_ros2::ModeBase::kModeIDInvalid;
+        }
+    );
+
+    // The switch is a convenience next to the GUI's start: without it the
+    // mission still runs, so a refused registration (e.g. another replacer of
+    // PX4's Mission mode) is reported, not fatal.
+    if (!mission_switch_mode_->doRegister()) {
+        RCLCPP_ERROR(
+            node_->get_logger(),
+            "MissionExecutor::Start(): The RC switch's Mission position could not be bound to this mission "
+            "(registering '%s' failed); start the mission from the GUI.",
+            iii_drone::px4::MissionSwitchMode::kName
+        );
+        mission_switch_mode_.reset();
+        return;
+    }
+
+    RCLCPP_INFO(
+        node_->get_logger(),
+        "MissionExecutor::Start(): PX4's Mission mode (the RC switch) starts this mission's owned mode '%s'.",
+        owned_key.c_str()
+    );
+
+}
+
 void MissionExecutor::Stop() {
 
     auto stop = iii_drone::diagnostics::HilTrace::event("mission_executor_stop");
@@ -285,6 +326,10 @@ void MissionExecutor::Stop() {
         );
         waitForNodeCallbacksIdle(mode_node);
     }
+
+    // Unregister it first: PX4 accepts one replacement of its Mission mode,
+    // and the next selected mission registers its own.
+    mission_switch_mode_.reset();
 
     generic_mode_executor_.reset();
     generic_mode_executor_ = nullptr;

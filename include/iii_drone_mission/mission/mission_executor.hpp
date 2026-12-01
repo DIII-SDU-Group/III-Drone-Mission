@@ -47,6 +47,7 @@
 
 #include <iii_drone_mission/px4/modes/mode_provider.hpp>
 #include <iii_drone_mission/px4/mode_executors/generic_mode_executor.hpp>
+#include <iii_drone_mission/px4/modes/mission_switch_mode.hpp>
 
 /*****************************************************************************/
 // PX4:
@@ -152,9 +153,14 @@ namespace mission {
 
         iii_drone::behavior::TreeProvider::SharedPtr tree_provider_;
 
+        void registerMissionSwitchMode();
+
         iii_drone::px4::ModeProvider::SharedPtr mode_provider_;
 
         iii_drone::px4::GenericModeExecutor::SharedPtr generic_mode_executor_;
+
+        // Replaces PX4's Mission mode and starts this mission (the RC switch).
+        std::shared_ptr<iii_drone::px4::MissionSwitchMode> mission_switch_mode_;
 
         rclcpp::Executor & executor_;
 

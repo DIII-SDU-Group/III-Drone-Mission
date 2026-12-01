@@ -1,0 +1,139 @@
+/*****************************************************************************/
+// Includes
+/*****************************************************************************/
+
+#include <iii_drone_mission/px4/modes/mission_switch_mode.hpp>
+
+#include <cmath>
+#include <limits>
+
+using namespace iii_drone::px4;
+
+/*****************************************************************************/
+// Implementation
+/*****************************************************************************/
+
+px4_ros2::ModeBase::Settings MissionSwitchMode::ModeSettings() {
+    return Settings(
+        kName,
+        // Never from the ground: a mission whose first mode may arm would
+        // otherwise take off on a flick of the switch.
+        false,
+        static_cast<px4_ros2::ModeBase::ModeID>(px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_MISSION)
+    );
+}
+
+MissionSwitchMode::MissionSwitchMode(
+    rclcpp::Node & node,
+    std::function<px4_ros2::ModeBase::ModeID()> owned_mode_id
+) : px4_ros2::ModeBase(node, ModeSettings(), "/"),
+    owned_mode_id_(std::move(owned_mode_id)) {
+
+    goto_setpoint_ = std::make_shared<px4_ros2::GotoSetpointType>(*this);
+    local_position_ = std::make_shared<px4_ros2::OdometryLocalPosition>(*this);
+    // It holds a position until PX4 has switched to the mission.
+    modeRequirements().local_position = true;
+
+    vehicle_command_publisher_ = node.create_publisher<px4_msgs::msg::VehicleCommand>(
+        "/fmu/in/vehicle_command",
+        rclcpp::SystemDefaultsQoS()
+    );
+
+}
+
+bool MissionSwitchMode::RequestDue(double since_activation_s, int requests_sent) {
+    if (requests_sent >= kMaxRequests) {
+        return false;
+    }
+    return since_activation_s >= kHandoverDelaySeconds + requests_sent * kRequestRepeatSeconds;
+}
+
+px4_msgs::msg::VehicleCommand MissionSwitchMode::OwnedModeRequest(
+    px4_ros2::ModeBase::ModeID owned_mode_id,
+    uint64_t timestamp_us
+) {
+    px4_msgs::msg::VehicleCommand command{};
+    command.timestamp = timestamp_us;
+    command.command = px4_msgs::msg::VehicleCommand::VEHICLE_CMD_SET_NAV_STATE;
+    command.param1 = static_cast<float>(owned_mode_id);
+    const float unused = std::numeric_limits<float>::quiet_NaN();
+    command.param2 = unused;
+    command.param3 = unused;
+    command.param4 = unused;
+    command.param5 = unused;
+    command.param6 = unused;
+    command.param7 = unused;
+    // 0 addresses whichever system and component PX4 is.
+    command.target_system = 0;
+    command.target_component = 0;
+    command.source_system = 1;
+    command.source_component = 1;
+    command.from_external = true;
+    return command;
+}
+
+void MissionSwitchMode::requestOwnedMode() {
+    const px4_ros2::ModeBase::ModeID owned = owned_mode_id_();
+    if (owned == px4_ros2::ModeBase::kModeIDInvalid) {
+        RCLCPP_WARN(node().get_logger(), "MissionSwitchMode: the mission's owned mode is not registered; holding.");
+        return;
+    }
+    const uint64_t now_us = static_cast<uint64_t>(node().get_clock()->now().nanoseconds() / 1000);
+    vehicle_command_publisher_->publish(OwnedModeRequest(owned, now_us));
+    ++requests_sent_;
+    if (requests_sent_ == 1) {
+        RCLCPP_INFO(node().get_logger(), "MissionSwitchMode: requesting the mission's owned mode %u.",
+                    static_cast<unsigned>(owned));
+    } else if (requests_sent_ == kMaxRequests) {
+        RCLCPP_ERROR(
+            node().get_logger(),
+            "MissionSwitchMode: PX4 did not switch to the mission's owned mode %u after %d requests; "
+            "holding position. Switch to Position or Hold, and check the mission in the GUI.",
+            static_cast<unsigned>(owned), kMaxRequests
+        );
+    }
+}
+
+void MissionSwitchMode::onActivate() {
+
+    hold_position_.reset();
+    hold_heading_.reset();
+    if (local_position_->positionXYValid() && local_position_->positionZValid()) {
+        hold_position_ = local_position_->positionNed();
+        hold_heading_ = local_position_->heading();
+    }
+
+    since_activation_s_ = 0.0;
+    requests_sent_ = 0;
+
+    RCLCPP_INFO(
+        node().get_logger(),
+        "MissionSwitchMode: Mission requested; holding for %.1f s, then starting the selected mission.",
+        kHandoverDelaySeconds
+    );
+
+}
+
+void MissionSwitchMode::onDeactivate() {
+    hold_position_.reset();
+    hold_heading_.reset();
+    since_activation_s_ = 0.0;
+    requests_sent_ = 0;
+}
+
+void MissionSwitchMode::updateSetpoint(float dt_s) {
+
+    if (!hold_position_ && local_position_->positionXYValid() && local_position_->positionZValid()) {
+        hold_position_ = local_position_->positionNed();
+        hold_heading_ = local_position_->heading();
+    }
+    if (hold_position_) {
+        goto_setpoint_->update(*hold_position_, hold_heading_);
+    }
+
+    since_activation_s_ += dt_s;
+    if (RequestDue(since_activation_s_, requests_sent_)) {
+        requestOwnedMode();
+    }
+
+}
