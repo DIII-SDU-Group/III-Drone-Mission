@@ -94,9 +94,6 @@ std::vector<BT::TreeNodeManifest> CustomBehaviorNodeManifests()
         Manifest<InitializeInspectionWaypointsActionNode>("InitializeInspectionWaypoints"),
         Manifest<GetCurrentInspectionWaypointActionNode>("GetCurrentInspectionWaypoint"),
         Manifest<AdvanceInspectionWaypointActionNode>("AdvanceInspectionWaypoint"),
-        Manifest<StartRosbagRecordingActionNode>("StartRosbagRecording"),
-        Manifest<StopRosbagRecordingActionNode>("StopRosbagRecording"),
-        Manifest<RosbagRecordingScopeDecorator>("RosbagRecordingScope"),
         Manifest<StringEqualsConditionNode>("StringEquals"),
         Manifest<RetryUntilSuccessfulOnAbortedDecorator>("RetryUntilSuccessfulOnAborted"),
     };

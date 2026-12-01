@@ -32,3 +32,10 @@ entries:
     mode_name: "OT Land"
     behavior_tree_xml_file: "behavior_trees/opti_track_cycle_land_tree.xml"
     allow_activate_when_disarmed: false
+
+# Recorded on top of the profile recording manifest
+# (config/recording/<profile>.yaml) while this mission runs.
+recording_topics:
+  - "/mission/modes/ot_cycle_takeoff/status"
+  - "/mission/modes/ot_cycle_shuttle/status"
+  - "/mission/modes/ot_cycle_land/status"

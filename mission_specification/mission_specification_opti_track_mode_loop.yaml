@@ -38,3 +38,12 @@ entries:
     behavior_tree_xml_file: "behavior_trees/opti_track_mode_loop_upper_blend_tree.xml"
     allow_activate_when_disarmed: false
     next_mode: "otl_lower_stop"
+
+# Recorded on top of the profile recording manifest
+# (config/recording/<profile>.yaml) while this mission runs.
+recording_topics:
+  - "/mission/modes/otl_takeoff/status"
+  - "/mission/modes/otl_lower_stop/status"
+  - "/mission/modes/otl_upper_stop/status"
+  - "/mission/modes/otl_lower_blend/status"
+  - "/mission/modes/otl_upper_blend/status"

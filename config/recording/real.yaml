@@ -1,0 +1,10 @@
+# Rosbag recording manifest of the real profile. The rosbag recorder records
+# every flight by itself (manual flights, custom operations and missions, see
+# README "Flight recording"); this selects the topics.
+#
+# Every topic, hidden ones included, except image streams: the recorder's
+# exclude_topic_types parameter leaves out the image types, exclude_regex the
+# transport topics (user decision 2026-11-24: images are too large).
+all_topics: true
+include_hidden_topics: true
+exclude_regex: "(/compressed|/compressedDepth|/theora|/zstd)$"

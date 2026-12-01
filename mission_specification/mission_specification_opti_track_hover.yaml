@@ -13,3 +13,8 @@ entries:
     mode_name: "OT Hover"
     behavior_tree_xml_file: "behavior_trees/opti_track_hover_tree.xml"
     allow_activate_when_disarmed: false
+
+# Recorded on top of the profile recording manifest
+# (config/recording/<profile>.yaml) while this mission runs.
+recording_topics:
+  - "/mission/modes/ot_hover/status"

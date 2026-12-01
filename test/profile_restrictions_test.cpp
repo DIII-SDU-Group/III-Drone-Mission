@@ -100,9 +100,8 @@ TEST(ProfileRestrictionsTest, OptiTrackNodeAllowlistNamesRegisteredIIINodes)
         "ApplyPendingIntentUpdates", "BlackboardBool", "BlackboardStringEquals", "FlyToPosition",
         "FollowWaypointPath", "Hover", "LogMessage", "LoopPoint", "ModeExecutorAction",
         "PartitionPointQueue", "QueueHasPoints", "RetryUntilSuccessfulOnAborted",
-        "RosbagRecordingScope", "SetBlackboardBool", "SetBlackboardString", "SplitPointQueue",
-        "StartRosbagRecording", "StopRosbagRecording", "StoreCurrentState", "StringEquals",
-        "VerifyDisarmed", "WaitForPX4Airborne",
+        "SetBlackboardBool", "SetBlackboardString", "SplitPointQueue",
+        "StoreCurrentState", "StringEquals", "VerifyDisarmed", "WaitForPX4Airborne",
     };
     const auto & allowlists = mission::BehaviorNodeAllowlists();
     ASSERT_EQ(allowlists.count("opti_track"), 1U);
@@ -124,7 +123,7 @@ TEST(ProfileRestrictionsTest, AllowedNodesAndBuiltinsPassInEveryTree)
     const auto tree = Tree(
         "<Sequence>"
         "<SetBlackboard output_key=\"target\" value=\"0,0,1.2\"/>"
-        "<Decorator ID=\"RosbagRecordingScope\" recording_id=\"r\">"
+        "<Decorator ID=\"RetryUntilSuccessfulOnAborted\" num_attempts=\"2\">"
         "<Sequence><Action ID=\"FlyToPosition\" frame_id=\"world\" target_position=\"{target}\" target_yaw=\"0\"/>"
         "<Hover duration_s=\"1\"/><SubTree ID=\"Inner\"/></Sequence>"
         "</Decorator>"

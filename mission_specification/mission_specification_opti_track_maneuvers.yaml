@@ -12,3 +12,8 @@ entries:
     mode_name: "OT Maneuvers"
     behavior_tree_xml_file: "behavior_trees/opti_track_maneuvers_tree.xml"
     allow_activate_when_disarmed: false
+
+# Recorded on top of the profile recording manifest
+# (config/recording/<profile>.yaml) while this mission runs.
+recording_topics:
+  - "/mission/modes/ot_maneuvers/status"

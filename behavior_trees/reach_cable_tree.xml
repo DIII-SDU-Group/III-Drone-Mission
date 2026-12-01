@@ -1,15 +1,6 @@
 <root BTCPP_format="4" main_tree_to_execute="ReachCable">
      <BehaviorTree ID="ReachCable">
-        <Decorator
-            ID="RosbagRecordingScope"
-            name="reach_cable_rosbag_recording_scope"
-            all_topics="true"
-            include_hidden_topics="true"
-            owner="reach_cable"
-            stop_timeout_sec="10.0"
-        >
-            <SubTree ID="ReachCableCore"/>
-        </Decorator>
+        <SubTree ID="ReachCableCore"/>
      </BehaviorTree>
 
      <BehaviorTree ID="ReachCableCore">

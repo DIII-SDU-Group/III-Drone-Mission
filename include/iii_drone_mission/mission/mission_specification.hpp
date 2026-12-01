@@ -98,12 +98,16 @@ namespace mission {
         std::vector<mission_specification_entry_t> entries() const;
         std::vector<std::string> mode_keys() const;
         std::vector<mission_intent_service_t> intent_services() const;
+        // Topics the rosbag recorder adds to the profile's recording manifest
+        // while this mission runs (optional recording_topics list).
+        const std::vector<std::string> & recording_topics() const;
 
         typedef std::shared_ptr<MissionSpecification> SharedPtr;
 
     private:
         std::map<std::string, mission_specification_entry_t> mission_specification_entries_;
         std::vector<mission_intent_service_t> intent_services_;
+        std::vector<std::string> recording_topics_;
 
         std::string executor_owned_mode_;
         MissionCatalog::SharedPtr catalog_;

@@ -16,7 +16,7 @@ std::filesystem::path makeRecording(
 ) {
     const auto directory = root / name;
     std::filesystem::create_directories(directory);
-    std::ofstream(directory / (name + "_0.mcap")) << std::string(bytes, 'x');
+    std::ofstream(directory / (directory.filename().string() + "_0.mcap")) << std::string(bytes, 'x');
     std::ofstream(directory / "metadata.yaml") << "m";
     std::filesystem::last_write_time(
         directory, std::filesystem::file_time_type::clock::now() - std::chrono::seconds(age_s));
@@ -56,7 +56,7 @@ TEST(RosbagRetention, NeverRemovesTheActiveRecording) {
     makeRecording(root, "newer", 1000, 10);
     makeRecording(root, "older", 1000, 50);
 
-    const auto result = pruneRecordings(root, 2000, active);
+    const auto result = pruneRecordings(root, 2000, {active});
 
     EXPECT_TRUE(std::filesystem::exists(active));
     // The active recording already uses the cap: the newest finished one is
@@ -80,5 +80,55 @@ TEST(RosbagRetention, KeepsTheNewestFinishedRecordingLargerThanTheCap) {
     EXPECT_TRUE(std::filesystem::exists(root / "just_stopped"));
     EXPECT_FALSE(std::filesystem::exists(root / "previous"));
     EXPECT_EQ(result.removed, 1u);
+    std::filesystem::remove_all(root);
+}
+
+// Automatic flight recording: <date>/<segment>/<leaf>/. Retention sees the
+// leaves, skips the recordings still being written and removes date and
+// segment directories it leaves empty.
+TEST(RosbagRetention, FindsRecordingsInTheDateSegmentLayout) {
+    const auto root = std::filesystem::temp_directory_path() / "iii_rosbag_retention_nested_test";
+    std::filesystem::remove_all(root);
+    const auto active = makeRecording(root, "2026-12-01/manual/2026-12-01_14-15-02Z", 5000, 1);
+    const auto closing = makeRecording(root, "2026-12-01/opti-track-hover/2026-12-01_14-10-00Z", 5000, 2);
+    makeRecording(root, "2026-12-01/opti-track-hover/2026-12-01_14-00-00Z", 1000, 10);
+    makeRecording(root, "2026-12-01/manual/2026-12-01_13-00-00Z", 1000, 20);
+    makeRecording(root, "2026-11-30/custom-operation/2026-11-30_10-00-00Z", 1000, 30);
+    makeRecording(root, "2026-11-30/manual/2026-11-30_09-00-00Z", 1000, 40);
+    // An older flat recording counts as well.
+    makeRecording(root, "opti_track_hover_20261129_120000", 1000, 50);
+    // A segment directory whose ros2 bag has not created its leaf yet.
+    std::filesystem::create_directories(root / "2026-12-02" / "manual");
+
+    const auto result = pruneRecordings(root, 12000, {active, closing});
+
+    EXPECT_TRUE(std::filesystem::exists(active));
+    EXPECT_TRUE(std::filesystem::exists(closing));
+    EXPECT_TRUE(std::filesystem::exists(root / "2026-12-01/opti-track-hover/2026-12-01_14-00-00Z"));
+    EXPECT_FALSE(std::filesystem::exists(root / "2026-12-01/manual/2026-12-01_13-00-00Z"));
+    EXPECT_FALSE(std::filesystem::exists(root / "opti_track_hover_20261129_120000"));
+    // Every recording of 2026-11-30 went, and with them their directories.
+    EXPECT_FALSE(std::filesystem::exists(root / "2026-11-30"));
+    EXPECT_TRUE(std::filesystem::exists(root / "2026-12-01" / "manual"));
+    // Retention only removes directories its removals emptied.
+    EXPECT_TRUE(std::filesystem::exists(root / "2026-12-02" / "manual"));
+    EXPECT_EQ(result.removed, 4u);
+    std::filesystem::remove_all(root);
+}
+
+TEST(RosbagRetention, DoesNotDescendIntoARecording) {
+    const auto root = std::filesystem::temp_directory_path() / "iii_rosbag_retention_inner_test";
+    std::filesystem::remove_all(root);
+    const auto newest = makeRecording(root, "2026-12-01/manual/2026-12-01_14-15-02Z", 100, 1);
+    // A bag-like file inside a recording is part of it, not another recording.
+    std::filesystem::create_directories(newest / "extra");
+    std::ofstream(newest / "extra" / "inner.mcap") << "x";
+    makeRecording(root, "2026-12-01/manual/2026-12-01_13-00-00Z", 100, 20);
+
+    const auto result = pruneRecordings(root, 150);
+
+    EXPECT_EQ(result.removed, 1u);
+    EXPECT_FALSE(std::filesystem::exists(root / "2026-12-01/manual/2026-12-01_13-00-00Z"));
+    EXPECT_TRUE(std::filesystem::exists(newest / "extra" / "inner.mcap"));
     std::filesystem::remove_all(root);
 }
