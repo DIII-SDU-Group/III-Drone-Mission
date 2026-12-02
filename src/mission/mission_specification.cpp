@@ -117,18 +117,6 @@ MissionSpecification::MissionSpecification(
         }
         intent_services_.push_back(intent_service);
     }
-    if (document.contains("recording_topics")) {
-        const auto & topics = document.at("recording_topics");
-        if (!topics.is_array()) {
-            throw std::runtime_error("resolved mission specification recording_topics is malformed");
-        }
-        for (const auto & topic : topics) {
-            if (!topic.is_string() || topic.get<std::string>().rfind('/', 0) != 0) {
-                throw std::runtime_error("resolved mission specification has an invalid recording topic");
-            }
-            recording_topics_.push_back(topic.get<std::string>());
-        }
-    }
 }
 
 mission_specification_entry_t MissionSpecification::GetMissionSpecificationEntry(const std::string & key) const
@@ -218,11 +206,6 @@ std::vector<std::string> MissionSpecification::mode_keys() const
 std::vector<mission_intent_service_t> MissionSpecification::intent_services() const
 {
     return intent_services_;
-}
-
-const std::vector<std::string> & MissionSpecification::recording_topics() const
-{
-    return recording_topics_;
 }
 
 MissionSpecificationIterator::MissionSpecificationIterator(base_iterator it) : it_(it) {}

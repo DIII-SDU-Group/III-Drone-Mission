@@ -12,9 +12,8 @@
          Stop-and-Go, OT Upper Stop-and-Go, OT Lower Blended and OT Upper
          Blended; the pilot or the ground control ends it with a mode change.
 
-         The rosbag recorder records the whole run as one segment named
-         after the mission (with the mission's recording_topics); the tree
-         does not control recording. -->
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
     <BehaviorTree ID="OptiTrackModeLoopTakeoff">
         <Sequence name="otl_takeoff_sequence">
 

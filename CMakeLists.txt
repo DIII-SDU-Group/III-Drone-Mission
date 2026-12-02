@@ -132,7 +132,6 @@ set(III_DRONE_MISSION_HDRS
 
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/mission_executor.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/overview_gnss_persistence.hpp"
-  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/rosbag_recorder_node/rosbag_recorder_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/pylon_overview_provider_node/pylon_overview_provider_node.hpp"
 
 )
@@ -378,11 +377,6 @@ install(FILES
   DESTINATION "share/${PROJECT_NAME}"
 )
 
-# Rosbag recording manifests, one per runtime profile (rosbag_recorder).
-install(DIRECTORY "${PROJECT_SOURCE_DIR}/config/recording"
-  DESTINATION "share/${PROJECT_NAME}/config"
-)
-
 # Executables:
 function(custom_cpp_target target_name target_sources)
   # Loop over optional arguments and add to target sources:
@@ -442,11 +436,6 @@ custom_cpp_target(powerline_overview_provider
 custom_cpp_target(pylon_overview_provider
   "${PROJECT_SOURCE_DIR}/src/mission/pylon_overview_provider_node/pylon_overview_provider_node.cpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/pylon_overview_provider_node/pylon_overview_provider_node.hpp"
-)
-
-custom_cpp_target(rosbag_recorder
-  "${PROJECT_SOURCE_DIR}/src/mission/rosbag_recorder_node/rosbag_recorder_node.cpp"
-  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/rosbag_recorder_node/rosbag_recorder_node.hpp"
 )
 
 custom_cpp_target(custom_operation
@@ -530,21 +519,6 @@ if(BUILD_TESTING)
   )
   iii_drone_mission_add_isolated_gtest(iii_drone_completion_report_test
     test/completion_report_test.cpp
-  )
-  iii_drone_mission_add_isolated_gtest(iii_drone_rosbag_qos_overrides_test
-    test/rosbag_qos_overrides_test.cpp
-  )
-  iii_drone_mission_add_isolated_gtest(iii_drone_rosbag_retention_test
-    test/rosbag_retention_test.cpp
-  )
-  iii_drone_mission_add_isolated_gtest(iii_drone_rosbag_record_arguments_test
-    test/rosbag_record_arguments_test.cpp
-  )
-  iii_drone_mission_add_isolated_gtest(iii_drone_flight_recorder_policy_test
-    test/flight_recorder_policy_test.cpp
-  )
-  iii_drone_mission_add_isolated_gtest(iii_drone_recording_layout_test
-    test/recording_layout_test.cpp
   )
   iii_drone_mission_add_isolated_gtest(iii_drone_runtime_intent_buffer_test
     test/runtime_intent_buffer_test.cpp
@@ -641,24 +615,6 @@ if(BUILD_TESTING)
   endif()
   if(TARGET iii_drone_completion_report_test)
     target_include_directories(iii_drone_completion_report_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
-  endif()
-  if(TARGET iii_drone_rosbag_qos_overrides_test)
-    target_include_directories(iii_drone_rosbag_qos_overrides_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
-  endif()
-  if(TARGET iii_drone_rosbag_retention_test)
-    target_include_directories(iii_drone_rosbag_retention_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
-  endif()
-  if(TARGET iii_drone_rosbag_record_arguments_test)
-    target_include_directories(iii_drone_rosbag_record_arguments_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
-  endif()
-  if(TARGET iii_drone_flight_recorder_policy_test)
-    target_include_directories(iii_drone_flight_recorder_policy_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
-  endif()
-  if(TARGET iii_drone_recording_layout_test)
-    target_include_directories(iii_drone_recording_layout_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
-    target_link_libraries(iii_drone_recording_layout_test yaml-cpp)
-    target_compile_definitions(iii_drone_recording_layout_test PRIVATE
-      III_DRONE_MISSION_RECORDING_MANIFEST_DIR="${PROJECT_SOURCE_DIR}/config/recording")
   endif()
   if(TARGET iii_drone_runtime_intent_buffer_test)
     target_include_directories(iii_drone_runtime_intent_buffer_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})

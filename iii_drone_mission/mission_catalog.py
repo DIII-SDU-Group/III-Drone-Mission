@@ -471,17 +471,6 @@ def _validate_specification(
                 "valid_modes": sorted(set(valid_modes)),
             }
         )
-    # Topics the rosbag recorder adds to the profile's recording manifest
-    # while this mission runs. Optional: entries without it keep their hash.
-    recording_topics = document.get("recording_topics")
-    if recording_topics is not None and (
-        not isinstance(recording_topics, list)
-        or any(not isinstance(topic, str) or not topic.startswith("/") for topic in recording_topics)
-        or len(set(recording_topics)) != len(recording_topics)
-    ):
-        raise CatalogError(
-            f"mission {registration.catalog_id} recording_topics must be a list of distinct absolute topic names"
-        )
     specification_raw = registration.specification.read_bytes()
     specification = {
         "kind": "mission_specification",
@@ -495,8 +484,6 @@ def _validate_specification(
         "entries": resolved_entries,
         "intent_services": resolved_intents,
     }
-    if recording_topics is not None:
-        resolved_specification["recording_topics"] = list(recording_topics)
     return resolved_specification, [specification, *sorted(tree_assets.values(), key=lambda item: item["logical_name"])]
 
 

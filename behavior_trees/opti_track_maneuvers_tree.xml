@@ -12,8 +12,8 @@
          waypoint lies at least 1.1 m above the ground (FlyToPosition rejects
          targets below /control/maneuver_controller/minimum_target_altitude).
 
-         The rosbag recorder records the run as one segment named after the
-         mission; the tree does not control recording. -->
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
     <BehaviorTree ID="OptiTrackManeuvers">
         <Sequence name="opti_track_maneuvers_sequence">
 

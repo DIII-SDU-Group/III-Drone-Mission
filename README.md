@@ -48,10 +48,6 @@ Each entry can include:
 - `next_mode` (optional)
 - `allow_activate_when_disarmed` (optional)
 
-and, at the top level, `recording_topics` (optional): topics the flight
-recorder adds to the profile's recording manifest while the mission runs (see
-Flight Recording).
-
 The loader expands `~` in behavior-tree paths and defaults omitted optional fields to safe values.
 
 Point-queue ports (for example `FollowWaypointPath` `waypoints`, `LoopPoint`
@@ -94,9 +90,7 @@ frame `world`, yaw is in radians, and no world target lies below 1.1 m
 (FlyToPosition rejects targets below
 `/control/maneuver_controller/minimum_target_altitude`, 1.0 m in the real
 parameter set). Each tree defines its geometry with `SetBlackboard` at the top,
-to adapt to the cage. The flight recorder records each run as one segment
-named after the mission: the opti_track manifest topics plus the mission's
-mode status topics (`recording_topics`). A mission that ends selects
+to adapt to the cage. A mission that ends selects
 `/mission/mission_done_select_mode` (PX4 Hold).
 
 | Mission | Classification | Modes | Flight |
@@ -128,51 +122,10 @@ included), yet need a default for every commissioned onboard profile.
 
 ## Flight Recording
 
-The `rosbag_recorder` node records every flight by itself while III runs, like
-normal logging; nothing starts or stops a recording from outside, and the
-behavior trees have no recording nodes. It runs `ros2 bag record` (MCAP,
-`zstd_fast`, files split hourly) as a subprocess and decides from
-`/fmu/out/vehicle_land_detected`, `/mission/status` and
-`/mission/custom_operation/mode_status` which segment to record:
-
-- a mission is active: segment = its catalog id (e.g. `opti-track-hover`),
-  also on the ground;
-- else a custom operation is active: `custom-operation`;
-- else airborne: `manual`;
-- else nothing. Arming alone records nothing.
-
-Landed counts after 2 s of continuous landed reports, airborne at once. A
-stale or missing input never ends a segment. When the segment changes the
-new bag starts before the old one stops (about a second of overlap, no gap).
-A recorder activated in flight records at once; a `ros2 bag` process that
-dies is restarted for the same segment after 1, 2, 4 ... 10 s.
-
-All flight data on the runtime host lives in a per-profile tree that mirrors
-the ground computer's: `<flight_data_root>/<profile>/rosbags/`, `px4-logs/`
-and `logs/`, with `flight_data_root` = `/home/iii/ws/flight-data` (the
-workspace's `flight-data/`; in the SIM devcontainer that is the host
-checkout's). The profile is always the runtime profile (`sim`, `hil`,
-`opti_track`, `real`; see below), never configured by hand; if it cannot be
-resolved the recorder still records, into `unknown/rosbags/`, and says so in
-the status `error`. Recordings go to
-`<flight_data_root>/<profile>/rosbags/<YYYY-MM-DD>/<segment>/<YYYY-MM-DD_HH-MM-SSZ>[_2]/`,
-all UTC; the path below `rosbags/` is the recording id, and the status
-service's `artifact_root` is that profile's `rosbags/` directory. Each
-recording holds a `segment.yaml`: `segment`, `mission_id`, `flight_id` (the
-start of the flight's first segment), `started_at`, `start_reason`,
-`ended_at`, `end_reason`, `profile` and the recorded `topics`. Retention works
-on the profile's `rosbags/` directory only: it keeps the newest
-`retention_max_bytes` (the newest finished recording always) and removes
-emptied date and segment directories.
-
-Topics come from the profile's manifest, `config/recording/<profile>.yaml`
-(installed to `share/iii_drone_mission/config/recording/`), chosen by the
-runtime profile (`iii_runtime_profile`, else `III_SYSTEM_PROFILE`): `real`,
-`hil` and `sim` record every topic, hidden ones included, but images
-(`exclude_topic_types`, `exclude_regex`); `opti_track` records an explicit
-list of flight-analysis and OptiTrack topics. A mission segment adds the
-mission's `recording_topics`. `/mission/rosbag_recorder/recording_status`
-reports the recorder.
+Mission does not record flights. The system daemon's flight data module
+(Supervision) records every flight, with one topic list per runtime profile
+and no per-mission additions; the behavior trees have no recording nodes. See
+`docs/flight-data.md` in the III-Drone-ros2-ws workspace.
 
 ## Mode Executor Behavior
 
@@ -208,9 +161,6 @@ The package test suite currently validates:
   node registry and world targets at or above 1.1 m
   (`opti_track_missions_test.cpp`)
 - literal waypoint lists, stick takeover and handoff-scoped failsafe deferral
-- the flight recorder: segment rule, landed debounce, hand-over order,
-  recording naming, `segment.yaml`, manifests and mission overlays, and
-  retention in the nested layout
 
 Typical package-only commands:
 

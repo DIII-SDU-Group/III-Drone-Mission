@@ -90,19 +90,3 @@ TEST(MissionSpecificationTest, ExperimentalIdentityRemainsProminent)
     EXPECT_NE(specification.experimental_warning().find("EXPERIMENTAL"), std::string::npos);
 }
 
-// The rosbag recorder adds a mission's recording_topics to the profile's
-// recording manifest while the mission runs; the overlay is optional.
-TEST(MissionSpecificationTest, ExposesTheOptionalRecordingTopicsOverlay)
-{
-    const auto catalog = mission::MissionCatalog::LoadInstalled();
-    const mission::MissionSpecification cycle(
-        catalog, catalog->entryForProfile("opti-track-cycle", "opti_track"), nullptr);
-    EXPECT_EQ(cycle.recording_topics(), (std::vector<std::string>{
-        "/mission/modes/ot_cycle_takeoff/status",
-        "/mission/modes/ot_cycle_shuttle/status",
-        "/mission/modes/ot_cycle_land/status",
-    }));
-    const mission::MissionSpecification inspection(
-        catalog, catalog->entryForProfile("inspection-production", "real"), nullptr);
-    EXPECT_TRUE(inspection.recording_topics().empty());
-}

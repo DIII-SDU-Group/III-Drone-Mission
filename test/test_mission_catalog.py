@@ -325,40 +325,6 @@ def test_duplicate_and_unclassified_specifications_fail(tmp_path: Path):
         _generate(paths)
 
 
-def _entry(paths: dict[str, Path], catalog_id: str) -> dict:
-    catalog = verify_catalog(paths["local"], expected_scope="local")
-    return next(entry for entry in catalog["entries"] if entry["id"] == catalog_id)
-
-
-def test_recording_topics_are_an_optional_overlay_in_the_resolved_specification(tmp_path: Path):
-    paths = _fixture(tmp_path)
-    _generate(paths)
-    plain = _entry(paths, "inspection-production")
-    other = _entry(paths, "inspection-experimental")
-    assert "recording_topics" not in plain["specification"]
-
-    spec = paths["source"] / "mission_specification/production.yaml"
-    spec.write_text(spec.read_text() + "recording_topics:\n  - /mission/modes/inspect/status\n")
-    _generate(paths)
-    overlaid = _entry(paths, "inspection-production")
-    assert overlaid["specification"]["recording_topics"] == ["/mission/modes/inspect/status"]
-    assert overlaid["entry_hash"] != plain["entry_hash"]
-    # Missions without the overlay keep their resolved specification.
-    assert _entry(paths, "inspection-experimental")["specification"] == other["specification"]
-
-
-@pytest.mark.parametrize(
-    "overlay",
-    ["recording_topics: /tf\n", "recording_topics:\n  - tf\n", "recording_topics:\n  - /tf\n  - /tf\n"],
-)
-def test_invalid_recording_topics_fail(tmp_path: Path, overlay: str):
-    paths = _fixture(tmp_path)
-    spec = paths["source"] / "mission_specification/production.yaml"
-    spec.write_text(spec.read_text() + overlay)
-    with pytest.raises(CatalogError, match="recording_topics"):
-        _generate(paths)
-
-
 @pytest.mark.parametrize(
     ("node", "attributes", "message"),
     [

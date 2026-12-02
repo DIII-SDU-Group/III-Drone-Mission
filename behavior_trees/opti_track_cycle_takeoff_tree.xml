@@ -13,9 +13,8 @@
          hover slice ends. Without Proceed it sets opti_track.cycle_land_now: OT
          Shuttle then skips the shuttle and OT Land lands.
 
-         The rosbag recorder records the whole run as one segment named
-         after the mission (with the mission's recording_topics); the tree
-         does not control recording. -->
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
     <BehaviorTree ID="OptiTrackCycleTakeoff">
         <Sequence name="ot_cycle_takeoff_sequence">
 

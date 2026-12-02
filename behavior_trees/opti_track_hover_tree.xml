@@ -12,8 +12,8 @@
          2.6 m cage ceiling at the most. When the sequence ends the mission
          executor selects /mission/mission_done_select_mode (PX4 Hold).
 
-         The rosbag recorder records the run as one segment named after the
-         mission; the tree does not control recording. -->
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
     <BehaviorTree ID="OptiTrackHover">
         <Sequence name="opti_track_hover_sequence">
 
