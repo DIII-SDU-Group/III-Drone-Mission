@@ -5,7 +5,9 @@
 
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -22,10 +24,13 @@
 #include <iii_drone_mission/behavior/action_nodes/cable_takeoff_maneuver_action_node.hpp>
 #include <iii_drone_mission/behavior/action_nodes/inject_fault_action_node.hpp>
 #include <iii_drone_mission/behavior/action_nodes/runtime_intent_action_nodes.hpp>
+#include <iii_drone_mission/behavior/behavior_node_registry.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/battery_recharge_condition_node.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/maneuver_action_status_nodes.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/px4_battery_warning_condition_node.hpp>
 #include <iii_drone_mission/mission/fault_injector.hpp>
+#include <iii_drone_mission/mission/mission_catalog.hpp>
+#include <iii_drone_mission/mission/mission_specification.hpp>
 #include <iii_drone_mission/mission/runtime_intent_buffer.hpp>
 
 using namespace std::chrono_literals;
@@ -499,6 +504,146 @@ TEST_F(ProcessInjector, HaltingAnInjectedLandingDropsTheInjectedAbort)
     EXPECT_EQ(terminal_state, "ACCEPTED");
     EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::FAILURE);
     ASSERT_TRUE(tree.rootBlackboard()->get("terminal_state", terminal_state));
+    EXPECT_EQ(terminal_state, "ACTION_ABORTED");
+}
+
+namespace
+{
+
+// The production reach_cable tree (LandOnCableCoreTree, as installed in the
+// catalog) with every III node a scripted stand-in, except the real
+// CableLanding (aborting by fault injection), StringEquals and
+// RetryUntilSuccessfulOnAborted. Stand-ins succeed unless scripted; ticks
+// are counted by node instance name.
+struct NodeScript
+{
+    std::map<std::string, int> ticks;
+    std::map<std::string, std::function<BT::NodeStatus(int)>> outcome;
+};
+
+class ScriptedNode : public BT::SyncActionNode
+{
+public:
+    ScriptedNode(const std::string & name, const BT::NodeConfig & config, NodeScript * script)
+    : BT::SyncActionNode(name, config), script_(script) {}
+
+    BT::NodeStatus tick() override
+    {
+        const int count = ++script_->ticks[name()];
+        const auto found = script_->outcome.find(name());
+        return found == script_->outcome.end() ? BT::NodeStatus::SUCCESS : found->second(count);
+    }
+
+private:
+    NodeScript * script_;
+};
+
+class PassThroughDecorator : public BT::DecoratorNode
+{
+public:
+    PassThroughDecorator(const std::string & name, const BT::NodeConfig & config)
+    : BT::DecoratorNode(name, config) {}
+
+    BT::NodeStatus tick() override
+    {
+        setStatus(BT::NodeStatus::RUNNING);
+        const BT::NodeStatus status = child_node_->executeTick();
+        if (status != BT::NodeStatus::RUNNING) {
+            resetChild();
+        }
+        return status;
+    }
+};
+
+BT::Tree ProductionLandOnCableTree(
+    BT::BehaviorTreeFactory & factory,
+    NodeScript & script,
+    const std::shared_ptr<rclcpp::Node> & node)
+{
+    for (const auto & manifest : iii_drone::behavior::CustomBehaviorNodeManifests()) {
+        const auto & id = manifest.registration_ID;
+        if (id == "CableLanding" || id == "StringEquals" || id == "RetryUntilSuccessfulOnAborted") {
+            continue;
+        }
+        if (manifest.type == BT::NodeType::ACTION || manifest.type == BT::NodeType::CONDITION) {
+            factory.registerBuilder(manifest, [&script](const std::string & name, const BT::NodeConfig & config) {
+                return std::make_unique<ScriptedNode>(name, config, &script);
+            });
+        } else if (manifest.type == BT::NodeType::DECORATOR) {
+            factory.registerBuilder(manifest, [](const std::string & name, const BT::NodeConfig & config) {
+                return std::make_unique<PassThroughDecorator>(name, config);
+            });
+        }
+    }
+    BT::RosNodeParams params(node, "/fault_injection_test/no_cable_landing_server");
+    params.server_timeout = 100ms;
+    params.wait_for_server_timeout = 100ms;
+    factory.registerNodeType<iii_drone::behavior::CableLandingManeuverActionNode>(
+        "CableLanding", params, iii_drone::control::maneuver::ManeuverReferenceClient::SharedPtr());
+    factory.registerNodeType<iii_drone::behavior::StringEqualsConditionNode>("StringEquals");
+    factory.registerNodeType<iii_drone::behavior::RetryUntilSuccessfulOnAbortedDecorator>(
+        "RetryUntilSuccessfulOnAborted");
+
+    const auto catalog = iii_drone::mission::MissionCatalog::LoadInstalled();
+    const iii_drone::mission::MissionSpecification specification(
+        catalog, catalog->entryForProfile("inspection-production", "real"), nullptr);
+    factory.registerBehaviorTreeFromFile(
+        specification.GetMissionSpecificationEntry("reach_cable").behavior_tree_xml_file);
+
+    auto blackboard = BT::Blackboard::create();
+    blackboard->set("target_cable_id", 1);
+    return factory.createTree("LandOnCableCoreTree", blackboard);
+}
+
+}  // namespace
+
+// An aborted landing runs one CableTakeoff retry. If the next attempt then
+// fails before its own CableLanding (here: the alignment FlyToPosition), the
+// earlier attempt's ACTION_ABORTED must not run a second CableTakeoff (an
+// extra 1.5 m descent) nor count as a retryable abort.
+TEST_F(ProcessInjector, ReachCableRetryDoesNotReactToAnEarlierAttemptsAbort)
+{
+    auto node = std::make_shared<rclcpp::Node>("fault_injection_reach_cable_stale_abort_test");
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["fly_to_position"] = [](int count) {
+        return count == 1 ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    };
+    script.outcome["verify_gripper_closed_after_landing_failure"] = [](int) { return BT::NodeStatus::FAILURE; };
+    auto tree = ProductionLandOnCableTree(factory, script, node);
+
+    ArmInMode(Spec(FaultKind::CableLandingAborted, "reach_cable", 60.0, 0.0, 1));
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+
+    EXPECT_FALSE(FaultInjector::Instance().AnyArmed());  // the one abort was reported
+    EXPECT_EQ(script.ticks["fly_to_position"], 2);
+    EXPECT_EQ(script.ticks["cable_takeoff_retry"], 1);
+    EXPECT_EQ(script.ticks["hover_on_cable"], 0);
+    std::string terminal_state;
+    ASSERT_TRUE(tree.rootBlackboard()->get("landing_terminal_state", terminal_state));
+    EXPECT_EQ(terminal_state, "NOT_STARTED");
+}
+
+// Every aborted landing gets exactly its own CableTakeoff retry, up to the
+// three-attempt limit of the production tree.
+TEST_F(ProcessInjector, ReachCableRunsOneTakeoffPerAbortedLandingUpToTheLimit)
+{
+    auto node = std::make_shared<rclcpp::Node>("fault_injection_reach_cable_abort_limit_test");
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["verify_gripper_closed_after_landing_failure"] = [](int) { return BT::NodeStatus::FAILURE; };
+    auto tree = ProductionLandOnCableTree(factory, script, node);
+
+    ArmInMode(Spec(FaultKind::CableLandingAborted, "reach_cable", 60.0, 0.0, 4));
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+
+    EXPECT_EQ(FaultInjector::Instance().ArmedCount(), 1U);  // the fourth abort was never needed
+    EXPECT_EQ(script.ticks["fly_to_position"], 3);
+    EXPECT_EQ(script.ticks["gripper_command_close"], 3);
+    EXPECT_EQ(script.ticks["cable_takeoff_retry"], 3);
+    EXPECT_EQ(script.ticks["hover_on_cable"], 0);
+    std::string terminal_state;
+    ASSERT_TRUE(tree.rootBlackboard()->get("landing_terminal_state", terminal_state));
     EXPECT_EQ(terminal_state, "ACTION_ABORTED");
 }
 

@@ -212,6 +212,16 @@
                 >
                     <Fallback name="landing_maneuver_fallback">
                         <Sequence name="landing_attempt_sequence">
+                            <!-- Each attempt reacts only to its own landing
+                                 result: an ACTION_ABORTED left by an earlier
+                                 attempt must not run another CableTakeoff
+                                 retry when this attempt fails before its
+                                 CableLanding. -->
+                            <Script
+                                name="reset_landing_terminal_state_for_attempt"
+                                code="landing_terminal_state := 'NOT_STARTED'"
+                            />
+
                             <RetryUntilSuccessful name="recover_until_live_cable_yaw_settles" num_attempts="3">
                                 <Fallback name="live_cable_yaw_with_perception_recovery">
                                     <Sequence name="acquire_stable_live_cable_yaw">
