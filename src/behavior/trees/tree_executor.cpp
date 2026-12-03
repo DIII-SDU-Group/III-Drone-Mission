@@ -703,6 +703,25 @@ void TreeExecutor::registerNodes() {
         BT::RosNodeParams params;
 
         params.nh = node;
+        params.default_port_value = "/fmu/out/battery_status";
+
+        factory_.registerNodeType<PX4BatteryWarningConditionNode>(
+            "PX4BatteryWarning",
+            params
+        );
+    }
+
+    {
+        factory_.registerNodeType<InjectFaultActionNode>(
+            "InjectFault",
+            node
+        );
+    }
+
+    {
+        BT::RosNodeParams params;
+
+        params.nh = node;
         params.default_port_value = "/perception/pl_mapper/powerline";
 
         factory_.registerNodeType<GetGripperAlignmentYawConditionNode>(

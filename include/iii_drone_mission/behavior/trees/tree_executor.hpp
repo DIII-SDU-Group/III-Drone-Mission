@@ -62,6 +62,7 @@
 #include <iii_drone_mission/behavior/action_nodes/split_point_queue_action_node.hpp>
 #include <iii_drone_mission/behavior/action_nodes/partition_point_queue_action_node.hpp>
 #include <iii_drone_mission/behavior/action_nodes/mission_origin_nodes.hpp>
+#include <iii_drone_mission/behavior/action_nodes/inject_fault_action_node.hpp>
 
 #include <iii_drone_mission/behavior/condition_nodes/verify_powerline_detected_condition_node.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/select_target_line_condition_node.hpp>
@@ -73,6 +74,7 @@
 #include <iii_drone_mission/behavior/condition_nodes/get_gripper_alignment_yaw_condition_node.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/maneuver_action_status_nodes.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/battery_recharge_condition_node.hpp>
+#include <iii_drone_mission/behavior/condition_nodes/px4_battery_warning_condition_node.hpp>
 
 #include <iii_drone_mission/behavior/port_types.hpp>
 #include <iii_drone_mission/mission/runtime_intent_buffer.hpp>

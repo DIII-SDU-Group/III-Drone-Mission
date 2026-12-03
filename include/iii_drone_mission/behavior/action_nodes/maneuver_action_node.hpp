@@ -62,6 +62,12 @@ namespace behavior {
         BT::NodeStatus tick() override;
 
         /**
+         * @brief Halts the goal; an injected abort (fault-* missions) that
+         * sent no goal only ends.
+         */
+        void halt() override;
+
+        /**
          * @brief Builds and stamps a native request identity before dispatch.
          */
         bool setGoal(typename ActionT::Goal & goal) override final;
@@ -128,6 +134,15 @@ namespace behavior {
         // has not yet received its goal-acceptance callback.
         bool goal_handoff_pending_ = false;
         mutable bool successful_result_ownership_failed_ = false;
+
+        // Fault injection (fault-* missions only): an injected CableLanding
+        // abort reported ACCEPTED without sending a goal and reports
+        // ACTION_ABORTED on the next tick.
+        bool injected_abort_pending_ = false;
+
+        /// The result of an injected fault instead of a dispatch, if one is
+        /// armed for this maneuver in the active mode.
+        std::optional<BT::NodeStatus> injectFaultInsteadOfDispatch();
 
         // Generated once per successful goal build, before ROS dispatch.
         // The client retains the identity after a matching stream commits.

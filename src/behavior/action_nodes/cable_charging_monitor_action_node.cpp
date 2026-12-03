@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/action_nodes/cable_charging_monitor_action_node.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 
 using namespace iii_drone::behavior;
 using namespace iii_drone::configuration;
@@ -121,7 +122,16 @@ NodeStatus CableChargingMonitorActionNode::evaluateChargingState() {
         return NodeStatus::RUNNING;
     }
 
-    const auto charger_status = charger_status_.latest();
+    auto charger_status = charger_status_.latest();
+    // Fault injection (fault-* missions only; nothing is armed otherwise).
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed() && injector.Take(iii_drone::mission::FaultKind::ChargerStatusMissing)) {
+        RCLCPP_WARN_THROTTLE(
+            node_->get_logger(), *node_->get_clock(), 5000,
+            "FAULT INJECTION charger_status_missing: the charger status is withheld"
+        );
+        charger_status.reset();
+    }
     if (!charger_status) {
         RCLCPP_WARN_THROTTLE(
             node_->get_logger(),

@@ -40,6 +40,7 @@ def _node_contract(path: Path, *, allowlists: dict[str, list[str]] | None = None
         "nodes": [
             {"builtin": True, "id": "Sequence", "ports": [], "type": "CONTROL"},
             action("CableLanding"),
+            action("InjectFault"),
             action("TestAction"),
         ],
         "profile_node_allowlists": {"opti_track": ["TestAction"]} if allowlists is None else allowlists,
@@ -558,3 +559,64 @@ def test_declared_capabilities_reach_the_resolved_specification(tmp_path: Path):
 
     assert by_id["inspection-production"]["specification"]["required_capabilities"] == ["payload", "perception"]
     assert by_id["inspection-experimental"]["specification"]["required_capabilities"] == []
+
+
+def _fault_registrations(paths: dict[str, Path], line: str) -> None:
+    source = paths["source"]
+    # Every specification in the source must be registered.
+    (source / "mission_specification/experimental.yaml").unlink()
+    (source / "mission_specification/test.yaml").unlink()
+    _tree(source / "behavior_trees/fault.xml", node="InjectFault")
+    _spec(source / "mission_specification/fault.yaml", "behavior_trees/fault.xml")
+    paths["registrations"].write_text(
+        "inspection-production\t"
+        f"{source / 'mission_specification/production.yaml'}\tproduction\tactive\t"
+        "hil,opti_track,real,sim\thil,opti_track,real,sim\n"
+        + line.format(spec=source / "mission_specification/fault.yaml")
+    )
+
+
+def test_a_fault_mission_may_inject_faults(tmp_path: Path):
+    paths = _fixture(tmp_path)
+    _fault_registrations(paths, "fault-exercise\t{spec}\texperimental\tactive\thil,real,sim\t\n")
+
+    _generate(paths)
+    by_id = {entry["id"]: entry for entry in verify_catalog(paths["local"], expected_scope="local")["entries"]}
+    assert "fault-exercise" in by_id
+    qualified = {entry["id"] for entry in verify_catalog(paths["qualified"], expected_scope="qualified")["entries"]}
+    assert "fault-exercise" not in qualified
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        (
+            "inspection-experimental\t{spec}\texperimental\tactive\thil,real,sim\t\n",
+            r"uses InjectFault .*available only in fault-\* missions",
+        ),
+        ("fault-exercise\t{spec}\tproduction\tactive\thil,real,sim\t\n", "must be experimental or test"),
+        ("fault-exercise\t{spec}\texperimental\tactive\thil,real,sim\tsim\n", "must not be a profile default"),
+        ("fault-exercise\t{spec}\texperimental\tactive\thil,opti_track,sim\t\n", "opti_track"),
+    ],
+)
+def test_fault_injection_is_confined_to_fault_missions(tmp_path: Path, line: str, message: str):
+    paths = _fixture(tmp_path)
+    _fault_registrations(paths, line)
+
+    with pytest.raises(CatalogError, match=message):
+        _generate(paths)
+
+
+def test_a_fault_mission_must_inject_a_fault(tmp_path: Path):
+    paths = _fixture(tmp_path)
+    source = paths["source"]
+    paths["registrations"].write_text(
+        "inspection-production\t"
+        f"{source / 'mission_specification/production.yaml'}\tproduction\tactive\t"
+        "hil,opti_track,real,sim\thil,opti_track,real,sim\n"
+        f"fault-nothing\t{source / 'mission_specification/experimental.yaml'}\texperimental\tactive\thil,real,sim\t\n"
+    )
+    (source / "mission_specification/test.yaml").unlink()
+
+    with pytest.raises(CatalogError, match="injects no fault"):
+        _generate(paths)

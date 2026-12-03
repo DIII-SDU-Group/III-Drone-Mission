@@ -1,6 +1,6 @@
 {
   "schema": "iii.mission-registrations/v1",
-  "note": "Mission catalog registrations, read by CMake (iii_register_missions_from_json) and by iii deploy missions. OptiTrack missions are registered for sim and hil too so they can be qualified there; missions registered for opti_track may use only the opti_track behavior-node allowlist (profile_restrictions.cpp). opti-track-hover is production because a commissioned onboard profile needs exactly one default in the qualified and field-candidate catalogs, which carry no test entries. The field-* flight-basics missions are the outdoor counterparts of the OptiTrack missions: registered for real, sim and hil, experimental (so the local and field-candidate catalogs carry them; the real default stays inspection-production), and they declare no required capabilities, so they run when payload, perception or overview entities are missing.",
+  "note": "Mission catalog registrations, read by CMake (iii_register_missions_from_json) and by iii deploy missions. OptiTrack missions are registered for sim and hil too so they can be qualified there; missions registered for opti_track may use only the opti_track behavior-node allowlist (profile_restrictions.cpp). opti-track-hover is production because a commissioned onboard profile needs exactly one default in the qualified and field-candidate catalogs, which carry no test entries. The field-* flight-basics missions are the outdoor counterparts of the OptiTrack missions: registered for real, sim and hil, experimental (so the local and field-candidate catalogs carry them; the real default stays inspection-production), and they declare no required capabilities, so they run when payload, perception or overview entities are missing. The fault-* missions are the fallback exercises of the inspection mission (field test P4): their first mode arms software faults (InjectFault) and hands over to the production modes; only fault-* missions may inject faults, and they are experimental, never a default and never opti_track (mission_catalog.py). field-endurance-hover is the F9 endurance hover and powerline-approach-experimental the P2 approach without contact.",
   "missions": [
     {
       "id": "inspection-production",
@@ -165,6 +165,138 @@
       "status": "active",
       "profiles": [
         "sim"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "field-endurance-hover",
+      "specification": "mission_specification/mission_specification_field_endurance_hover.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "powerline-approach-experimental",
+      "specification": "mission_specification/mission_specification_powerline_approach.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-start-state-retry",
+      "specification": "mission_specification/mission_specification_fault_start_state_retry.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-battery-topic-missing",
+      "specification": "mission_specification/mission_specification_fault_battery_topic_missing.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-battery-low-recharge",
+      "specification": "mission_specification/mission_specification_fault_battery_low_recharge.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-manual-recharge",
+      "specification": "mission_specification/mission_specification_fault_manual_recharge.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-charger-status-missing",
+      "specification": "mission_specification/mission_specification_fault_charger_status_missing.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-powerline-not-detected",
+      "specification": "mission_specification/mission_specification_fault_powerline_not_detected.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-cable-yaw-unsettled",
+      "specification": "mission_specification/mission_specification_fault_cable_yaw_unsettled.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-cable-landing-abort",
+      "specification": "mission_specification/mission_specification_fault_cable_landing_abort.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-cable-takeoff-retry",
+      "specification": "mission_specification/mission_specification_fault_cable_takeoff_retry.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
       ],
       "default_for": []
     }

@@ -99,6 +99,8 @@ std::vector<BT::TreeNodeManifest> CustomBehaviorNodeManifests()
         Manifest<AdvanceInspectionWaypointActionNode>("AdvanceInspectionWaypoint"),
         Manifest<StringEqualsConditionNode>("StringEquals"),
         Manifest<RetryUntilSuccessfulOnAbortedDecorator>("RetryUntilSuccessfulOnAborted"),
+        Manifest<PX4BatteryWarningConditionNode>("PX4BatteryWarning"),
+        Manifest<InjectFaultActionNode>("InjectFault"),
     };
     std::sort(
         manifests.begin(),

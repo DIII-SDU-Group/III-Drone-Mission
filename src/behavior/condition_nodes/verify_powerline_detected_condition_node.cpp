@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/condition_nodes/verify_powerline_detected_condition_node.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 #include <iii_drone_mission/behavior/powerline_geometry.hpp>
 
 #include <limits>
@@ -319,6 +320,21 @@ NodeStatus VerifyPowerlineDetectedConditionNode::onTick(const std::shared_ptr<ii
     if (!last_msg) {
         setOutput("n_lines", 0);
         return NodeStatus::FAILURE;
+    }
+
+    // Fault injection (fault-* missions only; nothing is armed otherwise).
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed()) {
+        if (const auto effect = injector.Take(iii_drone::mission::FaultKind::PowerlineNotDetected)) {
+            RCLCPP_WARN(
+                node_ptr_->get_logger(),
+                "FAULT INJECTION powerline_not_detected: %s: reporting the line as not detected (%d)",
+                name().c_str(),
+                effect->effect_number
+            );
+            setOutput("n_lines", 0);
+            return NodeStatus::FAILURE;
+        }
     }
 
     unsigned int required_n_lines;

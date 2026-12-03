@@ -41,6 +41,7 @@ const std::vector<std::string> kFieldMissions = {
     "field-maneuvers",
     "field-cycle",
     "field-mode-loop",
+    "field-endurance-hover",
 };
 
 struct Target
@@ -268,7 +269,7 @@ TEST(FieldMissionsTest, EveryTargetIsAModestOffsetFromTheMissionOrigin)
             EXPECT_LE(local[2], 4.0F + 1e-4F) << target.node;
             EXPECT_LE(std::hypot(local[0], local[1]), 2.5F + 1e-4F) << target.node;
         }
-        const bool takes_off = id == "field-cycle" || id == "field-mode-loop";
+        const bool takes_off = id == "field-cycle" || id == "field-mode-loop" || id == "field-endurance-hover";
         EXPECT_EQ(takeoffs, takes_off ? std::vector<float>{3.0F} : std::vector<float>{});
     }
 }
@@ -306,6 +307,20 @@ TEST(FieldMissionsTest, ManeuversStepTheYawRelativeToTheStartHeading)
     EXPECT_NEAR(std::fabs(yaw_steps[1]), kPi, 1e-4F);
     EXPECT_NEAR(yaw_steps[2], -kPi / 2.0F, 1e-4F);
     EXPECT_NEAR(yaw_steps[3], 0.0F, 1e-4F);
+}
+
+TEST(FieldMissionsTest, EnduranceHoversStraightAboveTheTakeoffPointThenLands)
+{
+    const auto catalog = mission::MissionCatalog::LoadInstalled();
+    std::vector<float> takeoffs;
+    const auto targets = FlyMission(catalog, "field-endurance-hover", &takeoffs);
+    ASSERT_EQ(targets.size(), 1U);
+    const point_t local = InOriginFrame(targets.front().position);
+    EXPECT_NEAR(local[0], 0.0F, 1e-4F);
+    EXPECT_NEAR(local[1], 0.0F, 1e-4F);
+    EXPECT_NEAR(local[2], 3.0F, 1e-4F);
+    EXPECT_LT(YawDifference(targets.front().yaw, kOriginYaw), 1e-4F);
+    EXPECT_EQ(takeoffs, (std::vector<float>{3.0F}));
 }
 
 TEST(FieldMissionsTest, CycleTakesOffToThreeMetresAndShuttlesAlongTheStartHeading)

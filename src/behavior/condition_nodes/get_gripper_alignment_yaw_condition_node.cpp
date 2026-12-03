@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/condition_nodes/get_gripper_alignment_yaw_condition_node.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -67,6 +68,20 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
     if (!last_msg) {
         RCLCPP_DEBUG(node_->get_logger(), "GetGripperAlignmentYawConditionNode::onTick(): No powerline message received.");
         return NodeStatus::FAILURE;
+    }
+
+    // Fault injection (fault-* missions only; nothing is armed otherwise):
+    // the live cable yaw does not settle.
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed()) {
+        if (injector.Take(iii_drone::mission::FaultKind::CableYawUnsettled)) {
+            RCLCPP_WARN_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 2000,
+                "FAULT INJECTION cable_yaw_unsettled: the live cable yaw is reported as not settled"
+            );
+            resetSettlingState();
+            return NodeStatus::FAILURE;
+        }
     }
 
     if (last_msg->lines.size() == 0) {

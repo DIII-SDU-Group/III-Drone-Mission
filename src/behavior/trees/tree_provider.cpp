@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/trees/tree_provider.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 using namespace iii_drone::behavior;
 using namespace iii_drone::mission;
 using namespace iii_drone::configuration;
@@ -127,6 +128,10 @@ TreeProvider::TreeProvider(
     mission_specification_(mission_specification),
     runtime_intent_buffer_(runtime_intent_buffer)
 {
+    // Fault injection (fault-* missions only) follows the selected mission.
+    FaultInjector::Instance().SetPermittedMission(
+        mission_specification_ ? mission_specification_->catalog_id() : std::string()
+    );
     auto set_logger_level = [this](int severity) {
         const rcutils_ret_t ret = rcutils_logging_set_logger_level(this->get_logger().get_name(), severity);
         if (ret != RCUTILS_RET_OK) {
@@ -210,6 +215,8 @@ void TreeProvider::Cleanup() {
 
     RCLCPP_INFO(get_logger(), "TreeProvider::Cleanup(): Cleaning up.");
 
+    clearFaultInjection("tree provider cleanup");
+
     for (auto it = tree_executors_.begin(); it != tree_executors_.end(); ++it) {
 
         it->second->Deinitialize();
@@ -246,6 +253,8 @@ void TreeProvider::SetMissionSpecification(
     }
 
     mission_specification_ = mission_specification;
+
+    FaultInjector::Instance().SetPermittedMission(mission_specification_->catalog_id());
 
 }
 
@@ -290,9 +299,26 @@ void TreeProvider::ClearGlobalBlackboard(const std::string & reason) {
     if (runtime_intent_buffer_) {
         runtime_intent_buffer_->Clear();
     }
+
+    // Every end of a run comes here (completion, failure, Hold or any other
+    // Mission Exit, deactivation): no injected fault outlives its run.
+    clearFaultInjection(reason);
+}
+
+void TreeProvider::clearFaultInjection(const std::string & reason) {
+    const std::size_t cleared = FaultInjector::Instance().ClearAll();
+    if (cleared > 0) {
+        RCLCPP_WARN(
+            get_logger(),
+            "FAULT INJECTION cleared: %zu armed fault(s) removed (%s)",
+            cleared,
+            reason.c_str()
+        );
+    }
 }
 
 void TreeProvider::BeginModeActivation(const std::string & mode_key) {
+    FaultInjector::Instance().SetActiveMode(mode_key);
     if (!runtime_intent_buffer_) {
         return;
     }

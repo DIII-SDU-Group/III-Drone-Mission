@@ -14,9 +14,11 @@
 #include <iii_drone_interfaces/action/hover_on_cable.hpp>
 #include <iii_drone_core/diagnostics/hil_trace.hpp>
 #include <iii_drone_mission/mission/mission_exit.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 
 #include <atomic>
 #include <iomanip>
+#include <type_traits>
 #include <sstream>
 #include <stdexcept>
 
@@ -126,8 +128,68 @@ ManeuverActionNode<ActionT>::ManeuverActionNode(
 }
 
 template <typename ActionT>
+std::optional<BT::NodeStatus> ManeuverActionNode<ActionT>::injectFaultInsteadOfDispatch() {
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (!injector.AnyArmed() || iii_drone::mission::missionExitClosedDispatch()) {
+        return std::nullopt;
+    }
+    if constexpr (std::is_same_v<ActionT, iii_drone_interfaces::action::CableLanding>) {
+        if (injector.Take(iii_drone::mission::FaultKind::CableLandingAborted)) {
+            // As a landing Core accepted and then aborted, without the
+            // landing: no goal is sent and the vehicle keeps its hover.
+            RCLCPP_WARN(
+                node_ptr_->get_logger(),
+                "FAULT INJECTION cable_landing_aborted: %s: not sending the landing goal, reporting it "
+                "accepted and then aborted",
+                name_.c_str()
+            );
+            ManeuverActionNode<ActionT>::setOutput("terminal_state", std::string("ACCEPTED"));
+            injected_abort_pending_ = true;
+            return BT::NodeStatus::RUNNING;
+        }
+    }
+    if constexpr (std::is_same_v<ActionT, iii_drone_interfaces::action::CableTakeoff>) {
+        if (injector.Take(iii_drone::mission::FaultKind::CableTakeoffRejected)) {
+            RCLCPP_WARN(
+                node_ptr_->get_logger(),
+                "FAULT INJECTION cable_takeoff_rejected: %s: not sending the take-off goal, reporting it "
+                "rejected by the server",
+                name_.c_str()
+            );
+            ManeuverActionNode<ActionT>::setOutput("terminal_state", std::string("GOAL_REJECTED_BY_SERVER"));
+            return BT::NodeStatus::FAILURE;
+        }
+    }
+    return std::nullopt;
+}
+
+template <typename ActionT>
+void ManeuverActionNode<ActionT>::halt() {
+    if (injected_abort_pending_) {
+        injected_abort_pending_ = false;
+        return;
+    }
+    BT::RosActionNode<ActionT>::halt();
+}
+
+template <typename ActionT>
 BT::NodeStatus ManeuverActionNode<ActionT>::tick() {
+    if (injected_abort_pending_) {
+        injected_abort_pending_ = false;
+        RCLCPP_WARN(
+            node_ptr_->get_logger(),
+            "FAULT INJECTION cable_landing_aborted: %s: reporting ACTION_ABORTED",
+            name_.c_str()
+        );
+        ManeuverActionNode<ActionT>::setOutput("terminal_state", std::string("ACTION_ABORTED"));
+        return BT::NodeStatus::FAILURE;
+    }
     const bool dispatching = this->status() == BT::NodeStatus::IDLE;
+    if (dispatching) {
+        if (const auto injected = injectFaultInsteadOfDispatch()) {
+            return *injected;
+        }
+    }
     return iii_drone::mission::guardMissionDispatch(
         dispatching,
         [this, dispatching]() {

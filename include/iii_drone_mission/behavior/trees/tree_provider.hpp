@@ -96,6 +96,9 @@ namespace behavior {
         typedef std::shared_ptr<TreeProvider> SharedPtr;
 
     private:
+        /// Clears every armed fault of a fault-* mission (FaultInjector).
+        void clearFaultInjection(const std::string & reason);
+
         tf2_ros::Buffer::SharedPtr tf_buffer_;
 
         iii_drone::control::maneuver::ManeuverReferenceClient::SharedPtr maneuver_reference_client_;

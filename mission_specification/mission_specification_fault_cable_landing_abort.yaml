@@ -1,0 +1,56 @@
+# Fault-injection exercise fault-cable-landing-abort (real, sim, hil; experimental):
+# reach cable: every cable landing is reported accepted then aborted without climbing, and the gripper check never sees CLOSED; three attempts, then Hold.
+# 
+# Each attempt flies the real approach (FlyToObject and HoverByObject 1.5 m
+# below the conductor, gripper close command) but sends no landing goal: the
+# landing reports ACCEPTED then ACTION_ABORTED. The abort branch runs the
+# CableTakeoff retry (1.5 m down, or rejected by Core), waits 2 s, and the
+# gripper check fails (injected). After the third abort the mode fails into
+# Hold below the line. No contact; the gripper stays commanded closed: open it
+# from the GUI.
+# 
+# The first mode arms the faults (InjectFault), holds 3 s and hands over to
+# the production modes, whose trees are byte-identical to the production
+# missions'. Start it from a steady hover at the position the cable approach starts from; end it with Hold. Software only; nothing in PX4 changes.
+required_capabilities:
+  - "payload"
+  - "perception"
+  - "overview"
+
+executor_owned_mode: "fault_arm"
+
+intent_services:
+  - service_name: "/mission/cable_charging/stay_on_cable"
+    flag_name: "charging.stay_on_cable"
+    type: "bool"
+    valid_modes:
+      - "cable_charging"
+  - service_name: "/mission/cable_charging/interrupt_recharging_now"
+    flag_name: "charging.interrupt_requested"
+    type: "bool"
+    valid_modes:
+      - "cable_charging"
+
+entries:
+  - key: "fault_arm"
+    mode_name: "Fault Landing Abort"
+    behavior_tree_xml_file: "behavior_trees/fault_cable_landing_abort_arm_tree.xml"
+    allow_activate_when_disarmed: false
+    next_mode: "reach_cable"
+
+  - key: "reach_cable"
+    mode_name: "Reach Cable"
+    behavior_tree_xml_file: "behavior_trees/reach_cable_tree.xml"
+    allow_activate_when_disarmed: true
+    next_mode: "cable_charging"
+
+  - key: "cable_charging"
+    mode_name: "Cable Charging"
+    behavior_tree_xml_file: "behavior_trees/cable_charging_tree.xml"
+    allow_activate_when_disarmed: true
+    next_mode: "leave_cable"
+
+  - key: "leave_cable"
+    mode_name: "Leave Cable"
+    behavior_tree_xml_file: "behavior_trees/leave_cable_tree.xml"
+    allow_activate_when_disarmed: true

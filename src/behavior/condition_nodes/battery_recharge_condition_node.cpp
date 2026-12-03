@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/condition_nodes/battery_recharge_condition_node.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 
 using namespace iii_drone::behavior;
 using namespace iii_drone::configuration;
@@ -121,7 +122,30 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
 
     const rclcpp::Time now = node_->get_clock()->now();
 
-    const auto voltage = battery_voltage_.latest();
+    auto voltage = battery_voltage_.latest();
+    // Fault injection (fault-* missions only; nothing is armed otherwise): a
+    // missing charger voltage, or a fresh low one.
+    bool injected_low_voltage = false;
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed()) {
+        if (injector.Take(iii_drone::mission::FaultKind::BatteryVoltageMissing)) {
+            RCLCPP_WARN_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 5000,
+                "FAULT INJECTION battery_voltage_missing: the charger battery voltage is withheld"
+            );
+            voltage.reset();
+        } else if (const auto effect = injector.Take(iii_drone::mission::FaultKind::BatteryVoltageLow)) {
+            RCLCPP_WARN_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 5000,
+                "FAULT INJECTION battery_voltage_low: reporting %.2f V to the battery check",
+                effect->value
+            );
+            std_msgs::msg::Float32 injected;
+            injected.data = static_cast<float>(effect->value);
+            voltage = decltype(battery_voltage_)::Sample{injected, now, last_voltage_sequence_ + 1};
+            injected_low_voltage = true;
+        }
+    }
     if (voltage && voltage->sequence != last_voltage_sequence_) {
         last_voltage_sequence_ = voltage->sequence;
         stale_failure_count_ = 0;
@@ -195,5 +219,11 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
         threshold_v,
         low_duration_s
     );
+    if (injected_low_voltage) {
+        // The recharge it was armed for starts now; the inspection resumes
+        // on the real voltage.
+        injector.Spend(iii_drone::mission::FaultKind::BatteryVoltageLow);
+        RCLCPP_WARN(node_->get_logger(), "FAULT INJECTION battery_voltage_low: recharge triggered, fault spent");
+    }
     return NodeStatus::SUCCESS;
 }

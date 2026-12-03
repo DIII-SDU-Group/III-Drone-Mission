@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/condition_nodes/store_current_state_condition_node.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 
 using namespace iii_drone::behavior;
 using namespace iii_drone::control;
@@ -37,6 +38,20 @@ BT::NodeStatus StoreCurrentStateConditionNode::onTick(const std::shared_ptr<px4_
     if (!msg) {
         RCLCPP_DEBUG(logger(), "StoreCurrentStateConditionNode::onTick(): Waiting for first vehicle odometry message");
         return BT::NodeStatus::FAILURE;
+    }
+
+    // Fault injection (fault-* missions only; nothing is armed otherwise).
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed()) {
+        if (const auto effect = injector.Take(iii_drone::mission::FaultKind::CurrentStateUnavailable)) {
+            RCLCPP_WARN(
+                logger(),
+                "FAULT INJECTION current_state_unavailable: %s: the vehicle state is withheld (%d)",
+                name().c_str(),
+                effect->effect_number
+            );
+            return BT::NodeStatus::FAILURE;
+        }
     }
 
     RCLCPP_INFO(logger(), "StoreCurrentStateConditionNode::onTick(): Received message");

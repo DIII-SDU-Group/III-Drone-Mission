@@ -1,0 +1,53 @@
+# Fault-injection exercise fault-cable-yaw-unsettled (real, sim, hil; experimental):
+# reach cable: the live cable yaw never settles; three perception recoveries (mapper reset, 30 s hover, re-detection), then Hold below the line.
+# 
+# Below the line GetGripperAlignmentYaw never settles: each of the 3 tries
+# resets the PL mapper, hovers 30 s and re-detects the line; after the third
+# the landing attempt fails before any approach, the gripper check fails, and
+# the mode fails into Hold at the sensing position. No contact.
+# 
+# The first mode arms the faults (InjectFault), holds 3 s and hands over to
+# the production modes, whose trees are byte-identical to the production
+# missions'. Start it from a steady hover at the position the cable approach starts from; end it with Hold. Software only; nothing in PX4 changes.
+required_capabilities:
+  - "payload"
+  - "perception"
+  - "overview"
+
+executor_owned_mode: "fault_arm"
+
+intent_services:
+  - service_name: "/mission/cable_charging/stay_on_cable"
+    flag_name: "charging.stay_on_cable"
+    type: "bool"
+    valid_modes:
+      - "cable_charging"
+  - service_name: "/mission/cable_charging/interrupt_recharging_now"
+    flag_name: "charging.interrupt_requested"
+    type: "bool"
+    valid_modes:
+      - "cable_charging"
+
+entries:
+  - key: "fault_arm"
+    mode_name: "Fault Cable Yaw"
+    behavior_tree_xml_file: "behavior_trees/fault_cable_yaw_unsettled_arm_tree.xml"
+    allow_activate_when_disarmed: false
+    next_mode: "reach_cable"
+
+  - key: "reach_cable"
+    mode_name: "Reach Cable"
+    behavior_tree_xml_file: "behavior_trees/reach_cable_tree.xml"
+    allow_activate_when_disarmed: true
+    next_mode: "cable_charging"
+
+  - key: "cable_charging"
+    mode_name: "Cable Charging"
+    behavior_tree_xml_file: "behavior_trees/cable_charging_tree.xml"
+    allow_activate_when_disarmed: true
+    next_mode: "leave_cable"
+
+  - key: "leave_cable"
+    mode_name: "Leave Cable"
+    behavior_tree_xml_file: "behavior_trees/leave_cable_tree.xml"
+    allow_activate_when_disarmed: true

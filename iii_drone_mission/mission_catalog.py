@@ -64,6 +64,13 @@ NODE_CAPABILITIES = {
     "UpdatePowerlineOverview": "overview",
     "GetPylonOverview": "overview",
 }
+# Fault injection (FaultInjector, src/mission/fault_injector.cpp) is opt-in
+# per mission: only a mission whose ID starts with this prefix may use the
+# fault-injection node, and such a mission is never production, never a
+# profile default and never in the restricted opti_track profile.
+FAULT_INJECTION_NODE = "InjectFault"
+FAULT_MISSION_PREFIX = "fault-"
+FAULT_MISSION_CLASSIFICATIONS = frozenset({"experimental", "test"})
 STATUSES = frozenset({"active", "deprecated"})
 ID_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,126}[a-z0-9])?")
 HASH_PATTERN = re.compile(r"sha256:[a-f0-9]{64}")
@@ -494,6 +501,7 @@ def _validate_specification(
                 "valid_modes": sorted(set(valid_modes)),
             }
         )
+    _require_fault_injection_scope(registration, tree_assets)
     required_capabilities = _required_capabilities(registration, document, tree_assets)
     specification_raw = registration.specification.read_bytes()
     specification = {
@@ -510,6 +518,41 @@ def _validate_specification(
         "required_capabilities": required_capabilities,
     }
     return resolved_specification, [specification, *sorted(tree_assets.values(), key=lambda item: item["logical_name"])]
+
+
+def _require_fault_injection_scope(
+    registration: Registration,
+    tree_assets: Mapping[str, Mapping[str, Any]],
+) -> None:
+    injecting = sorted(
+        logical
+        for logical, asset in tree_assets.items()
+        if FAULT_INJECTION_NODE in asset["behavior_nodes"]
+    )
+    fault_mission = registration.catalog_id.startswith(FAULT_MISSION_PREFIX)
+    if injecting and not fault_mission:
+        raise CatalogError(
+            f"mission {registration.catalog_id} uses {FAULT_INJECTION_NODE} ({', '.join(injecting)}); "
+            f"fault injection is available only in {FAULT_MISSION_PREFIX}* missions"
+        )
+    if not fault_mission:
+        return
+    if not injecting:
+        raise CatalogError(
+            f"mission {registration.catalog_id} is named as a fault-injection mission but injects no fault"
+        )
+    if registration.classification not in FAULT_MISSION_CLASSIFICATIONS:
+        raise CatalogError(
+            f"fault-injection mission {registration.catalog_id} must be experimental or test, "
+            f"not {registration.classification}"
+        )
+    if registration.default_for:
+        raise CatalogError(f"fault-injection mission {registration.catalog_id} must not be a profile default")
+    if NODE_RESTRICTED_PROFILES & set(registration.profiles):
+        raise CatalogError(
+            f"fault-injection mission {registration.catalog_id} must not be registered for "
+            + ", ".join(sorted(NODE_RESTRICTED_PROFILES & set(registration.profiles)))
+        )
 
 
 def _required_capabilities(

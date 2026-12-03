@@ -151,6 +151,7 @@ blending. FlyToPosition still rejects targets below
 | `field-maneuvers` | Field Maneuvers | centre at 3 m, stop-and-go and blended 3 m x 3 m box, yaw steps +90/180/-90/0 degrees, height step to 4 m, waypoint path (3.0 m to 3.5 m) |
 | `field-cycle` | Field Takeoff, Field Shuttle, Field Land | take off to 3 m, hover until Proceed (at most 60 s), shuttle 2 m forward and 2 m back facing the travel direction, land at the take-off point |
 | `field-mode-loop` | Field Loop Takeoff, four rectangle modes | take off, then loop stop-and-go and blended laps of a 3 m x 4 m rectangle centred on the take-off point at 3 m and 4 m |
+| `field-endurance-hover` | Field Endurance | take off unless airborne, hover 3 m above the take-off point until PX4's low-battery warning (`PX4BatteryWarning`, `/fmu/out/battery_status` warning >= 1; at most 30 min), land there |
 
 - **field-hover, field-maneuvers**: the pilot hands over from a steady hover
   (armed, airborne); their modes never run disarmed.
@@ -159,10 +160,71 @@ blending. FlyToPosition still rejects targets below
   within 60 s it sets `field.cycle_land_now`, Field Shuttle skips the shuttle
   and Field Land lands.
 - **field-mode-loop**: loops until the pilot or the ground control changes mode.
+- **field-endurance-hover**: the field test's F9 flight; it only reads PX4's
+  warning, PX4's own low-battery action and the pilot stay in charge.
 - In `real`, select the mission on the ground (selection needs a disarmed,
   landed vehicle); III Mission on the RC switch's Mission position starts it
   only while armed. The PX4 takeoff goes to 3 m above the ground's GNSS
   altitude.
+
+## Power-Line Approach Without Contact
+
+`powerline-approach-experimental` (real, sim, hil, experimental; needs
+perception and overview, not payload) is the field test's P2 approach: Reach
+Cable's sequence (`powerline_approach_tree.xml`: overview route to the sensing
+position, PL mapper start, 30 s hover, live line match, cable-yaw settling
+with its perception recoveries, FlyToObject and HoverByObject to
+`/behavior/target_cable_distance` below the target conductor) without the
+gripper command and the landing; it then ends in Hold. The departure route
+flies at 0.4 m/s.
+
+## Fault-Injection Exercises
+
+The `fault-*` missions exercise the inspection mission's fallbacks (field test
+P4). Each has a first mode, `fault_arm`, whose tree arms software faults with
+`InjectFault`, holds 3 s and hands over to the production modes of
+`inspection-production` (Inspection Demo, Reach Cable, Cable Charging, Leave
+Cable) or `reach-charge-leave-experimental`, with byte-identical trees.
+
+`FaultInjector` (`src/mission/fault_injector.cpp`) holds the armed faults in
+the mission executor process. The production nodes whose inputs a fallback
+reads consult it and, while a fault is armed for the active mode, act as if
+that input had failed:
+
+| Fault | Node | Effect |
+| --- | --- | --- |
+| `battery_voltage_low` | ShouldRechargeBatteryLow | reports `value` V as a fresh sample; spent when the recharge triggers |
+| `battery_voltage_missing` | ShouldRechargeBatteryLow | no charger voltage |
+| `charger_status_missing` | CableChargingMonitor | no charger status |
+| `powerline_not_detected` | VerifyPowerlineDetected | the line is not detected |
+| `cable_yaw_unsettled` | GetGripperAlignmentYaw | the live cable yaw does not settle |
+| `cable_landing_aborted` | CableLanding | no goal sent; reports `ACCEPTED`, then `ACTION_ABORTED` |
+| `gripper_not_closed` | VerifyGripperClosed | not CLOSED (Core's on-cable awareness still reads the real status) |
+| `cable_takeoff_rejected` | CableTakeoff | no goal sent; reports `GOAL_REJECTED_BY_SERVER` |
+| `current_state_unavailable` | StoreCurrentState | no vehicle state |
+| `operator_intent` | ApplyPendingIntentUpdates | sets `intent_flag` like a ground intent |
+
+Opt-in and bounded:
+
+- only a mission whose catalog ID starts with `fault-` may arm a fault: the
+  catalog build refuses `InjectFault` in any other mission and requires a
+  `fault-*` mission to be experimental or test, never a default and never
+  `opti_track`; at runtime `InjectFault` fails (the mode fails into Hold)
+  unless the selected mission is a `fault-*` mission;
+- a fault applies only in the mode it names, from `delay_s` after a node of
+  that mode first consults it, for at most `duration_s` (<= 900 s) after it was
+  armed or `count` effects;
+- every end of a run clears all faults (completion, Hold or any other Mission
+  Exit, mode failure, executor deactivation and cleanup:
+  `TreeProvider::ClearGlobalBlackboard`), and selecting another mission does
+  too;
+- with nothing armed every consult returns after one atomic load: production
+  missions behave as before.
+
+Faults never touch PX4, attitude control, arming or a safety check. The
+missions, their faults and pass criteria are in the field test plan
+(`docs/field-test-2026-12-04.md`, fault-injection catalogue, in the
+workspace).
 
 ## Mission Capabilities
 
@@ -229,6 +291,13 @@ The package test suite currently validates:
 - mission capabilities: the supervision watch list, a missing camera, radar or
   charger/gripper refusing only the missions that need it, and the monitor
   reading real lifecycle nodes (`mission_capabilities_test.cpp`)
+- fault injection: the injector off by default, refused outside `fault-*`
+  missions, mode-scoped, delayed, bounded, counted, spent and cleared; the
+  consulting nodes unchanged without a fault (`fault_injection_test.cpp`);
+  the fault exercises' registration, armed faults, production trees reused
+  unchanged, only `fault-*` missions injecting, and the approach mission
+  never touching the cable (`fault_missions_test.cpp`); the catalog rules
+  (`test_mission_catalog.py`)
 - literal waypoint lists, stick takeover and handoff-scoped failsafe deferral
 
 Typical package-only commands:

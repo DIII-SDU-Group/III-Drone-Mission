@@ -1,0 +1,23 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultBatteryTopicMissingArm">
+    <!-- Fault Battery Topic (mission fault-battery-topic-missing, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to inspection_demo, which runs the production tree unchanged.
+
+         ShouldRechargeBatteryLow sees no voltage: after its stale retries it logs
+         ERROR 'No charger battery voltage received' and keeps failing, so no recharge
+         starts and the inspection continues (fail-operational; PX4's low-battery
+         warning stays the backstop). The voltage returns when the window ends. End
+         it with Hold.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultBatteryTopicMissingArm">
+        <Sequence name="fault_battery_topic_missing_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Battery Topic: arming the fault-injection exercise fault-battery-topic-missing" log_level="2"/>
+            <InjectFault name="withhold_charger_battery_voltage" fault="battery_voltage_missing" mode="inspection_demo" delay_s="30" duration_s="150"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

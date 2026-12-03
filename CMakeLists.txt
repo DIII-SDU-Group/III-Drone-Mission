@@ -113,6 +113,7 @@ set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/cable_charging_monitor_action_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/wait_for_px4_airborne_action_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/split_point_queue_action_node.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/inject_fault_action_node.hpp"
 
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/condition_nodes/verify_gripper_closed_condition_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/condition_nodes/verify_powerline_detected_condition_node.hpp"
@@ -124,6 +125,7 @@ set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/condition_nodes/verify_disarmed_condition_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/condition_nodes/maneuver_action_status_nodes.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/condition_nodes/battery_recharge_condition_node.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/condition_nodes/px4_battery_warning_condition_node.hpp"
 
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/trees/tree_executor.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/trees/tree_provider.hpp"
@@ -132,6 +134,7 @@ set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/mission_catalog.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/profile_restrictions.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/capabilities.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/fault_injector.hpp"
 
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/mission_executor.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/overview_gnss_persistence.hpp"
@@ -179,6 +182,7 @@ set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/cable_charging_monitor_action_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/wait_for_px4_airborne_action_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/split_point_queue_action_node.cpp"
+  "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/inject_fault_action_node.cpp"
 
   "${PROJECT_SOURCE_DIR}/src/behavior/condition_nodes/verify_gripper_closed_condition_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/condition_nodes/verify_powerline_detected_condition_node.cpp"
@@ -190,6 +194,7 @@ set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/behavior/condition_nodes/verify_disarmed_condition_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/condition_nodes/maneuver_action_status_nodes.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/condition_nodes/battery_recharge_condition_node.cpp"
+  "${PROJECT_SOURCE_DIR}/src/behavior/condition_nodes/px4_battery_warning_condition_node.cpp"
 
   "${PROJECT_SOURCE_DIR}/src/behavior/trees/tree_executor.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/trees/tree_provider.cpp"
@@ -198,6 +203,7 @@ set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/mission/mission_catalog.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/profile_restrictions.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/capabilities.cpp"
+  "${PROJECT_SOURCE_DIR}/src/mission/fault_injector.cpp"
 
   "${PROJECT_SOURCE_DIR}/src/mission/mission_executor.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/mission_exit.cpp"
@@ -574,6 +580,13 @@ if(BUILD_TESTING)
     test/px4_log_download_lock_test.cpp
   )
 
+  iii_drone_mission_add_isolated_gtest(iii_drone_fault_injection_test
+    test/fault_injection_test.cpp
+  )
+  iii_drone_mission_add_isolated_gtest(iii_drone_fault_missions_test
+    test/fault_missions_test.cpp
+  )
+
   if(TARGET iii_drone_mission_specification_test)
     target_include_directories(iii_drone_mission_specification_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_mission_specification_test iii_drone_mission_lib)
@@ -699,6 +712,16 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_px4_log_download_lock_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_px4_log_download_lock_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_px4_log_download_lock_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_fault_injection_test)
+    target_include_directories(iii_drone_fault_injection_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_fault_injection_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_fault_injection_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_fault_missions_test)
+    target_include_directories(iii_drone_fault_missions_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_fault_missions_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_fault_missions_test ${dependencies})
   endif()
 endif()
 

@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/action_nodes/runtime_intent_action_nodes.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 
 using namespace BT;
 using namespace iii_drone::behavior;
@@ -95,6 +96,18 @@ PortsList ApplyPendingIntentUpdatesActionNode::providedPorts() {
 NodeStatus ApplyPendingIntentUpdatesActionNode::tick() {
     if (!runtime_intent_buffer_) {
         return NodeStatus::FAILURE;
+    }
+
+    // Fault injection (fault-* missions only; nothing is armed otherwise):
+    // an operator intent that is due in this mode applies like one sent
+    // from the ground.
+    for (const auto & effect : iii_drone::mission::FaultInjector::Instance().TakeDueIntents()) {
+        setBoolInBlackboards(config(), global_blackboard_, effect.intent_flag, true);
+        RCLCPP_WARN(
+            node_->get_logger(),
+            "FAULT INJECTION operator_intent: applied injected intent flag=%s value=true",
+            effect.intent_flag.c_str()
+        );
     }
 
     const auto updates = runtime_intent_buffer_->Drain();

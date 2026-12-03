@@ -1,0 +1,26 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultCableLandingAbortArm">
+    <!-- Fault Landing Abort (mission fault-cable-landing-abort, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to reach_cable, which runs the production tree unchanged.
+
+         Each attempt flies the real approach (FlyToObject and HoverByObject 1.5 m
+         below the conductor, gripper close command) but sends no landing goal: the
+         landing reports ACCEPTED then ACTION_ABORTED. The abort branch runs the
+         CableTakeoff retry (1.5 m down, or rejected by Core), waits 2 s, and the
+         gripper check fails (injected). After the third abort the mode fails into
+         Hold below the line. No contact; the gripper stays commanded closed: open it
+         from the GUI.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultCableLandingAbortArm">
+        <Sequence name="fault_cable_landing_abort_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Landing Abort: arming the fault-injection exercise fault-cable-landing-abort" log_level="2"/>
+            <InjectFault name="abort_cable_landings" fault="cable_landing_aborted" mode="reach_cable" duration_s="900" count="3"/>
+            <InjectFault name="gripper_never_closed" fault="gripper_not_closed" mode="reach_cable" duration_s="900"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>
