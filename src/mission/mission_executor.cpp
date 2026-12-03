@@ -4,6 +4,7 @@
 
 #include <iii_drone_mission/mission/mission_executor.hpp>
 #include <iii_drone_mission/mission/profile_restrictions.hpp>
+#include <iii_drone_mission/px4/unregistration_pacing.hpp>
 #include <iii_drone_core/diagnostics/hil_trace.hpp>
 
 #include <algorithm>
@@ -341,13 +342,23 @@ void MissionExecutor::Stop() {
         waitForNodeCallbacksIdle(mode_node);
     }
 
-    px4_log_download_arming_check_.reset();
+    // Each unregistration reaches PX4 on its own (PaceUnregistration).
+    if (px4_log_download_arming_check_ != nullptr) {
+        px4_log_download_arming_check_.reset();
+        iii_drone::px4::PaceUnregistration();
+    }
 
     // Unregister it first: PX4 accepts one replacement of its Mission mode,
     // and the next selected mission registers its own.
-    mission_switch_mode_.reset();
+    if (mission_switch_mode_ != nullptr) {
+        mission_switch_mode_.reset();
+        iii_drone::px4::PaceUnregistration();
+    }
 
-    generic_mode_executor_.reset();
+    if (generic_mode_executor_ != nullptr) {
+        generic_mode_executor_.reset();
+        iii_drone::px4::PaceUnregistration();
+    }
     generic_mode_executor_ = nullptr;
 
     if (mode_provider_ != nullptr) {

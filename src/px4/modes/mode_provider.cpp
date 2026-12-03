@@ -4,6 +4,7 @@
 
 #include <iii_drone_mission/px4/modes/mode_provider.hpp>
 #include <iii_drone_core/diagnostics/hil_trace.hpp>
+#include <iii_drone_mission/px4/unregistration_pacing.hpp>
 
 #include <chrono>
 
@@ -193,6 +194,8 @@ void ModeProvider::Stop() {
         auto mode = it->second;
 
         mode->Unregister(true);
+        // Each unregistration reaches PX4 on its own.
+        iii_drone::px4::PaceUnregistration();
 
     }
 
