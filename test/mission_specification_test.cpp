@@ -25,8 +25,10 @@ TEST(MissionCatalogTest, CatalogJsonExplainsUnavailableEntriesWithoutPaths)
     const auto catalog = mission::MissionCatalog::LoadInstalled();
     const auto compatible = nlohmann::json::parse(catalog->catalogJson("real", false));
     const auto all = nlohmann::json::parse(catalog->catalogJson("real", true));
-    ASSERT_EQ(compatible.at("entries").size(), 2U);
-    ASSERT_EQ(all.at("entries").size(), 10U);
+    // inspection-production, reach-charge-leave-experimental and the four
+    // field flight-basics missions.
+    ASSERT_EQ(compatible.at("entries").size(), 6U);
+    ASSERT_EQ(all.at("entries").size(), 14U);
     for (const auto & entry : all.at("entries")) {
         EXPECT_TRUE(entry.contains("available"));
         EXPECT_TRUE(entry.contains("unavailable_reason"));

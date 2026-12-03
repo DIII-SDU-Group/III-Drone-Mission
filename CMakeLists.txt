@@ -95,6 +95,7 @@ set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/fly_to_position_maneuver_action_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/follow_waypoint_path_maneuver_action_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/partition_point_queue_action_node.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/mission_origin_nodes.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/fly_to_object_maneuver_action_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/cable_landing_maneuver_action_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/cable_takeoff_maneuver_action_node.hpp"
@@ -130,6 +131,7 @@ set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/mission_specification.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/mission_catalog.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/profile_restrictions.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/capabilities.hpp"
 
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/mission_executor.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/overview_gnss_persistence.hpp"
@@ -159,6 +161,7 @@ set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/fly_to_position_maneuver_action_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/follow_waypoint_path_maneuver_action_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/partition_point_queue_action_node.cpp"
+  "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/mission_origin_nodes.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/fly_to_object_maneuver_action_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/cable_landing_maneuver_action_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/cable_takeoff_maneuver_action_node.cpp"
@@ -194,6 +197,7 @@ set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/mission/mission_specification.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/mission_catalog.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/profile_restrictions.cpp"
+  "${PROJECT_SOURCE_DIR}/src/mission/capabilities.cpp"
 
   "${PROJECT_SOURCE_DIR}/src/mission/mission_executor.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/mission_exit.cpp"
@@ -546,6 +550,12 @@ if(BUILD_TESTING)
   iii_drone_mission_add_isolated_gtest(iii_drone_opti_track_missions_test
     test/opti_track_missions_test.cpp
   )
+  iii_drone_mission_add_isolated_gtest(iii_drone_field_missions_test
+    test/field_missions_test.cpp
+  )
+  iii_drone_mission_add_isolated_gtest(iii_drone_mission_capabilities_test
+    test/mission_capabilities_test.cpp
+  )
   iii_drone_mission_add_isolated_gtest(iii_drone_stick_takeover_test
     test/stick_takeover_test.cpp
   )
@@ -655,6 +665,16 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_opti_track_missions_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_opti_track_missions_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_opti_track_missions_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_field_missions_test)
+    target_include_directories(iii_drone_field_missions_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_field_missions_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_field_missions_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_mission_capabilities_test)
+    target_include_directories(iii_drone_mission_capabilities_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_mission_capabilities_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_mission_capabilities_test ${dependencies})
   endif()
   if(TARGET iii_drone_stick_takeover_test)
     target_include_directories(iii_drone_stick_takeover_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})

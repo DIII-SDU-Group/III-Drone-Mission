@@ -95,6 +95,9 @@ namespace px4 {
         std::optional<float> hold_heading_;
         double since_activation_s_{0.0};
         int requests_sent_{0};
+        // The selected mission was refused for a missing capability during
+        // this activation; hold until the pilot leaves the Mission position.
+        bool capability_refused_{false};
 
     };
 

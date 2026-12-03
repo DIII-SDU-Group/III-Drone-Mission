@@ -1,3 +1,10 @@
+# Capabilities beyond flight control (payload, perception, overview): the
+# executor refuses this mission while one of them is not active.
+required_capabilities:
+  - "payload"
+  - "perception"
+  - "overview"
+
 executor_owned_mode: "reach_cable"
 
 intent_services:

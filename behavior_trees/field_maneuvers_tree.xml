@@ -1,0 +1,119 @@
+<root BTCPP_format="4" main_tree_to_execute="FieldManeuvers">
+    <!-- Field Maneuvers (mission field-maneuvers): the OptiTrack maneuver
+         set outdoors, around the point 3 m above the handover position.
+
+         1. fly to the centre; 2. stop-and-go 3 m x 3 m box; 3. blended box;
+         4. yaw steps in place; 5. height step to 4 m; 6. waypoint path
+         between 3.0 m and 3.5 m; 7. back to the centre. When the sequence
+         ends the mission executor selects /mission/mission_done_select_mode
+         (PX4 Hold).
+
+         Precondition: the pilot hands over from a steady hover with 2.5 m of
+         clear space around the handover point.
+
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
+    <BehaviorTree ID="FieldManeuvers">
+        <Sequence name="FieldManeuvers_sequence">
+
+            <!-- The mission origin: the ground point under the vehicle now (the
+                 take-off point when it starts on the ground) and its heading. -->
+            <RetryUntilSuccessful name="store_mission_origin_retry" num_attempts="20">
+                <Decorator ID="Delay" name="delay_store_mission_origin" delay_msec="250">
+                    <Condition
+                        ID="StoreMissionOrigin"
+                        name="store_mission_origin"
+                        origin="{origin}"
+                        origin_yaw="{origin_yaw}"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
+            <!-- Geometry: offsets forward,left,up in metres from the mission
+                 origin in its heading frame (up above the take-off point's
+                 ground), yaw offsets in radians from the start heading. -->
+            <Action ID="OffsetFromOrigin" name="compute_center" origin="{origin}" origin_yaw="{origin_yaw}" offset="0,0,3" position="{center}" yaw="{heading}"/>
+            <Action ID="OffsetFromOrigin" name="compute_center_high" origin="{origin}" origin_yaw="{origin_yaw}" offset="0,0,4" position="{center_high}"/>
+            <Action ID="OffsetFromOrigin" name="compute_box_corner_1" origin="{origin}" origin_yaw="{origin_yaw}" offset="1.5,1.5,3" position="{box_corner_1}"/>
+            <Action ID="OffsetFromOrigin" name="compute_box_corner_2" origin="{origin}" origin_yaw="{origin_yaw}" offset="-1.5,1.5,3" position="{box_corner_2}"/>
+            <Action ID="OffsetFromOrigin" name="compute_box_corner_3" origin="{origin}" origin_yaw="{origin_yaw}" offset="-1.5,-1.5,3" position="{box_corner_3}"/>
+            <Action ID="OffsetFromOrigin" name="compute_box_corner_4" origin="{origin}" origin_yaw="{origin_yaw}" offset="1.5,-1.5,3" position="{box_corner_4}"/>
+            <Action ID="OffsetPathFromOrigin" name="compute_box_waypoints" origin="{origin}" origin_yaw="{origin_yaw}" offsets="1.5,1.5,3; -1.5,1.5,3; -1.5,-1.5,3; 1.5,-1.5,3" waypoints="{box_waypoints}"/>
+            <Action ID="OffsetPathFromOrigin" name="compute_path_waypoints" origin="{origin}" origin_yaw="{origin_yaw}" offsets="1.5,0,3; 0,1.5,3.5; -1.5,0,3; 0,-1.5,3; 1.5,0,3" waypoints="{path_waypoints}"/>
+            <Action ID="OffsetFromOrigin" name="compute_yaw_quarter" origin="{origin}" origin_yaw="{origin_yaw}" offset="0,0,3" position="{center_yaw_quarter}" yaw="{yaw_quarter}" yaw_offset="1.5707963"/>
+            <Action ID="OffsetFromOrigin" name="compute_yaw_half" origin="{origin}" origin_yaw="{origin_yaw}" offset="0,0,3" position="{center_yaw_half}" yaw="{yaw_half}" yaw_offset="3.1415927"/>
+            <Action ID="OffsetFromOrigin" name="compute_yaw_minus_quarter" origin="{origin}" origin_yaw="{origin_yaw}" offset="0,0,3" position="{center_yaw_minus_quarter}" yaw="{yaw_minus_quarter}" yaw_offset="-1.5707963"/>
+
+            <Action ID="LogMessage" name="log_start" message="Field Maneuvers: 3 m above the take-off point" log_level="1"/>
+
+            <!-- 1. Centre -->
+            <Action ID="FlyToPosition" name="fly_to_center" frame_id="world" target_position="{center}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_center" duration_s="3" sustain_action="true"/>
+
+            <!-- 2. Stop-and-go box -->
+            <Action ID="LogMessage" name="log_stop_and_go_box" message="Field Maneuvers: stop-and-go box" log_level="1"/>
+            <Action ID="FlyToPosition" name="stop_and_go_to_corner_1" frame_id="world" target_position="{box_corner_1}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_corner_1" duration_s="2" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="stop_and_go_to_corner_2" frame_id="world" target_position="{box_corner_2}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_corner_2" duration_s="2" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="stop_and_go_to_corner_3" frame_id="world" target_position="{box_corner_3}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_corner_3" duration_s="2" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="stop_and_go_to_corner_4" frame_id="world" target_position="{box_corner_4}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_corner_4" duration_s="2" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="stop_and_go_to_center" frame_id="world" target_position="{center}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_after_stop_and_go_box" duration_s="3" sustain_action="true"/>
+
+            <!-- 3. Blended box: one waypoint path through the corners, blended
+                 at corners 1 to 3 and stopping at corner 4 -->
+            <Action ID="LogMessage" name="log_blended_box" message="Field Maneuvers: blended box" log_level="1"/>
+            <Action
+                ID="FollowWaypointPath"
+                name="blend_through_the_box_corners"
+                frame_id="world"
+                waypoints="{box_waypoints}"
+                repeat="false"
+                target_yaw="{heading}"
+                nominal_speed_m_s="0.4"
+                blend_radius_m="0.5"
+            />
+            <Action ID="FlyToPosition" name="blended_box_to_center" frame_id="world" target_position="{center}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_after_blended_box" duration_s="3" sustain_action="true"/>
+
+            <!-- 4. Yaw steps in place -->
+            <Action ID="LogMessage" name="log_yaw_steps" message="Field Maneuvers: yaw steps" log_level="1"/>
+            <Action ID="FlyToPosition" name="yaw_to_quarter" frame_id="world" target_position="{center}" target_yaw="{yaw_quarter}"/>
+            <Action ID="Hover" name="hover_at_yaw_quarter" duration_s="2" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="yaw_to_half" frame_id="world" target_position="{center}" target_yaw="{yaw_half}"/>
+            <Action ID="Hover" name="hover_at_yaw_half" duration_s="2" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="yaw_to_minus_quarter" frame_id="world" target_position="{center}" target_yaw="{yaw_minus_quarter}"/>
+            <Action ID="Hover" name="hover_at_yaw_minus_quarter" duration_s="2" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="yaw_to_start_heading" frame_id="world" target_position="{center}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_start_heading" duration_s="2" sustain_action="true"/>
+
+            <!-- 5. Height step -->
+            <Action ID="LogMessage" name="log_height_step" message="Field Maneuvers: height step" log_level="1"/>
+            <Action ID="FlyToPosition" name="climb_to_center_high" frame_id="world" target_position="{center_high}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_center_high" duration_s="2" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="descend_to_center" frame_id="world" target_position="{center}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_after_height_step" duration_s="2" sustain_action="true"/>
+
+            <!-- 6. Waypoint path, flown once -->
+            <Action ID="LogMessage" name="log_waypoint_path" message="Field Maneuvers: waypoint path" log_level="1"/>
+            <Action
+                ID="FollowWaypointPath"
+                name="follow_path_waypoints"
+                frame_id="world"
+                waypoints="{path_waypoints}"
+                repeat="false"
+                target_yaw="{heading}"
+                nominal_speed_m_s="0.4"
+                blend_radius_m="0.5"
+            />
+
+            <!-- 7. Back to the centre -->
+            <Action ID="FlyToPosition" name="return_to_center" frame_id="world" target_position="{center}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_before_completion" duration_s="5" sustain_action="true"/>
+            <Action ID="LogMessage" name="log_complete" message="Field Maneuvers: complete" log_level="1"/>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

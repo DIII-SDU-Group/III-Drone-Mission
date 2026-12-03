@@ -59,10 +59,14 @@ def _tree(path: Path, *, node: str = "TestAction", attributes: str = 'target="to
     )
 
 
-def _spec(path: Path, tree: str = "behavior_trees/main.xml") -> None:
+def _spec(path: Path, tree: str = "behavior_trees/main.xml", capabilities: list[str] | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    declaration = (
+        "required_capabilities: [" + ", ".join(capabilities) + "]\n" if capabilities is not None else ""
+    )
     path.write_text(
-        "executor_owned_mode: inspect\n"
+        declaration
+        + "executor_owned_mode: inspect\n"
         "entries:\n"
         "  - key: inspect\n"
         "    mode_name: Inspect\n"
@@ -462,7 +466,7 @@ def test_opti_track_allowlist_binds_only_missions_registered_for_it(tmp_path: Pa
     paths = _fixture(tmp_path)
     source = paths["source"]
     _tree(source / "behavior_trees/cable.xml", node="CableLanding")
-    _spec(source / "mission_specification/production.yaml", "behavior_trees/cable.xml")
+    _spec(source / "mission_specification/production.yaml", "behavior_trees/cable.xml", ["perception"])
     paths["registrations"].write_text(
         "cable-production\t"
         f"{source / 'mission_specification/production.yaml'}\tproduction\tactive\t"
@@ -514,3 +518,43 @@ def test_missing_or_invalid_node_allowlists_fail_closed(tmp_path: Path, allowlis
     _node_contract(paths["node"], allowlists=allowlists)
     with pytest.raises(CatalogError, match=message):
         _generate(paths)
+
+
+def test_a_mission_must_declare_the_capabilities_its_trees_need(tmp_path: Path):
+    paths = _fixture(tmp_path)
+    source = paths["source"]
+    _tree(source / "behavior_trees/cable.xml", node="CableLanding")
+    _spec(source / "mission_specification/production.yaml", "behavior_trees/cable.xml")
+    paths["registrations"].write_text(
+        "cable-production\t"
+        f"{source / 'mission_specification/production.yaml'}\tproduction\tactive\t"
+        "hil,real,sim\thil,real,sim\n"
+        "inspection-experimental\t"
+        f"{source / 'mission_specification/experimental.yaml'}\texperimental\tactive\thil,real,sim\t\n"
+        "lab-production\t"
+        f"{source / 'mission_specification/test.yaml'}\tproduction\tactive\topti_track,sim\topti_track\n"
+    )
+
+    with pytest.raises(CatalogError, match=r"undeclared capabilities: perception \(CableLanding\)"):
+        _generate(paths)
+
+
+@pytest.mark.parametrize("declared", [["camera"], ["payload", "payload"]])
+def test_required_capabilities_must_be_known_and_distinct(tmp_path: Path, declared):
+    paths = _fixture(tmp_path)
+    _spec(paths["source"] / "mission_specification/production.yaml", capabilities=declared)
+
+    with pytest.raises(CatalogError, match="required_capabilities must list distinct capabilities"):
+        _generate(paths)
+
+
+def test_declared_capabilities_reach_the_resolved_specification(tmp_path: Path):
+    paths = _fixture(tmp_path)
+    _spec(paths["source"] / "mission_specification/production.yaml", capabilities=["perception", "payload"])
+
+    _generate(paths)
+    catalog = verify_catalog(paths["local"], expected_scope="local")
+    by_id = {entry["id"]: entry for entry in catalog["entries"]}
+
+    assert by_id["inspection-production"]["specification"]["required_capabilities"] == ["payload", "perception"]
+    assert by_id["inspection-experimental"]["specification"]["required_capabilities"] == []

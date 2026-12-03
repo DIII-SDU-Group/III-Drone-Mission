@@ -5,6 +5,10 @@
 #
 # Precondition: the pilot hands over from a steady hover in the cage. Every
 # world-frame target lies at least 1.1 m above the ground.
+# Flight basics: needs no payload, perception or overview, so it runs even
+# when those peripherals are missing.
+required_capabilities: []
+
 executor_owned_mode: "ot_maneuvers"
 
 entries:

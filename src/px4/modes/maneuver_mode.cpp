@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/px4/modes/maneuver_mode.hpp>
+#include <iii_drone_mission/mission/capabilities.hpp>
 #include <iii_drone_core/diagnostics/hil_trace.hpp>
 #include <iii_drone_mission/mission/mission_exit.hpp>
 
@@ -407,6 +408,15 @@ void ManeuverMode::startExecutionIfReady() {
                 throw std::runtime_error(
                     "ManeuverMode::startExecutionIfReady(): Mode has no confirmed maneuver-controller offboard registration"
                 );
+            }
+            // Every start of the selected mission ends here (III Mission on
+            // the RC switch, a GUI start, a QGC mode selection): refuse it
+            // while a capability it needs (payload, perception, overview) is
+            // not active. The vehicle holds and PX4 switches to Hold.
+            const std::string capability_refusal =
+                iii_drone::mission::CapabilityGate::Process().ActiveMissionRefusal();
+            if (!capability_refusal.empty()) {
+                throw std::runtime_error(capability_refusal);
             }
         } catch (const std::exception & exception) {
             RCLCPP_ERROR(

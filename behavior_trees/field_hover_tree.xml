@@ -1,0 +1,51 @@
+<root BTCPP_format="4" main_tree_to_execute="FieldHover">
+    <!-- Field Hover (mission field-hover): outdoor flight basics.
+
+         Stores the mission origin (the ground point under the handover
+         position, at the take-off point's height, and the heading), holds
+         the takeover position for 10 s, moves vertically to 3 m above the
+         take-off point, climbs to 4 m and returns to 3 m, keeping the start
+         heading. When the sequence ends the mission executor selects
+         /mission/mission_done_select_mode (PX4 Hold).
+
+         Precondition: the pilot hands over from a steady hover. FlyToPosition
+         rejects targets below /control/maneuver_controller/minimum_target_altitude
+         (1.0 m above the ground estimate in the real parameter set).
+
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
+    <BehaviorTree ID="FieldHover">
+        <Sequence name="FieldHover_sequence">
+
+            <!-- The mission origin: the ground point under the vehicle now (the
+                 take-off point when it starts on the ground) and its heading. -->
+            <RetryUntilSuccessful name="store_mission_origin_retry" num_attempts="20">
+                <Decorator ID="Delay" name="delay_store_mission_origin" delay_msec="250">
+                    <Condition
+                        ID="StoreMissionOrigin"
+                        name="store_mission_origin"
+                        origin="{origin}"
+                        origin_yaw="{origin_yaw}"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
+            <!-- Geometry: offsets forward,left,up in metres from the mission
+                 origin in its heading frame (up above the take-off point's
+                 ground), yaw offsets in radians from the start heading. -->
+            <Action ID="OffsetFromOrigin" name="compute_hover_point" origin="{origin}" origin_yaw="{origin_yaw}" offset="0,0,3" position="{hover_point}" yaw="{heading}"/>
+            <Action ID="OffsetFromOrigin" name="compute_high_point" origin="{origin}" origin_yaw="{origin_yaw}" offset="0,0,4" position="{high_point}"/>
+
+            <Action ID="LogMessage" name="log_holding_takeover_position" message="Field Hover: holding the takeover position" log_level="1"/>
+            <Action ID="Hover" name="hold_takeover_position" duration_s="10" sustain_action="true"/>
+            <Action ID="LogMessage" name="log_to_hover_point" message="Field Hover: 3 m above the take-off point" log_level="1"/>
+            <Action ID="FlyToPosition" name="fly_to_hover_point" frame_id="world" target_position="{hover_point}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_hover_point" duration_s="5" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="climb_to_high_point" frame_id="world" target_position="{high_point}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_high_point" duration_s="5" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="return_to_hover_point" frame_id="world" target_position="{hover_point}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_after_return" duration_s="5" sustain_action="true"/>
+            <Action ID="LogMessage" name="log_complete" message="Field Hover: complete" log_level="1"/>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

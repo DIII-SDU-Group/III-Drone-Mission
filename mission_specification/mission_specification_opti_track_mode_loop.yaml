@@ -6,6 +6,10 @@
 # The executor arms a disarmed vehicle when OT Loop Takeoff is selected.
 # Without a global position PX4 takes off to its default takeoff altitude
 # (MIS_TAKEOFF_ALT) instead of the requested 1.2 m.
+# Flight basics: needs no payload, perception or overview, so it runs even
+# when those peripherals are missing.
+required_capabilities: []
+
 executor_owned_mode: "otl_takeoff"
 
 entries:

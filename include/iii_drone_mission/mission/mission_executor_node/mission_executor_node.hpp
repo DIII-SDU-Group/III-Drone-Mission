@@ -43,6 +43,7 @@
 // III-Drone-Mission:
 
 #include <iii_drone_mission/mission/mission_executor.hpp>
+#include <iii_drone_mission/mission/capabilities.hpp>
 
 #include <iii_drone_mission/px4/modes/maneuver_mode.hpp>
 
@@ -108,6 +109,9 @@ namespace mission {
         std::atomic<bool> pylon_overview_request_pending_{false};
         mutable std::mutex inspection_overview_mutex_;
         std::string mission_status_degraded_reason_;
+        // Watches the optional capability nodes (supervision's
+        // capability_lifecycle_nodes); null when the profile has none.
+        CapabilityMonitor::SharedPtr capability_monitor_;
         MissionCatalog::SharedPtr mission_catalog_;
         std::string active_profile_;
         std::string default_catalog_id_;

@@ -1,6 +1,6 @@
 {
   "schema": "iii.mission-registrations/v1",
-  "note": "Mission catalog registrations, read by CMake (iii_register_missions_from_json) and by iii deploy missions. OptiTrack missions are registered for sim and hil too so they can be qualified there; missions registered for opti_track may use only the opti_track behavior-node allowlist (profile_restrictions.cpp). opti-track-hover is production because a commissioned onboard profile needs exactly one default in the qualified and field-candidate catalogs, which carry no test entries.",
+  "note": "Mission catalog registrations, read by CMake (iii_register_missions_from_json) and by iii deploy missions. OptiTrack missions are registered for sim and hil too so they can be qualified there; missions registered for opti_track may use only the opti_track behavior-node allowlist (profile_restrictions.cpp). opti-track-hover is production because a commissioned onboard profile needs exactly one default in the qualified and field-candidate catalogs, which carry no test entries. The field-* flight-basics missions are the outdoor counterparts of the OptiTrack missions: registered for real, sim and hil, experimental (so the local and field-candidate catalogs carry them; the real default stays inspection-production), and they declare no required capabilities, so they run when payload, perception or overview entities are missing.",
   "missions": [
     {
       "id": "inspection-production",
@@ -95,6 +95,54 @@
       "status": "active",
       "profiles": [
         "opti_track",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "field-hover",
+      "specification": "mission_specification/mission_specification_field_hover.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "field-maneuvers",
+      "specification": "mission_specification/mission_specification_field_maneuvers.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "field-cycle",
+      "specification": "mission_specification/mission_specification_field_cycle.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "field-mode-loop",
+      "specification": "mission_specification/mission_specification_field_mode_loop.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
         "sim",
         "hil"
       ],

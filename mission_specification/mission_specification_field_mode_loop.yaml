@@ -1,0 +1,57 @@
+# Field flight-basics mission (real, sim, hil; needs no payload, perception
+# or overview). Every target is an offset from the mission origin that the
+# first mode captures (StoreMissionOrigin): the point on the ground under the
+# vehicle when the mission starts - the take-off point for a mission that takes
+# off - and the vehicle's heading then. Offsets are forward,left,up in metres
+# in that heading frame; up is above the take-off point's ground (the maneuver
+# controller's ground altitude estimate). Not absolute cage coordinates: the
+# outdoor world-frame origin is the EKF origin.
+#
+# Conservative by design: about 3 m above the take-off point (never below
+# 3.0 m, never above 4.0 m), every target within 2.5 m horizontally of the
+# origin, FlyToPosition at the parameter set's trajectory limits (0.45 m/s,
+# yaw at most 0.75 rad/s, on average 0.5 rad/s) and waypoint paths at
+# 0.4 m/s. The safety pilot stays on the RC; a mode change or stick movement
+# ends the mission.
+#
+# Field Mode Loop: take off unless airborne, then loop forever through four
+# modes flying a 3 m (forward) x 4 m (left) rectangle centred on the take-off
+# point: stop-and-go and blended laps at 3 m and 4 m, heading fixed at the
+# start heading. The pilot or the ground control ends the loop with a mode
+# change. Every mode after the takeoff flies around the origin the takeoff
+# mode stored; selected on its own (without the takeoff mode in the same
+# executor run) a mode has no origin and fails.
+required_capabilities: []
+
+executor_owned_mode: "field_loop_takeoff"
+
+entries:
+  - key: "field_loop_takeoff"
+    mode_name: "Field Loop Takeoff"
+    behavior_tree_xml_file: "behavior_trees/field_mode_loop_takeoff_tree.xml"
+    allow_activate_when_disarmed: true
+    next_mode: "field_loop_lower_stop"
+
+  - key: "field_loop_lower_stop"
+    mode_name: "Field Lower Stop-and-Go"
+    behavior_tree_xml_file: "behavior_trees/field_mode_loop_lower_stop_tree.xml"
+    allow_activate_when_disarmed: false
+    next_mode: "field_loop_upper_stop"
+
+  - key: "field_loop_upper_stop"
+    mode_name: "Field Upper Stop-and-Go"
+    behavior_tree_xml_file: "behavior_trees/field_mode_loop_upper_stop_tree.xml"
+    allow_activate_when_disarmed: false
+    next_mode: "field_loop_lower_blend"
+
+  - key: "field_loop_lower_blend"
+    mode_name: "Field Lower Blended"
+    behavior_tree_xml_file: "behavior_trees/field_mode_loop_lower_blend_tree.xml"
+    allow_activate_when_disarmed: false
+    next_mode: "field_loop_upper_blend"
+
+  - key: "field_loop_upper_blend"
+    mode_name: "Field Upper Blended"
+    behavior_tree_xml_file: "behavior_trees/field_mode_loop_upper_blend_tree.xml"
+    allow_activate_when_disarmed: false
+    next_mode: "field_loop_lower_stop"

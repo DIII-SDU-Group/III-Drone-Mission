@@ -6,6 +6,10 @@
 # target is absolute in the world frame and lies above
 # /control/maneuver_controller/minimum_target_altitude (1.0 m in the real
 # parameter set).
+# Flight basics: needs no payload, perception or overview, so it runs even
+# when those peripherals are missing.
+required_capabilities: []
+
 executor_owned_mode: "ot_hover"
 
 entries:

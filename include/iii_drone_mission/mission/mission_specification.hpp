@@ -98,12 +98,16 @@ namespace mission {
         std::vector<mission_specification_entry_t> entries() const;
         std::vector<std::string> mode_keys() const;
         std::vector<mission_intent_service_t> intent_services() const;
+        /// Capabilities beyond flight control the mission needs (payload,
+        /// perception, overview), sorted; empty for a flight-basics mission.
+        const std::vector<std::string> & required_capabilities() const;
 
         typedef std::shared_ptr<MissionSpecification> SharedPtr;
 
     private:
         std::map<std::string, mission_specification_entry_t> mission_specification_entries_;
         std::vector<mission_intent_service_t> intent_services_;
+        std::vector<std::string> required_capabilities_;
 
         std::string executor_owned_mode_;
         MissionCatalog::SharedPtr catalog_;

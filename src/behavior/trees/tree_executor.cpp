@@ -625,6 +625,19 @@ void TreeExecutor::registerNodes() {
     }
 
     RegisterWaypointQueueNodes(factory_);
+    RegisterMissionOriginOffsetNodes(factory_);
+
+    {
+        BT::RosNodeParams params;
+
+        params.nh = node;
+        params.default_port_value = "/control/maneuver_controller/combined_drone_awareness";
+
+        factory_.registerNodeType<StoreMissionOriginConditionNode>(
+            "StoreMissionOrigin",
+            params
+        );
+    }
 
     {
         BT::RosNodeParams params;

@@ -1,4 +1,5 @@
 #include <iii_drone_mission/mission/mission_specification.hpp>
+#include <iii_drone_mission/mission/capabilities.hpp>
 
 #include <algorithm>
 #include <set>
@@ -117,6 +118,26 @@ MissionSpecification::MissionSpecification(
         }
         intent_services_.push_back(intent_service);
     }
+    // Optional: catalogs generated before capabilities existed carry none.
+    if (document.contains("required_capabilities")) {
+        const auto & capabilities = document.at("required_capabilities");
+        if (!capabilities.is_array()) {
+            throw std::runtime_error("resolved mission specification required capabilities are malformed");
+        }
+        for (const auto & capability : capabilities) {
+            if (!capability.is_string() || !IsKnownCapability(capability.get<std::string>())) {
+                throw std::runtime_error(
+                    "resolved mission specification names an unknown capability: " + capability.dump()
+                );
+            }
+            required_capabilities_.push_back(capability.get<std::string>());
+        }
+        std::sort(required_capabilities_.begin(), required_capabilities_.end());
+        required_capabilities_.erase(
+            std::unique(required_capabilities_.begin(), required_capabilities_.end()),
+            required_capabilities_.end()
+        );
+    }
 }
 
 mission_specification_entry_t MissionSpecification::GetMissionSpecificationEntry(const std::string & key) const
@@ -206,6 +227,11 @@ std::vector<std::string> MissionSpecification::mode_keys() const
 std::vector<mission_intent_service_t> MissionSpecification::intent_services() const
 {
     return intent_services_;
+}
+
+const std::vector<std::string> & MissionSpecification::required_capabilities() const
+{
+    return required_capabilities_;
 }
 
 MissionSpecificationIterator::MissionSpecificationIterator(base_iterator it) : it_(it) {}

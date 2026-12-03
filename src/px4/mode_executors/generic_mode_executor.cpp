@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/px4/mode_executors/generic_mode_executor.hpp>
+#include <iii_drone_mission/mission/capabilities.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -198,6 +199,27 @@ void GenericModeExecutor::onActivate() {
         is_active_ = false;
         clearGlobalBlackboard("mission activation refused while disarmed");
         releaseHandoffFailsafeDeferral("mission activation refused while disarmed");
+
+        return;
+
+    }
+
+    // Before arming or scheduling anything: a mission whose capabilities
+    // (payload, perception, overview) are not active does not start. The
+    // owned mode refuses too when PX4 runs it (it holds, then PX4 Hold).
+    const std::string capability_refusal =
+        iii_drone::mission::CapabilityGate::Process().ActiveMissionRefusal();
+    if (!capability_refusal.empty()) {
+
+        RCLCPP_ERROR(
+            node_.get_logger(),
+            "GenericModeExecutor::onActivate(): Not starting the mission: %s",
+            capability_refusal.c_str()
+        );
+
+        is_active_ = false;
+        clearGlobalBlackboard("mission activation refused: a required capability is not active");
+        releaseHandoffFailsafeDeferral("mission activation refused: a required capability is not active");
 
         return;
 

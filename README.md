@@ -120,6 +120,68 @@ included), yet need a default for every commissioned onboard profile.
 - Without a global position PX4 takes off to its default takeoff altitude
   (`MIS_TAKEOFF_ALT`) instead of the requested 1.2 m: set it for the cage.
 
+## Field Flight-Basics Missions
+
+The outdoor counterparts of the OptiTrack missions, registered for `real`,
+`sim` and `hil`, experimental (the local and field-candidate catalogs carry
+them; the real default stays `inspection-production`). They declare no
+required capabilities, so they run when payload, perception or overview
+entities are missing (see Mission Capabilities below).
+
+Every target is relative to the **mission origin** the first mode stores
+(`StoreMissionOrigin`, from `/control/maneuver_controller/combined_drone_awareness`):
+the ground point under the vehicle when the mission starts (the take-off point
+for a mission that takes off) at the ground-altitude estimate, and the
+vehicle's heading. Offsets are `forward,left,up` in metres in that heading
+frame (`OffsetFromOrigin`, `OffsetPathFromOrigin`); up is above the take-off
+point. Multi-mode missions keep the origin in the executor's global blackboard
+(`@field_origin`, cleared when the executor's run ends): a later mode selected
+on its own has no origin and fails.
+
+Conservative limits, stated in each specification: 3.0 m to 4.0 m above the
+take-off point, every target within 2.5 m horizontally of the origin,
+FlyToPosition at the parameter set's trajectory limits (0.45 m/s, yaw at most
+0.75 rad/s, on average 0.5 rad/s), waypoint paths at 0.4 m/s with 0.5 m
+blending. FlyToPosition still rejects targets below
+`/control/maneuver_controller/minimum_target_altitude` (1.0 m).
+
+| Mission | Modes | Flight (offsets from the origin) |
+| --- | --- | --- |
+| `field-hover` | Field Hover | hold 10 s, vertically to 3 m above the handover point, climb to 4 m, back to 3 m |
+| `field-maneuvers` | Field Maneuvers | centre at 3 m, stop-and-go and blended 3 m x 3 m box, yaw steps +90/180/-90/0 degrees, height step to 4 m, waypoint path (3.0 m to 3.5 m) |
+| `field-cycle` | Field Takeoff, Field Shuttle, Field Land | take off to 3 m, hover until Proceed (at most 60 s), shuttle 2 m forward and 2 m back facing the travel direction, land at the take-off point |
+| `field-mode-loop` | Field Loop Takeoff, four rectangle modes | take off, then loop stop-and-go and blended laps of a 3 m x 4 m rectangle centred on the take-off point at 3 m and 4 m |
+
+- **field-hover, field-maneuvers**: the pilot hands over from a steady hover
+  (armed, airborne); their modes never run disarmed.
+- **field-cycle**: Proceed is `/mission/field/proceed` (`std_srvs/SetBool`,
+  Field Takeoff only; the GUI's Proceed sends it in that mode). Without Proceed
+  within 60 s it sets `field.cycle_land_now`, Field Shuttle skips the shuttle
+  and Field Land lands.
+- **field-mode-loop**: loops until the pilot or the ground control changes mode.
+- In `real`, select the mission on the ground (selection needs a disarmed,
+  landed vehicle); III Mission on the RC switch's Mission position starts it
+  only while armed. The PX4 takeoff goes to 3 m above the ground's GNSS
+  altitude.
+
+## Mission Capabilities
+
+Each specification declares `required_capabilities` (`payload`, `perception`,
+`overview`): the inspection and reach-charge-leave missions need all three,
+the flight-basics missions none. The catalog build fails when a tree uses a
+node that needs an undeclared capability (`NODE_CAPABILITIES` in
+`iii_drone_mission/mission_catalog.py`).
+
+Supervision runs the providing entities as optional and passes the executor
+their lifecycle nodes (`capability_lifecycle_nodes`). The executor polls their
+lifecycle states every 2 s without blocking (`CapabilityMonitor`,
+`src/mission/capabilities.cpp`) and refuses a mission whose capability is not
+active: at selection (`select_mission_catalog_entry`), in the mode executor's
+activation (before arming), in the RC switch's Mission mode (it keeps holding)
+and when any mode starts its tree (it holds and switches PX4 to Hold).
+`MissionModeStatus` carries `required_capabilities`, `missing_capabilities` and
+`capability_reason`; the Runtime refuses `mission.activate` with that reason.
+
 ## Flight Recording
 
 Mission does not record flights. The system daemon's flight data module
@@ -160,6 +222,13 @@ The package test suite currently validates:
 - the OptiTrack missions: registration, mode names, trees loading against the
   node registry and world targets at or above 1.1 m
   (`opti_track_missions_test.cpp`)
+- the field missions: registration, mode names, every target an offset of
+  3.0 m to 4.0 m up and at most 2.5 m across from a stored origin, yaw steps
+  and the shuttle relative to the start heading, a later mode without an
+  origin failing (`field_missions_test.cpp`)
+- mission capabilities: the supervision watch list, a missing camera, radar or
+  charger/gripper refusing only the missions that need it, and the monitor
+  reading real lifecycle nodes (`mission_capabilities_test.cpp`)
 - literal waypoint lists, stick takeover and handoff-scoped failsafe deferral
 
 Typical package-only commands:

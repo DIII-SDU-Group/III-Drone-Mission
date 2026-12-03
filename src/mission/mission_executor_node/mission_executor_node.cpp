@@ -211,6 +211,26 @@ MissionExecutorNode::MissionExecutorNode(
 	}
 
     declare_parameter<std::string>(kRuntimeProfileParameter, "");
+    declare_parameter<std::vector<std::string>>(kCapabilityLifecycleNodesParameter, std::vector<std::string>{});
+    {
+        // A malformed list is a supervision defect: fail loudly rather than
+        // let a mission start without the peripherals it needs.
+        auto providers = ParseCapabilityLifecycleNodes(
+            get_parameter(kCapabilityLifecycleNodesParameter).as_string_array());
+        if (!providers.empty()) {
+            for (const auto & [capability, nodes] : providers) {
+                std::string names;
+                for (const auto & node : nodes) {
+                    names += (names.empty() ? "" : ", ") + node;
+                }
+                RCLCPP_INFO(get_logger(), "Capability %s is provided by %s", capability.c_str(), names.c_str());
+            }
+            capability_monitor_ = CapabilityMonitor::Create(*this, std::move(providers));
+        } else {
+            RCLCPP_INFO(get_logger(), "No capability nodes to watch; no mission is refused for capabilities");
+        }
+        CapabilityGate::Process().SetMonitor(capability_monitor_);
+    }
 
     get_mission_catalog_service_ = create_service<iii_drone_interfaces::srv::GetMissionCatalog>(
         "get_mission_catalog",
@@ -267,6 +287,7 @@ void MissionExecutorNode::stopOdometryIngress() {
 
 MissionExecutorNode::~MissionExecutorNode() {
     RCLCPP_INFO(get_logger(), "MissionExecutorNode::~MissionExecutorNode()");
+    CapabilityGate::Process().Clear();
     stopOdometryIngress();
 }
 
@@ -615,6 +636,22 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
         return;
     }
 
+    // A mission whose capabilities (payload, perception, overview) are not
+    // active cannot be selected; the flight-basics missions need none.
+    const std::string capability_refusal =
+        CapabilityGate::Process().RefusalFor(requested_id, replacement->required_capabilities());
+    if (!capability_refusal.empty()) {
+        response->success = false;
+        response->message = capability_refusal;
+        publish_active_identity();
+        RCLCPP_WARN(
+            get_logger(),
+            "MissionExecutorNode::selectMissionCatalogEntryService(): %s",
+            capability_refusal.c_str()
+        );
+        return;
+    }
+
     std::string message;
     const bool success = mission_executor_->SelectMissionSpecification(
         replacement,
@@ -773,6 +810,23 @@ void MissionExecutorNode::publishMissionModeStatus() {
                 msg.modes.push_back(entry);
             }
         }
+    }
+
+    if (capability_monitor_ != nullptr) {
+        capability_monitor_->Poll();
+    }
+    if (mission_executor_ != nullptr && mission_executor_->mission_specification() != nullptr) {
+        const auto specification = mission_executor_->mission_specification();
+        CapabilityGate::Process().SetActiveMission(
+            specification->catalog_id(), specification->required_capabilities());
+        msg.required_capabilities = specification->required_capabilities();
+        const auto missing = CapabilityGate::Process().Missing(specification->required_capabilities());
+        for (const auto & capability : missing) {
+            msg.missing_capabilities.push_back(capability.capability);
+        }
+        msg.capability_reason = CapabilityRefusalReason(specification->catalog_id(), missing);
+    } else {
+        CapabilityGate::Process().SetActiveMission("", {});
     }
 
     msg.mission_active = mission_executor_ != nullptr && mission_executor_->mission_active();

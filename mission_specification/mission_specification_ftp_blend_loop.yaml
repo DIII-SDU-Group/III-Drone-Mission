@@ -1,3 +1,7 @@
+# Flight basics: needs no payload, perception or overview, so it runs even
+# when those peripherals are missing.
+required_capabilities: []
+
 executor_owned_mode: "ftp_blend_loop"
 
 entries:

@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/px4/modes/mission_switch_mode.hpp>
+#include <iii_drone_mission/mission/capabilities.hpp>
 
 #include <cmath>
 #include <limits>
@@ -73,6 +74,25 @@ px4_msgs::msg::VehicleCommand MissionSwitchMode::OwnedModeRequest(
 }
 
 void MissionSwitchMode::requestOwnedMode() {
+    // III Mission starts only a mission whose capabilities are active; else
+    // it keeps holding position for the rest of this activation (it never
+    // starts the mission later on its own) and says why.
+    if (capability_refused_) {
+        return;
+    }
+    const std::string capability_refusal =
+        iii_drone::mission::CapabilityGate::Process().ActiveMissionRefusal();
+    if (!capability_refusal.empty()) {
+        RCLCPP_ERROR(
+            node().get_logger(),
+            "MissionSwitchMode: not starting the selected mission, holding position: %s. "
+            "Select a mission that does not need it (e.g. a field flight-basics mission), "
+            "or switch to Position.",
+            capability_refusal.c_str()
+        );
+        capability_refused_ = true;
+        return;
+    }
     const px4_ros2::ModeBase::ModeID owned = owned_mode_id_();
     if (owned == px4_ros2::ModeBase::kModeIDInvalid) {
         RCLCPP_WARN(node().get_logger(), "MissionSwitchMode: the mission's owned mode is not registered; holding.");
@@ -105,6 +125,7 @@ void MissionSwitchMode::onActivate() {
 
     since_activation_s_ = 0.0;
     requests_sent_ = 0;
+    capability_refused_ = false;
 
     RCLCPP_INFO(
         node().get_logger(),

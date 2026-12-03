@@ -41,6 +41,29 @@ ONBOARD_PROFILES = frozenset({"hil", "opti_track", "real"})
 # behavior-node contract carries the allowlists the runtime itself enforces.
 NODE_RESTRICTED_PROFILES = frozenset({"opti_track"})
 CLASSIFICATIONS = frozenset({"production", "experimental", "test", "legacy"})
+# Capabilities beyond flight control a mission may need (system_spec.py runs
+# their entities as optional; the executor refuses a mission whose declared
+# capabilities are not active). Each specification declares its own in
+# `required_capabilities`; the build checks the declaration covers every III
+# behavior node below that its trees use.
+CAPABILITIES = frozenset({"payload", "perception", "overview"})
+NODE_CAPABILITIES = {
+    "GripperCommand": "payload",
+    "VerifyGripperClosed": "payload",
+    "CableChargingMonitor": "payload",
+    "PLMapperCommand": "perception",
+    "VerifyPowerlineDetected": "perception",
+    "SelectTargetLine": "perception",
+    "GetGripperAlignmentYaw": "perception",
+    "CableLanding": "perception",
+    "CableTakeoff": "perception",
+    "HoverOnCable": "perception",
+    "FlyToObject": "perception",
+    "HoverByObject": "perception",
+    "GetPowerlineOverview": "overview",
+    "UpdatePowerlineOverview": "overview",
+    "GetPylonOverview": "overview",
+}
 STATUSES = frozenset({"active", "deprecated"})
 ID_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,126}[a-z0-9])?")
 HASH_PATTERN = re.compile(r"sha256:[a-f0-9]{64}")
@@ -471,6 +494,7 @@ def _validate_specification(
                 "valid_modes": sorted(set(valid_modes)),
             }
         )
+    required_capabilities = _required_capabilities(registration, document, tree_assets)
     specification_raw = registration.specification.read_bytes()
     specification = {
         "kind": "mission_specification",
@@ -483,8 +507,40 @@ def _validate_specification(
         "executor_owned_mode": executor_owned_mode,
         "entries": resolved_entries,
         "intent_services": resolved_intents,
+        "required_capabilities": required_capabilities,
     }
     return resolved_specification, [specification, *sorted(tree_assets.values(), key=lambda item: item["logical_name"])]
+
+
+def _required_capabilities(
+    registration: Registration,
+    document: Mapping[str, Any],
+    tree_assets: Mapping[str, Mapping[str, Any]],
+) -> list[str]:
+    declared = document.get("required_capabilities", [])
+    if (
+        not isinstance(declared, list)
+        or any(not isinstance(value, str) or value not in CAPABILITIES for value in declared)
+        or len(set(declared)) != len(declared)
+    ):
+        raise CatalogError(
+            f"mission {registration.catalog_id} required_capabilities must list distinct capabilities "
+            f"from {', '.join(sorted(CAPABILITIES))}"
+        )
+    needed: dict[str, set[str]] = {}
+    for asset in tree_assets.values():
+        for node in asset["behavior_nodes"]:
+            capability = NODE_CAPABILITIES.get(node)
+            if capability is not None:
+                needed.setdefault(capability, set()).add(node)
+    undeclared = sorted(set(needed) - set(declared))
+    if undeclared:
+        raise CatalogError(
+            f"mission {registration.catalog_id} uses behavior nodes that need undeclared capabilities: "
+            + "; ".join(f"{capability} ({', '.join(sorted(needed[capability]))})" for capability in undeclared)
+            + " (add them to required_capabilities)"
+        )
+    return sorted(declared)
 
 
 def _copy_asset(asset: Mapping[str, Any], output: Path) -> None:
