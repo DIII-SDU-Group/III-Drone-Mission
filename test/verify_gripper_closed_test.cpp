@@ -13,6 +13,7 @@
 
 #include <iii_drone_mission/behavior/condition_nodes/verify_gripper_closed_condition_node.hpp>
 #include <rcutils/logging.h>
+#include "ros_test_isolation.hpp"
 
 using iii_drone::behavior::VerifyGripperClosedConditionNode;
 using iii_drone_interfaces::msg::GripperStatus;
@@ -59,7 +60,7 @@ private:
 class VerifyGripperClosedTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        rclcpp::init(0, nullptr);
+        iii_drone_test::IsolatedInit();
         node_ = std::make_shared<rclcpp::Node>("verify_gripper_closed_test");
         BT::RosNodeParams params;
         params.nh = node_;

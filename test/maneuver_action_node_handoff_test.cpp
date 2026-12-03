@@ -32,6 +32,7 @@
 #include <iii_drone_mission/mission/mission_exit.hpp>
 
 #include <px4_msgs/msg/vehicle_status.hpp>
+#include "ros_test_isolation.hpp"
 
 namespace {
 
@@ -50,7 +51,7 @@ class RclcppContext {
 public:
     RclcppContext() : initialized_here_(!rclcpp::ok()) {
         if (initialized_here_) {
-            rclcpp::init(0, nullptr);
+            iii_drone_test::IsolatedInit();
         }
     }
 

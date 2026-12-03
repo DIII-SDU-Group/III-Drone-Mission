@@ -10,6 +10,7 @@
 #include <px4_msgs/msg/vehicle_land_detected.hpp>
 #include <px4_msgs/msg/vehicle_local_position_setpoint.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include "ros_test_isolation.hpp"
 
 using namespace std::chrono_literals;
 using iii_drone::behavior::WaitForPX4AirborneActionNode;
@@ -35,7 +36,7 @@ VehicleLocalPositionSetpoint thrust(double upward) {
 class WaitForPX4AirborneTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        rclcpp::init(0, nullptr);
+        iii_drone_test::IsolatedInit();
         node_ = std::make_shared<rclcpp::Node>("wait_for_px4_airborne_test");
         publisher_ = node_->create_publisher<VehicleLandDetected>(
             "/fmu/out/vehicle_land_detected",

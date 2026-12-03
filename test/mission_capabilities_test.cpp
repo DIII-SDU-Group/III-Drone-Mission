@@ -18,6 +18,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "ros_test_isolation.hpp"
 
 namespace mission = iii_drone::mission;
 
@@ -195,7 +196,7 @@ TEST(MissionCapabilitiesTest, ACapabilityTheProfileDoesNotProvideIsAvailable)
 
 TEST(MissionCapabilitiesTest, TheMonitorReadsLifecycleStatesWithoutBlocking)
 {
-    rclcpp::init(0, nullptr);
+    iii_drone_test::IsolatedInit();
     {
         auto camera = std::make_shared<rclcpp_lifecycle::LifecycleNode>("cable_camera_manager", "/managed_nodes");
         auto charger = std::make_shared<rclcpp_lifecycle::LifecycleNode>("charger_gripper", "/payload/charger_gripper");

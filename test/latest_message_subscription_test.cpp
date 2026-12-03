@@ -12,6 +12,7 @@
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/float32.hpp>
+#include "ros_test_isolation.hpp"
 
 using namespace std::chrono_literals;
 using iii_drone::behavior::CableChargingMonitorActionNode;
@@ -23,7 +24,7 @@ namespace {
 class LatestMessageSubscriptionTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        rclcpp::init(0, nullptr);
+        iii_drone_test::IsolatedInit();
         node_ = std::make_shared<rclcpp::Node>("latest_message_subscription_test");
     }
 

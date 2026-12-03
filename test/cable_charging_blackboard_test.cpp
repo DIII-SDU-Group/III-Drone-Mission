@@ -8,6 +8,7 @@
 #include <iii_drone_interfaces/msg/charger_status.hpp>
 #include <iii_drone_mission/behavior/action_nodes/cable_charging_monitor_action_node.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include "ros_test_isolation.hpp"
 
 using namespace std::chrono_literals;
 using iii_drone::behavior::CableChargingMonitorActionNode;
@@ -15,7 +16,7 @@ using iii_drone::behavior::CableChargingMonitorActionNode;
 TEST(CableChargingBlackboard, NewManualBypassOverridesPriorCycleLocalValue) {
     int argc = 0;
     char ** argv = nullptr;
-    rclcpp::init(argc, argv);
+    iii_drone_test::IsolatedInit(argc, argv);
     auto node = std::make_shared<rclcpp::Node>("cable_charging_blackboard_test");
     auto global = BT::Blackboard::create();
     auto local = BT::Blackboard::create(global);

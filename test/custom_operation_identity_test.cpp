@@ -17,6 +17,7 @@
 // omits only its executable main and the friend below is the narrow test seam.
 #define III_DRONE_CUSTOM_OPERATION_TESTING
 #include "../src/operations/custom_operation_node.cpp"
+#include "ros_test_isolation.hpp"
 
 namespace {
 
@@ -162,7 +163,7 @@ class RclcppContext {
 public:
     RclcppContext() : initialized_here_(!rclcpp::ok()) {
         if (initialized_here_) {
-            rclcpp::init(0, nullptr);
+            iii_drone_test::IsolatedInit();
         }
     }
 

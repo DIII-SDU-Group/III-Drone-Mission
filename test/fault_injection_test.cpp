@@ -32,6 +32,7 @@
 #include <iii_drone_mission/mission/mission_catalog.hpp>
 #include <iii_drone_mission/mission/mission_specification.hpp>
 #include <iii_drone_mission/mission/runtime_intent_buffer.hpp>
+#include "ros_test_isolation.hpp"
 
 using namespace std::chrono_literals;
 using iii_drone::mission::FaultInjector;
@@ -80,7 +81,7 @@ protected:
     void SetUp() override
     {
         if (!rclcpp::ok()) {
-            rclcpp::init(0, nullptr);
+            iii_drone_test::IsolatedInit();
         }
         Reset();
     }
