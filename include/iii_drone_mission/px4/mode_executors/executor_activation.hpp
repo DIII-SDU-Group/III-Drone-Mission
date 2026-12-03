@@ -46,4 +46,26 @@ inline ActivationArming DecideActivationArming(bool armed, bool owned_mode_allow
     return owned_mode_allows_activation_when_disarmed ? ActivationArming::ArmFirst : ActivationArming::Refuse;
 }
 
+/**
+ * Whether the mode executor must activate itself on this vehicle status.
+ *
+ * px4_ros2 keeps an ActivateAlways executor in charge through the landing and
+ * disarm that end a run (the executor scheduled the mission-done mode itself,
+ * so PX4 never released it), and re-activates an executor whose owned mode is
+ * selected again only while armed. A second ground start of the same mission
+ * (field-cycle, field-mode-loop) would select the owned mode and nothing would
+ * run. True when the owned mode was just selected again while px4_ros2 already
+ * had the executor in charge, its run is over and the vehicle is disarmed; the
+ * first activation (the executor not in charge before) stays px4_ros2's.
+ */
+inline bool ReactivateOnOwnedModeReselection(
+    bool owned_mode_selected,
+    bool owned_mode_selected_before,
+    bool in_charge_before,
+    bool run_active,
+    bool armed
+) {
+    return owned_mode_selected && !owned_mode_selected_before && in_charge_before && !run_active && !armed;
+}
+
 }  // namespace iii_drone::px4

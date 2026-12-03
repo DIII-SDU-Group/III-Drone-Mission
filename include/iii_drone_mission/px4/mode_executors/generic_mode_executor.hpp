@@ -124,6 +124,12 @@ namespace px4 {
         utils::Atomic<bool> is_active_ = false;
         utils::Atomic<bool> triggered_position_control_ = false;
 
+        // The previous vehicle status as the re-selection check saw it
+        // (default callback group only).
+        bool owned_mode_selected_at_last_status_ = false;
+        bool in_charge_at_last_status_ = false;
+        void reactivateOnOwnedModeReselection(const px4_msgs::msg::VehicleStatus & status);
+
         utils::Atomic<ManeuverMode::SharedPtr> current_mode_;
         utils::Atomic<iii_drone::mission::mission_specification_entry_t> current_mode_entry_;
 

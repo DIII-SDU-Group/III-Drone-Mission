@@ -1174,7 +1174,37 @@ void GenericModeExecutor::releaseHandoffFailsafeDeferral(const char * reason) {
 
 }
 
+void GenericModeExecutor::reactivateOnOwnedModeReselection(const px4_msgs::msg::VehicleStatus & status) {
+
+    const bool owned_mode_selected = status.nav_state == static_cast<uint8_t>(ownedMode().id());
+    const bool armed = status.arming_state == px4_msgs::msg::VehicleStatus::ARMING_STATE_ARMED;
+    const bool reactivate = ReactivateOnOwnedModeReselection(
+        owned_mode_selected,
+        owned_mode_selected_at_last_status_,
+        in_charge_at_last_status_,
+        is_active_,
+        armed
+    );
+    owned_mode_selected_at_last_status_ = owned_mode_selected;
+    in_charge_at_last_status_ = isInCharge();
+    if (!reactivate) {
+        return;
+    }
+
+    RCLCPP_INFO(
+        node_.get_logger(),
+        "GenericModeExecutor::reactivateOnOwnedModeReselection(): Mode %s selected again while disarmed after "
+        "the last run ended; PX4 kept mode executor %s in charge, activating it again.",
+        mission_specification_->executor_owned_mode().c_str(),
+        mode_executor_name_.c_str()
+    );
+    onActivate();
+
+}
+
 void GenericModeExecutor::onHandoffVehicleStatus(const px4_msgs::msg::VehicleStatus::SharedPtr msg) {
+
+    reactivateOnOwnedModeReselection(*msg);
 
     if (!handoff_failsafe_deferral_.pending()) {
         if (!failsafe_release_unconfirmed_) {

@@ -10,6 +10,7 @@
 using iii_drone::px4::ActivationArming;
 using iii_drone::px4::DecideActivationArming;
 using iii_drone::px4::ExecutorActivation;
+using iii_drone::px4::ReactivateOnOwnedModeReselection;
 using Activation = px4_ros2::ModeExecutorBase::Settings::Activation;
 
 namespace {
@@ -68,4 +69,19 @@ TEST(ExecutorActivation, InstalledMissions) {
     // mode still refuses a disarmed activation (DecideActivationArming).
     EXPECT_EQ(InstalledMissionActivation("inspection-production"), Activation::ActivateAlways);
     EXPECT_EQ(InstalledMissionActivation("reach-charge-leave-experimental"), Activation::ActivateAlways);
+}
+
+TEST(ExecutorActivation, ReactivatesOnlyOnAGroundReselectionAfterARunEnded) {
+    // field-cycle landed and disarmed; PX4 kept the executor in charge: the
+    // owned mode selected again starts the next run.
+    EXPECT_TRUE(ReactivateOnOwnedModeReselection(true, false, true, false, false));
+    // The first activation: the executor was not in charge (px4_ros2 activates it).
+    EXPECT_FALSE(ReactivateOnOwnedModeReselection(true, false, false, false, false));
+    // Already selected before (no new selection), or a run still going.
+    EXPECT_FALSE(ReactivateOnOwnedModeReselection(true, true, true, false, false));
+    EXPECT_FALSE(ReactivateOnOwnedModeReselection(true, false, true, true, false));
+    // Armed: px4_ros2 re-activates the executor itself.
+    EXPECT_FALSE(ReactivateOnOwnedModeReselection(true, false, true, false, true));
+    // Another mode selected.
+    EXPECT_FALSE(ReactivateOnOwnedModeReselection(false, false, true, false, false));
 }
