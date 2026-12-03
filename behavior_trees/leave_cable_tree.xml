@@ -86,9 +86,15 @@
                   msec="250"
             />
 
+            <!-- Core refuses CableTakeoff until the gripper status reports OPEN.
+                 The charger/gripper board reports its status at 1 Hz and the
+                 open command returns before the board confirms, so the first
+                 attempts can come before the OPEN status: 8 attempts 0.5 s
+                 apart (about 4 s) cover the status period and the gripper's
+                 opening time. -->
             <RetryUntilSuccessful
                name="cable_takeoff_retry_until_successful"
-               num_attempts="3"
+               num_attempts="8"
             >
                 <Decorator ID="Delay" name="delay_cable_takeoff_retry" delay_msec="500">
                     <Action

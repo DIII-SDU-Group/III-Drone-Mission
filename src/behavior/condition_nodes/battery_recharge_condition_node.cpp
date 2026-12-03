@@ -166,8 +166,10 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
         }
         ++stale_failure_count_;
         if (stale_failure_count_ >= static_cast<unsigned int>(retry_count)) {
-            RCLCPP_ERROR(
-                node_->get_logger(),
+            // Every check fails while the voltage is missing (5 Hz): at most
+            // one error every 5 s, with the running count.
+            RCLCPP_ERROR_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 5000,
                 "ShouldRechargeBatteryLowConditionNode::tick(): No charger battery voltage received after %u checks spaced by %.3fs",
                 stale_failure_count_,
                 retry_interval_s
@@ -183,8 +185,8 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
         }
         ++stale_failure_count_;
         if (stale_failure_count_ >= static_cast<unsigned int>(retry_count)) {
-            RCLCPP_ERROR(
-                node_->get_logger(),
+            RCLCPP_ERROR_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 5000,
                 "ShouldRechargeBatteryLowConditionNode::tick(): Charger battery voltage stale age=%.3fs timeout=%.3fs after %u checks spaced by %.3fs",
                 age_s,
                 timeout_s,

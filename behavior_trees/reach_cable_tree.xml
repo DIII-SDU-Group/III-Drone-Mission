@@ -366,7 +366,9 @@
                             </Decorator>
                         </Sequence>
 
-                        <RetryUntilSuccessful name="verify_gripper_closed_after_landing_failure_retry_until_successful" num_attempts="10">
+                        <!-- The board reports the gripper at 1 Hz: 2.5 s covers two
+                             status periods after a landing that did not report success. -->
+                        <RetryUntilSuccessful name="verify_gripper_closed_after_landing_failure_retry_until_successful" num_attempts="25">
                             <Decorator ID="Delay" name="delay_verify_gripper_closed_after_landing_failure" delay_msec="100">
                                 <Condition
                                     ID="VerifyGripperClosed"
