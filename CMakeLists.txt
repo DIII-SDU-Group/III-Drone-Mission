@@ -74,6 +74,7 @@ set(III_DRONE_MISSION_INCLUDE_DIRS
 set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/maneuver_mode.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/mission_switch_mode.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/px4_log_download_arming_check.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/pending_activation_callback.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/mode_provider.hpp"
 
@@ -139,6 +140,7 @@ set(III_DRONE_MISSION_HDRS
 set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/px4/modes/maneuver_mode.cpp"
   "${PROJECT_SOURCE_DIR}/src/px4/modes/mission_switch_mode.cpp"
+  "${PROJECT_SOURCE_DIR}/src/px4/px4_log_download_arming_check.cpp"
   "${PROJECT_SOURCE_DIR}/src/px4/modes/mode_provider.cpp"
 
   "${PROJECT_SOURCE_DIR}/src/px4/mode_executors/generic_mode_executor.cpp"
@@ -558,6 +560,10 @@ if(BUILD_TESTING)
     test/mission_switch_mode_test.cpp
   )
 
+  iii_drone_mission_add_isolated_gtest(iii_drone_px4_log_download_lock_test
+    test/px4_log_download_lock_test.cpp
+  )
+
   if(TARGET iii_drone_mission_specification_test)
     target_include_directories(iii_drone_mission_specification_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_mission_specification_test iii_drone_mission_lib)
@@ -667,6 +673,12 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_mission_switch_mode_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_mission_switch_mode_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_mission_switch_mode_test ${dependencies})
+  endif()
+
+  if(TARGET iii_drone_px4_log_download_lock_test)
+    target_include_directories(iii_drone_px4_log_download_lock_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_px4_log_download_lock_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_px4_log_download_lock_test ${dependencies})
   endif()
 endif()
 
