@@ -573,6 +573,11 @@ void MissionExecutor::registerIntentServices() {
 
                 response->success = true;
                 response->message = "runtime intent enqueued seq=" + std::to_string(sequence_id);
+                std::string served_detail;
+                const bool served = runtime_intent_buffer_->Served(sequence_id, served_detail);
+                if (served) {
+                    response->message = "runtime intent seq=" + std::to_string(sequence_id) + " " + served_detail;
+                }
                 {
                     std::lock_guard<std::mutex> lock(intent_status_mutex_);
                     auto & status = intent_statuses_[intent_service.service_name];
@@ -581,6 +586,17 @@ void MissionExecutor::registerIntentServices() {
                     status.sequence_id = sequence_id;
                     status.lifecycle = request->data ? "acknowledged_onboard" : "cleared";
                     status.detail = response->message;
+                }
+                if (served) {
+                    RCLCPP_INFO(
+                        node_->get_logger(),
+                        "MissionExecutor::runtimeIntentServiceCallback(): Runtime intent seq=%llu flag=%s via %s: %s",
+                        static_cast<unsigned long long>(sequence_id),
+                        intent_service.flag_name.c_str(),
+                        intent_service.service_name.c_str(),
+                        served_detail.c_str()
+                    );
+                    return;
                 }
                 RCLCPP_INFO(
                     node_->get_logger(),
@@ -609,7 +625,13 @@ std::vector<iii_drone_interfaces::msg::MissionIntentStatus> MissionExecutor::int
         statuses.push_back(item.second);
         auto & status = statuses.back();
         std::string ended_mode_key;
+        std::string served_detail;
         if (status.lifecycle == "acknowledged_onboard" &&
+            runtime_intent_buffer_->Served(status.sequence_id, served_detail)) {
+            // Served by what was already under way: the request had its
+            // effect, so it follows that effect (recharging, then completed).
+            status.detail = "runtime intent " + served_detail;
+        } else if (status.lifecycle == "acknowledged_onboard" &&
             runtime_intent_buffer_->Expired(status.sequence_id, ended_mode_key)) {
             status.lifecycle = "rejected";
             status.detail = "runtime intent expired: " + ended_mode_key +

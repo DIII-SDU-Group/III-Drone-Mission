@@ -90,6 +90,7 @@ std::vector<BT::TreeNodeManifest> CustomBehaviorNodeManifests()
         Manifest<ModeExecutorActionNode>("ModeExecutorAction"),
         Manifest<LogMessageActionNode>("LogMessage"),
         Manifest<ApplyPendingIntentUpdatesActionNode>("ApplyPendingIntentUpdates"),
+        Manifest<ServeRuntimeIntentActionNode>("ServeRuntimeIntent"),
         Manifest<SetBlackboardBoolActionNode>("SetBlackboardBool"),
         Manifest<BlackboardBoolConditionNode>("BlackboardBool"),
         Manifest<SetBlackboardStringActionNode>("SetBlackboardString"),

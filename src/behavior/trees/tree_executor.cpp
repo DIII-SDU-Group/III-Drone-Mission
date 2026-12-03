@@ -762,6 +762,15 @@ void TreeExecutor::registerNodes() {
     }
 
     {
+        factory_.registerNodeType<ServeRuntimeIntentActionNode>(
+            "ServeRuntimeIntent",
+            runtime_intent_buffer_,
+            global_blackboard_,
+            node
+        );
+    }
+
+    {
         factory_.registerNodeType<SetBlackboardBoolActionNode>(
             "SetBlackboardBool",
             global_blackboard_

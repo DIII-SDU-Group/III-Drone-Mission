@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -52,8 +53,47 @@ namespace mission {
             update.sequence_id = ++next_sequence_id_;
             update.stamp = stamp;
             update.mode_key = mode_key;
+            const auto served = served_flags_.find(flag_name);
+            if (value && served != served_flags_.end()) {
+                rememberServed(update.sequence_id, served->second);
+                return update.sequence_id;
+            }
             pending_updates_.push_back(update);
             return update.sequence_id;
+        }
+
+        /**
+         * What the flag asks for is already under way in this activation
+         * (a battery-low recharge serves a Recharge-now request): pending
+         * and later requests of the flag are served, not applied (which
+         * would start it a second time) and not expired. Returns the
+         * pending ones it served. The next activation ends it.
+         */
+        std::vector<RuntimeIntentUpdate> ServeFlag(const std::string & flag_name, const std::string & detail) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            served_flags_[flag_name] = detail;
+            std::vector<RuntimeIntentUpdate> kept;
+            std::vector<RuntimeIntentUpdate> served;
+            for (auto & update : pending_updates_) {
+                (update.flag_name == flag_name && update.value ? served : kept).push_back(std::move(update));
+            }
+            pending_updates_.swap(kept);
+            for (const auto & update : served) {
+                rememberServed(update.sequence_id, detail);
+            }
+            return served;
+        }
+
+        // Whether the intent was served by what was already under way.
+        bool Served(uint64_t sequence_id, std::string & detail) const {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto & entry : served_) {
+                if (entry.first == sequence_id) {
+                    detail = entry.second;
+                    return true;
+                }
+            }
+            return false;
         }
 
         std::vector<RuntimeIntentUpdate> Drain() {
@@ -68,6 +108,7 @@ namespace mission {
         std::vector<RuntimeIntentUpdate> BeginModeActivation(const std::string & mode_key) {
             std::lock_guard<std::mutex> lock(mutex_);
             active_mode_key_ = mode_key;
+            served_flags_.clear();
             std::vector<RuntimeIntentUpdate> kept;
             std::vector<RuntimeIntentUpdate> expired;
             for (auto & update : pending_updates_) {
@@ -104,11 +145,20 @@ namespace mission {
     private:
         static constexpr std::size_t kExpiredHistory = 32;
 
+        void rememberServed(uint64_t sequence_id, const std::string & detail) {
+            served_.emplace_back(sequence_id, detail);
+            if (served_.size() > kExpiredHistory) {
+                served_.pop_front();
+            }
+        }
+
         mutable std::mutex mutex_;
         uint64_t next_sequence_id_ = 0;
         std::string active_mode_key_;
         std::vector<RuntimeIntentUpdate> pending_updates_;
         std::deque<std::pair<uint64_t, std::string>> expired_;
+        std::map<std::string, std::string> served_flags_;
+        std::deque<std::pair<uint64_t, std::string>> served_;
     };
 
 } // namespace mission

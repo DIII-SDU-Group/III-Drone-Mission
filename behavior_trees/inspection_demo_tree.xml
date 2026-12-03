@@ -102,6 +102,13 @@
                     value="manual_trigger"
                 />
 
+                <Action
+                    ID="LogMessage"
+                    name="log_manual_recharge_start"
+                    message="Recharge starts: reason manual_trigger (Recharge now)"
+                    log_level="1"
+                />
+
                 <SetBlackboardBool
                     name="set_manual_charging_bypass"
                     flag="charging.bypass_battery_full_check"
@@ -131,13 +138,22 @@
                     value="battery_low"
                 />
 
-                <!-- A recharge request applied in this tick is served by this
-                     recharge; left set, it would start a second one when the
-                     inspection resumes. -->
-                <SetBlackboardBool
-                    name="clear_served_manual_recharge_request"
+                <Action
+                    ID="LogMessage"
+                    name="log_battery_recharge_start"
+                    message="Recharge starts: reason battery_low"
+                    log_level="1"
+                />
+
+                <!-- A Recharge-now request applied in this tick, or arriving
+                     while the inspection winds down for this recharge, is
+                     served by it: left set, it would start a second one when
+                     the inspection resumes; dropped, the operator would see
+                     it expire. -->
+                <ServeRuntimeIntent
+                    name="serve_manual_recharge_request"
                     flag="inspection_demo.manual_recharge_requested"
-                    value="false"
+                    served_by="the battery_low recharge"
                 />
             </Sequence>
         </Fallback>

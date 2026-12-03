@@ -126,6 +126,59 @@ NodeStatus ApplyPendingIntentUpdatesActionNode::tick() {
 }
 
 /*****************************************************************************/
+// ServeRuntimeIntentActionNode
+/*****************************************************************************/
+
+ServeRuntimeIntentActionNode::ServeRuntimeIntentActionNode(
+    const std::string & name,
+    const NodeConfig & config,
+    std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer,
+    BT::Blackboard::Ptr global_blackboard,
+    std::shared_ptr<rclcpp::Node> node
+) : SyncActionNode(name, config),
+    runtime_intent_buffer_(runtime_intent_buffer),
+    global_blackboard_(global_blackboard),
+    node_(node) { }
+
+PortsList ServeRuntimeIntentActionNode::providedPorts() {
+    return {
+        InputPort<std::string>("flag", "The intent flag whose requests are served."),
+        InputPort<std::string>("served_by", "What serves them, e.g. 'the battery_low recharge'.")
+    };
+}
+
+NodeStatus ServeRuntimeIntentActionNode::tick() {
+    std::string flag;
+    std::string served_by;
+    if (!getInput("flag", flag) || flag.empty() || !getInput("served_by", served_by) || served_by.empty()) {
+        return NodeStatus::FAILURE;
+    }
+    const std::string detail = "served by " + served_by + " already under way";
+
+    bool applied = false;
+    getBoolFromBlackboards(config(), global_blackboard_, flag, applied);
+    if (applied) {
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "ServeRuntimeIntentActionNode::tick(): The request applied in this tick (flag=%s) is %s",
+            flag.c_str(), detail.c_str()
+        );
+    }
+    setBoolInBlackboards(config(), global_blackboard_, flag, false);
+
+    if (runtime_intent_buffer_) {
+        for (const auto & update : runtime_intent_buffer_->ServeFlag(flag, detail)) {
+            RCLCPP_INFO(
+                node_->get_logger(),
+                "ServeRuntimeIntentActionNode::tick(): Runtime intent seq=%llu flag=%s is %s",
+                static_cast<unsigned long long>(update.sequence_id), flag.c_str(), detail.c_str()
+            );
+        }
+    }
+    return NodeStatus::SUCCESS;
+}
+
+/*****************************************************************************/
 // SetBlackboardBoolActionNode
 /*****************************************************************************/
 
