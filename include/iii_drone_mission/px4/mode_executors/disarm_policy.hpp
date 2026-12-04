@@ -29,8 +29,13 @@ struct DisarmEvidence {
     std::optional<bool> px4_landed_or_maybe_landed;
 };
 
-/** Maximum age of Core's awareness for a disarm decision (published at 10 Hz or faster). */
-constexpr double kDisarmAwarenessMaxAgeS = 1.0;
+/**
+ * Maximum age of Core's awareness for a disarm decision: three of its 500 ms
+ * publication periods (combined_drone_awareness_pub_period_ms). Its
+ * gripper_latched already requires a board frame at most 2.5 s old, and the
+ * trees verify that frame themselves immediately before the disarm.
+ */
+constexpr double kDisarmAwarenessMaxAgeS = 1.5;
 /** Maximum age of PX4's land detector for a disarm decision (republished at least at 1 Hz). */
 constexpr double kDisarmLandSampleMaxAgeS = 2.5;
 
