@@ -47,6 +47,8 @@
 #include <iii_drone_mission/px4/modes/mode_provider.hpp>
 
 #include <iii_drone_mission/px4/mode_executors/executor_activation.hpp>
+#include <iii_drone_mission/px4/mode_executors/disarm_policy.hpp>
+#include <iii_drone_mission/behavior/latest_message_subscription.hpp>
 
 #include <iii_drone_mission/px4/mode_executors/handoff_failsafe_deferral.hpp>
 
@@ -68,6 +70,7 @@
 // PX4:
 
 #include <px4_msgs/msg/vehicle_status.hpp>
+#include <px4_msgs/msg/vehicle_land_detected.hpp>
 #include <px4_msgs/msg/manual_control_setpoint.hpp>
 
 /*****************************************************************************/
@@ -258,11 +261,18 @@ namespace px4 {
 
         bool canLand();
         bool canArm();
-        bool canDisarm();
+        /**
+         * R2/R5: a non-forced disarm only, while PX4 reports landed or maybe
+         * landed and the gripper is latched (or the vehicle is on the
+         * ground); see disarm_policy.hpp.
+         */
+        bool canDisarm(bool force_requested);
         bool canTakeoff(float altitude);
 
         rclcpp::Subscription<iii_drone_interfaces::msg::CombinedDroneAwareness>::SharedPtr combined_drone_awareness_sub_;
         utils::History<adapters::CombinedDroneAwarenessAdapter> combined_drone_awareness_adapter_history_;
+        utils::Atomic<std::chrono::steady_clock::time_point> combined_drone_awareness_received_at_{};
+        std::unique_ptr<iii_drone::behavior::LatestMessageSubscription<px4_msgs::msg::VehicleLandDetected>> land_detected_;
 
         void clearGlobalBlackboard(const std::string & reason);
 

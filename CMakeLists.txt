@@ -113,6 +113,8 @@ set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/inspection_waypoint_progress_nodes.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/cable_charging_monitor_action_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/wait_for_px4_airborne_action_node.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/gripper_safety.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/gripper_safety_nodes.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/split_point_queue_action_node.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/inject_fault_action_node.hpp"
 
@@ -183,6 +185,7 @@ set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/inspection_waypoint_progress_nodes.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/cable_charging_monitor_action_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/wait_for_px4_airborne_action_node.cpp"
+  "${PROJECT_SOURCE_DIR}/src/behavior/gripper_safety_nodes.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/split_point_queue_action_node.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/inject_fault_action_node.cpp"
 
@@ -497,6 +500,11 @@ if(BUILD_TESTING)
     PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
   )
 
+  ament_add_pytest_test(iii_drone_gripper_safety_tree_lint_test
+    test/test_gripper_safety_tree_lint.py
+    PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
+  )
+
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_specification_test
     test/mission_specification_test.cpp
   )
@@ -597,6 +605,10 @@ if(BUILD_TESTING)
   )
   iii_drone_mission_add_isolated_gtest(iii_drone_fault_missions_test
     test/fault_missions_test.cpp
+  )
+  iii_drone_mission_add_isolated_gtest(iii_drone_cable_gripper_safety_test
+    test/cable_gripper_safety_test.cpp
+    TIMEOUT 180
   )
 
   if(TARGET iii_drone_mission_specification_test)
@@ -744,6 +756,11 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_fault_missions_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_fault_missions_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_fault_missions_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_cable_gripper_safety_test)
+    target_include_directories(iii_drone_cable_gripper_safety_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_cable_gripper_safety_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_cable_gripper_safety_test ${dependencies})
   endif()
 endif()
 

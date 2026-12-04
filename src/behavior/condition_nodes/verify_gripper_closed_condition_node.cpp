@@ -21,32 +21,43 @@ VerifyGripperClosedConditionNode::VerifyGripperClosedConditionNode(
         conf, 
         params,
         rclcpp::QoS(rclcpp::KeepLast(1)).best_effort()
-),  node_ptr_(params.nh.lock()) { }
+),  node_ptr_(params.nh.lock()),
+    board_(*node_ptr_, params.default_port_value) { }
 
-NodeStatus VerifyGripperClosedConditionNode::onTick(const std::shared_ptr<iii_drone_interfaces::msg::GripperStatus> & last_msg) {
+NodeStatus VerifyGripperClosedConditionNode::onTick(const std::shared_ptr<iii_drone_interfaces::msg::GripperStatus> &) {
+    return evaluate(node_ptr_->get_clock()->now());
+}
+
+NodeStatus VerifyGripperClosedConditionNode::evaluate(const rclcpp::Time & now) {
 
     RCLCPP_DEBUG(
         node_ptr_->get_logger(),
-        "VerifyGripperClosedConditionNode::onTick(): Checking gripper closed"
+        "VerifyGripperClosedConditionNode::evaluate(): Checking gripper closed"
     );
 
-    if (!last_msg) {
+    // The board reports at 1 Hz without a stamp: only a frame received at
+    // most gripper_safety::kBoardStatusMaxAgeS ago counts. The base class's
+    // last message may be one the shared subscription has held for a long
+    // time; it is not used.
+    const auto board = board_.history();
+
+    if (!board.HasFrame()) {
         // Expected on the first tick of a fresh subscription; the tree
         // retries. A status missing for longer is reported.
-        const auto now = std::chrono::steady_clock::now();
+        const auto steady_now = std::chrono::steady_clock::now();
         if (!missing_since_) {
-            missing_since_ = now;
+            missing_since_ = steady_now;
         }
-        if (now - *missing_since_ >= kMissingStatusWarnAfter) {
+        if (steady_now - *missing_since_ >= kMissingStatusWarnAfter) {
             RCLCPP_WARN(
                 node_ptr_->get_logger(),
-                "VerifyGripperClosedConditionNode::onTick(): No gripper status message received for %.1f s",
-                std::chrono::duration<double>(now - *missing_since_).count()
+                "VerifyGripperClosedConditionNode::evaluate(): No gripper status message received for %.1f s",
+                std::chrono::duration<double>(steady_now - *missing_since_).count()
             );
         } else {
             RCLCPP_DEBUG(
                 node_ptr_->get_logger(),
-                "VerifyGripperClosedConditionNode::onTick(): No gripper status message received"
+                "VerifyGripperClosedConditionNode::evaluate(): No gripper status message received"
             );
         }
         return NodeStatus::FAILURE;
@@ -61,23 +72,25 @@ NodeStatus VerifyGripperClosedConditionNode::onTick(const std::shared_ptr<iii_dr
     if (injector.AnyArmed() && injector.Take(iii_drone::mission::FaultKind::GripperNotClosed)) {
         RCLCPP_WARN(
             node_ptr_->get_logger(),
-            "FAULT INJECTION gripper_not_closed: reporting the gripper as not closed (real status %u)",
-            static_cast<unsigned int>(last_msg->gripper_status)
+            "FAULT INJECTION gripper_not_closed: reporting the gripper as not closed (real status: %s)",
+            board.Describe(now).c_str()
         );
         return NodeStatus::FAILURE;
     }
 
-    if (last_msg->gripper_status == iii_drone_interfaces::msg::GripperStatus::GRIPPER_STATUS_CLOSED) {
+    if (board.Latched(now)) {
         RCLCPP_INFO(
             node_ptr_->get_logger(),
-            "VerifyGripperClosedConditionNode::onTick(): Gripper is closed"
+            "VerifyGripperClosedConditionNode::evaluate(): Gripper is closed (latched, %s)",
+            board.Describe(now).c_str()
         );
         return NodeStatus::SUCCESS;
     }
 
     RCLCPP_INFO(
         node_ptr_->get_logger(),
-        "VerifyGripperClosedConditionNode::onTick(): Gripper is not closed"
+        "VerifyGripperClosedConditionNode::evaluate(): Gripper is not latched: %s",
+        board.Describe(now).c_str()
     );
 
     return NodeStatus::FAILURE;

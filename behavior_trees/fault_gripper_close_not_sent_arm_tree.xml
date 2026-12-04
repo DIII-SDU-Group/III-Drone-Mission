@@ -1,0 +1,25 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultGripperCloseNotSentArm">
+    <!-- Fault No Close (mission fault-gripper-close-not-sent, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to reach_cable, which runs the production tree unchanged.
+
+         Reach Cable flies the real approach (FlyToObject and HoverByObject 1.5 m
+         below the conductor); the gripper close command is not sent (injected). The
+         charger/gripper node keeps commanding OPEN, VerifyGripperCommanded fails after
+         3 s, no CableLanding goal is sent (Core would refuse it too), and the landing
+         fails without contact. The gripper reports OPEN in flight, so it is commanded
+         open (it already is) and the mode fails into Hold below the line. Start with
+         the gripper commanded OPEN (after a normal Leave Cable or Open from the GUI).
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultGripperCloseNotSentArm">
+        <Sequence name="fault_gripper_close_not_sent_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault No Close: arming the fault-injection exercise fault-gripper-close-not-sent" log_level="2"/>
+            <InjectFault name="gripper_close_not_sent" fault="gripper_close_not_sent" mode="reach_cable" duration_s="900" count="1"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

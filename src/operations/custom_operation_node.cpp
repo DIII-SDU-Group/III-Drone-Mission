@@ -45,6 +45,8 @@
 #include <iii_drone_interfaces/srv/clear_maneuver_queue.hpp>
 #include <iii_drone_interfaces/srv/register_offboard_mode.hpp>
 #include <iii_drone_mission/mission/profile_restrictions.hpp>
+#include <iii_drone_mission/behavior/gripper_safety.hpp>
+#include <iii_drone_mission/behavior/latest_message_subscription.hpp>
 #include <iii_drone_mission/px4/setpoints/trajectory_setpoint.hpp>
 #include <iii_drone_mission/px4/stick_takeover.hpp>
 #include <px4_msgs/msg/manual_control_setpoint.hpp>
@@ -390,6 +392,15 @@ public:
         cable_landing_client_ = createManeuverClient<iii_drone_interfaces::action::CableLanding>("cable_landing");
         cable_takeoff_client_ = createManeuverClient<iii_drone_interfaces::action::CableTakeoff>("cable_takeoff");
 
+        // R1: a custom-operation cable landing needs the gripper armed
+        // (commanded CLOSE) and a fresh board status, like the mission's.
+        gripper_commanded_ = std::make_unique<
+            iii_drone::behavior::LatestMessageSubscription<iii_drone_interfaces::msg::GripperCommandState>>(
+                node, "/payload/charger_gripper/gripper_commanded",
+                rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local());
+        gripper_board_ = std::make_unique<iii_drone::behavior::gripper_safety::GripperBoardStatusSubscription>(
+            node, "/payload/charger_gripper/gripper_status");
+
         operation_server_ = rclcpp_action::create_server<CustomOperation>(
             &node_,
             std::string(kOperationNamespace) + "/run_operation",
@@ -555,6 +566,26 @@ private:
     rclcpp_action::Client<iii_drone_interfaces::action::HoverOnCable>::SharedPtr hover_on_cable_client_;
     rclcpp_action::Client<iii_drone_interfaces::action::CableLanding>::SharedPtr cable_landing_client_;
     rclcpp_action::Client<iii_drone_interfaces::action::CableTakeoff>::SharedPtr cable_takeoff_client_;
+    std::unique_ptr<iii_drone::behavior::LatestMessageSubscription<iii_drone_interfaces::msg::GripperCommandState>>
+        gripper_commanded_;
+    std::unique_ptr<iii_drone::behavior::gripper_safety::GripperBoardStatusSubscription> gripper_board_;
+
+    /** Why a cable landing may not start now; empty when the gripper is armed and the board is fresh. */
+    std::string cableLandingGripperRefusal() const {
+        using namespace iii_drone::behavior::gripper_safety;
+        const rclcpp::Time now = node_.get_clock()->now();
+        std::optional<iii_drone::behavior::LatestMessageSubscription<GripperCommandState>::Sample> sample;
+        if (gripper_commanded_) {
+            sample = gripper_commanded_->latest();
+        }
+        return CableLandingRefusal(
+            sample.has_value(),
+            sample ? sample->message : GripperCommandState(),
+            sample ? sample->receive_time : now,
+            sample ? sample->sequence : 0,
+            gripper_board_ ? gripper_board_->history() : GripperBoardHistory(),
+            now);
+    }
 
     std::atomic_bool active_{false};
     std::atomic_bool manual_position_control_triggered_{false};
@@ -954,6 +985,16 @@ private:
                     makeHoverOnCableGoal(goal->arguments_json)
                 );
             } else if (operation == "cable_landing") {
+                const std::string gripper_refusal = cableLandingGripperRefusal();
+                if (!gripper_refusal.empty()) {
+                    RCLCPP_WARN(
+                        node_.get_logger(),
+                        "CustomOperationMode::handleOperationAccepted(): cable_landing refused: %s",
+                        gripper_refusal.c_str()
+                    );
+                    abortOperation(context, "cable_landing refused: " + gripper_refusal);
+                    return;
+                }
                 dispatchTyped<iii_drone_interfaces::action::CableLanding>(
                     context,
                     cable_landing_client_,

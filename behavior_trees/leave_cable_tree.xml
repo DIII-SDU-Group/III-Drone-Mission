@@ -21,6 +21,17 @@
                 reset="false"
             />
 
+            <!-- Arm only while the gripper holds the conductor: a fresh
+                 latched CLOSED from the board (1 Hz). -->
+            <RetryUntilSuccessful name="verify_gripper_latched_before_arming_retry" num_attempts="30">
+                <Decorator ID="Delay" name="delay_verify_gripper_latched_before_arming" delay_msec="100">
+                    <Condition
+                        ID="VerifyGripperClosed"
+                        name="verify_gripper_latched_before_arming"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
+
             <RetryUntilSuccessful name="arm_on_cable_retry" num_attempts="5">
                 <Delay name="delay_arm_on_cable" delay_msec="1000">
                     <Action 
@@ -34,76 +45,97 @@
             <!-- Hold the cable before opening the gripper. The push is an
                  upward acceleration (thrust = hover thrust * (1 + a/g)), not a
                  velocity: against the cable a velocity setpoint winds PX4's
-                 integrator up to maximum thrust. The gripper opens only once
-                 the push is established and PX4 has reported the vehicle
-                 airborne without interruption, so PX4 cannot consider it
-                 landed (cut thrust or disarm) while the gripper opens.
-                 Otherwise the vehicle disarms and stays on the cable. -->
-            <Fallback name="hold_cable_or_stay_on_it">
-                <Sequence name="push_until_px4_airborne">
+                 integrator up to maximum thrust. R3: the gripper opens only
+                 once the push is established and CableReleaseGate has seen
+                 PX4 armed, airborne, commanding at least 0.8x the hover
+                 thrust and past its post-takeoff lockdown and spool-up, for
+                 1 s without interruption. Otherwise (or if the open is
+                 refused) the gripper stays closed and the vehicle lands on the
+                 cable under PX4 Land; it is never force-disarmed. -->
+            <Fallback name="push_and_release_or_stay_on_cable">
+                <Sequence name="push_gate_and_open_sequence">
+                    <!-- The push keeps its reference after it is established
+                         through the release gate (up to 10 s), the open and
+                         the take-off attempts (about 4.3 s), until CableTakeoff
+                         takes over: 20 s. -->
                     <Action ID="HoverOnCable" name="pre_release_push"
                         target_cable_id="{@target_cable_id}"
                         cable_release_push="true"
                         sustain_action="true"
                         duration_s="10."
-                        stop_maneuver_after_timeout_ms="10000"
+                        stop_maneuver_after_timeout_ms="20000"
                     />
-                    <Action ID="WaitForPX4Airborne" name="px4_airborne_before_release"
+                    <Action ID="CableReleaseGate" name="release_gate_before_gripper_open"
                         hold_ms="1000"
-                        timeout_ms="5000"
+                        timeout_ms="10000"
+                    />
+                    <Action 
+                        ID="GripperCommand" 
+                        name="gripper_command_open" 
+                        gripper_command="0" 
                     />
                 </Sequence>
-                <Sequence name="push_failed_stay_on_cable">
-                    <Action
-                        ID="LogMessage"
-                        name="log_push_failed"
-                        message="Leave cable: push against the cable was not established; keeping the gripper closed and disarming on the cable."
-                        log_level="3"
-                    />
-                    <RetryUntilSuccessful name="disarm_on_cable_after_failed_push" num_attempts="5">
-                        <Delay name="delay_disarm_after_failed_push" delay_msec="500">
-                            <Action
-                                ID="ModeExecutorAction"
-                                name="disarm_on_cable"
-                                action_request_type="4"
-                                force_disarm="true"
-                            />
-                        </Delay>
-                    </RetryUntilSuccessful>
-                    <AlwaysFailure name="leave_cable_failed_on_cable"/>
-                </Sequence>
+                <SubTree ID="StayOnCableAfterFailedRelease"/>
             </Fallback>
 
-            <Action 
-                  ID="GripperCommand" 
-                  name="gripper_command_open" 
-                  gripper_command="0" 
+            <!-- Core refuses CableTakeoff until the board reports OPEN (fresh).
+                 The board reports its status at 1 Hz and the open command
+                 returns before the board confirms, so the first attempts can
+                 come before the OPEN status: 8 attempts 0.5 s apart (about 4 s)
+                 cover the status period and the gripper's opening time. Until
+                 a take-off is accepted the push holds the vehicle against the
+                 conductor (Core turns it into a zero vertical velocity hold if
+                 the vehicle rises), and GuardCableRelease watches PX4: landed,
+                 maybe landed, disarmed or thrust below 0.8x hover re-closes
+                 the gripper and fails into Hold (never a disarm). R4: the
+                 take-off descends 1.5 m on a jerk-bounded quintic
+                 (0.45 m/s, 0.5 m/s^2, 1 m/s^3). -->
+            <Script
+                name="reset_takeoff_terminal_state"
+                code="takeoff_terminal_state := 'NOT_STARTED'"
             />
-
-            <Action
-                  ID="Sleep"
-                  name="wait_for_gripper_release"
-                  msec="250"
-            />
-
-            <!-- Core refuses CableTakeoff until the gripper status reports OPEN.
-                 The charger/gripper board reports its status at 1 Hz and the
-                 open command returns before the board confirms, so the first
-                 attempts can come before the OPEN status: 8 attempts 0.5 s
-                 apart (about 4 s) cover the status period and the gripper's
-                 opening time. -->
-            <RetryUntilSuccessful
-               name="cable_takeoff_retry_until_successful"
-               num_attempts="8"
-            >
-                <Decorator ID="Delay" name="delay_cable_takeoff_retry" delay_msec="500">
-                    <Action
-                       ID="CableTakeoff"
-                       name="cable_takeoff"
-                       target_cable_id="{@target_cable_id}"
-                    />
+            <Fallback name="take_off_under_release_guard_or_reclose">
+                <Decorator ID="GuardCableRelease" name="guard_release_until_takeoff_accepted"
+                    takeoff_state="{takeoff_terminal_state}"
+                >
+                    <Sequence name="cable_takeoff_after_release_sequence">
+                        <Action
+                              ID="Sleep"
+                              name="wait_for_gripper_release"
+                              msec="250"
+                        />
+                        <RetryUntilSuccessful
+                           name="cable_takeoff_retry_until_successful"
+                           num_attempts="8"
+                        >
+                            <Decorator ID="Delay" name="delay_cable_takeoff_retry" delay_msec="500">
+                                <Action
+                                   ID="CableTakeoff"
+                                   name="cable_takeoff"
+                                   target_cable_id="{@target_cable_id}"
+                                   terminal_state="{takeoff_terminal_state}"
+                                />
+                            </Decorator>
+                        </RetryUntilSuccessful>
+                    </Sequence>
                 </Decorator>
-            </RetryUntilSuccessful>
+                <Sequence name="reclose_gripper_and_hold_sequence">
+                    <Action
+                        ID="LogMessage"
+                        name="log_release_not_completed"
+                        message="Leave Cable: the gripper opened but the take-off did not complete safely; re-closing (arming) the gripper and holding. No disarm."
+                        log_level="3"
+                    />
+                    <RetryUntilSuccessful name="gripper_reclose_retry" num_attempts="3">
+                        <Action
+                            ID="GripperCommand"
+                            name="gripper_command_reclose_after_release"
+                            gripper_command="1"
+                        />
+                    </RetryUntilSuccessful>
+                    <AlwaysFailure name="leave_cable_failed_reclosed"/>
+                </Sequence>
+            </Fallback>
 
             <Action
                   ID="Sleep"
@@ -201,6 +233,75 @@
                     />
                 </Sequence>
             </IfThenElse>
+        </Sequence>
+     </BehaviorTree>
+
+     <!-- The push or the release was not established, or the open was
+          refused: the gripper stays closed (re-sent; CLOSE is never refused).
+          With a fresh latched CLOSED the vehicle lands on the cable under PX4
+          Land and is disarmed by PX4's land detector (or a disarm PX4 accepts
+          only when landed). Not latched: no Land and no disarm. Always fails:
+          Leave Cable fails into Hold. -->
+     <BehaviorTree ID="StayOnCableAfterFailedRelease">
+        <Sequence name="stay_on_cable_after_failed_release_sequence">
+            <Action
+                ID="LogMessage"
+                name="log_push_failed"
+                message="Leave cable: push or release not established; keeping the gripper closed and landing on the cable under PX4 Land (PX4 disarms on its land detector)."
+                log_level="3"
+            />
+            <RetryUntilSuccessful name="gripper_keep_closed_retry" num_attempts="3">
+                <Action
+                    ID="GripperCommand"
+                    name="gripper_command_keep_closed_after_failed_release"
+                    gripper_command="1"
+                />
+            </RetryUntilSuccessful>
+            <Fallback name="land_on_cable_when_latched_or_hold">
+                <Sequence name="land_on_cable_when_latched_sequence">
+                    <RetryUntilSuccessful name="verify_gripper_latched_before_land_after_failed_release_retry" num_attempts="30">
+                        <Decorator ID="Delay" name="delay_verify_gripper_latched_before_land_after_failed_release" delay_msec="100">
+                            <Condition
+                                ID="VerifyGripperClosed"
+                                name="verify_gripper_latched_before_land_after_failed_release"
+                            />
+                        </Decorator>
+                    </RetryUntilSuccessful>
+                    <Action
+                        ID="ModeExecutorAction"
+                        name="land_on_cable_after_failed_release"
+                        action_request_type="2"
+                    />
+                    <RetryUntilSuccessful name="disarmed_by_px4_landing_after_failed_release_retry" num_attempts="20">
+                        <Decorator ID="Delay" name="delay_disarmed_by_px4_landing_after_failed_release" delay_msec="500">
+                            <Fallback name="disarmed_or_disarm_latched_after_failed_release">
+                                <Condition
+                                    ID="VerifyDisarmed"
+                                    name="verify_disarmed_after_failed_release"
+                                />
+                                <Sequence name="disarm_latched_after_failed_release_sequence">
+                                    <Condition
+                                        ID="VerifyGripperClosed"
+                                        name="verify_gripper_latched_before_disarm_after_failed_release"
+                                    />
+                                    <Action
+                                        ID="ModeExecutorAction"
+                                        name="disarm_on_cable_after_failed_release"
+                                        action_request_type="4"
+                                    />
+                                </Sequence>
+                            </Fallback>
+                        </Decorator>
+                    </RetryUntilSuccessful>
+                </Sequence>
+                <Action
+                    ID="LogMessage"
+                    name="log_not_latched_no_disarm"
+                    message="Leave cable: the gripper does not report latched; not landing and not disarming. Holding."
+                    log_level="3"
+                />
+            </Fallback>
+            <AlwaysFailure name="leave_cable_failed_on_cable"/>
         </Sequence>
      </BehaviorTree>
 

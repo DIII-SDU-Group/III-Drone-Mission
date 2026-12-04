@@ -9,7 +9,9 @@
 // that input had failed (a low or missing battery voltage, a missing charger
 // status, a line that is not detected, a cable yaw that does not settle, an
 // aborted cable landing, a gripper that does not report CLOSED, a rejected
-// cable take-off, a missing vehicle state, an operator intent).
+// cable take-off, a missing vehicle state, an operator intent, a gripper close
+// command that is not sent, a failed release push, a thrust drop after the
+// gripper opened).
 //
 // Opt-in and bounded:
 // - only a mission whose catalog ID starts with "fault-" may arm a fault
@@ -51,6 +53,14 @@ namespace mission {
         CableTakeoffRejected,
         CurrentStateUnavailable,
         OperatorIntent,
+        // Cable landing and release safety exercises (2026-12-04):
+        // the gripper close command is reported sent but never sent;
+        GripperCloseNotSent,
+        // the release gate before the gripper opens reports the push failed;
+        CablePushFailed,
+        // the post-release guard sees PX4's thrust drop before CableTakeoff
+        // is accepted.
+        ReleaseThrustDrop,
     };
 
     /// The InjectFault port name of a kind (e.g. "battery_voltage_low").

@@ -686,6 +686,26 @@ void TreeExecutor::registerNodes() {
     }
 
     {
+        // Gripper safety on the cable (gripper_safety.hpp).
+        factory_.registerNodeType<VerifyGripperCommandedConditionNode>(
+            "VerifyGripperCommanded",
+            node
+        );
+        factory_.registerNodeType<CableReleaseGateActionNode>(
+            "CableReleaseGate",
+            node
+        );
+        factory_.registerNodeType<GuardCableReleaseDecorator>(
+            "GuardCableRelease",
+            node
+        );
+        factory_.registerNodeType<GripperUnlatchedInFlightConditionNode>(
+            "GripperUnlatchedInFlight",
+            node
+        );
+    }
+
+    {
         factory_.registerNodeType<CableChargingMonitorActionNode>(
             "CableChargingMonitor",
             node,

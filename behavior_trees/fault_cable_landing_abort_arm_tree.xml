@@ -7,9 +7,10 @@
          below the conductor, gripper close command) but sends no landing goal: the
          landing reports ACCEPTED then ACTION_ABORTED. The abort branch runs the
          CableTakeoff retry (1.5 m down, or rejected by Core), waits 2 s, and the
-         gripper check fails (injected). After the third abort the mode fails into
-         Hold below the line. No contact; the gripper stays commanded closed: open it
-         from the GUI.
+         gripper check fails (injected). After the third abort the landing fails:
+         the board reports the gripper OPEN (no contact) while PX4 reports the vehicle
+         in flight, so the gripper is disarmed (opened) and the mode fails into Hold
+         below the line.
 
          Every fault is software only, applies only in the mode it names, and
          is cleared when the run ends (completion, Hold or any other mode

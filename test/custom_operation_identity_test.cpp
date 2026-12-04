@@ -621,6 +621,42 @@ TEST(CustomOperationIdentity, OperationServerHandlesItsRequestsOneAtATime) {
     EXPECT_NE(group, fixture.mode.operationCallbackGroup());
 }
 
+// The charger/gripper node commanding CLOSE (gripper armed) and the board
+// reporting OPEN (not latched yet), fresh: what a cable landing needs (R1).
+void ArmGripper(const rclcpp::Node::SharedPtr & node) {
+    auto commanded = node->create_publisher<iii_drone_interfaces::msg::GripperCommandState>(
+        "/payload/charger_gripper/gripper_commanded",
+        rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local());
+    auto status = node->create_publisher<iii_drone_interfaces::msg::GripperStatus>(
+        "/payload/charger_gripper/gripper_status", rclcpp::QoS(rclcpp::KeepLast(1)).best_effort());
+    iii_drone_interfaces::msg::GripperCommandState close;
+    close.command = iii_drone_interfaces::msg::GripperCommandState::COMMAND_CLOSE;
+    iii_drone_interfaces::msg::GripperStatus open;
+    open.gripper_status = iii_drone_interfaces::msg::GripperStatus::GRIPPER_STATUS_OPEN;
+    for (int i = 0; i < 20; ++i) {
+        commanded->publish(close);
+        status->publish(open);
+        std::this_thread::sleep_for(20ms);
+    }
+}
+
+// R1: a custom-operation cable landing is refused (no goal reaches Core)
+// unless the gripper is armed and the board status is fresh.
+TEST(CustomOperationIdentity, CableLandingIsRefusedUntilTheGripperIsArmed) {
+    RclcppContext context;
+    Fixture fixture;
+    ASSERT_TRUE(fixture.waitForServer());
+    fixture.startBackgroundSpin();
+
+    auto refused = fixture.send("cable_landing", "{}");
+    ASSERT_TRUE(waitWithoutSpinning([&] { return refused.wait_for(0ms) == std::future_status::ready; }));
+    ASSERT_TRUE(waitWithoutSpinning([&] { return !fixture.mode.operationActive(); }));
+    EXPECT_FALSE(fixture.cable_landing.receivedGoal());
+
+    ArmGripper(fixture.maneuver_node);
+    assertStampedAndComplete(fixture, "cable_landing", fixture.cable_landing);
+}
+
 TEST(CustomOperationIdentity, AllProductionDispatchersStampAValidIdentity) {
     RclcppContext context;
     Fixture fixture;
@@ -636,6 +672,7 @@ TEST(CustomOperationIdentity, AllProductionDispatchersStampAValidIdentity) {
     assertStampedAndComplete(fixture, "hover", fixture.hover);
     assertStampedAndComplete(fixture, "hover_by_object", fixture.hover_by_object);
     assertStampedAndComplete(fixture, "hover_on_cable", fixture.hover_on_cable);
+    ArmGripper(fixture.maneuver_node);
     assertStampedAndComplete(fixture, "cable_landing", fixture.cable_landing);
     assertStampedAndComplete(fixture, "cable_takeoff", fixture.cable_takeoff);
 }

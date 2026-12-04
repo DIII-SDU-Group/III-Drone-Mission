@@ -70,7 +70,8 @@ const FaultKind kAllKinds[] = {
     FaultKind::BatteryVoltageLow, FaultKind::BatteryVoltageMissing, FaultKind::ChargerStatusMissing,
     FaultKind::PowerlineNotDetected, FaultKind::CableYawUnsettled, FaultKind::CableLandingAborted,
     FaultKind::GripperNotClosed, FaultKind::CableTakeoffRejected, FaultKind::CurrentStateUnavailable,
-    FaultKind::OperatorIntent,
+    FaultKind::OperatorIntent, FaultKind::GripperCloseNotSent, FaultKind::CablePushFailed,
+    FaultKind::ReleaseThrustDrop,
 };
 
 // The process-wide injector the production nodes consult: every test starts

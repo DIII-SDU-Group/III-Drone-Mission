@@ -43,6 +43,9 @@ const std::map<std::string, std::string> kFaultMissions = {
     {"fault-cable-yaw-unsettled", "reach-charge-leave-experimental"},
     {"fault-cable-landing-abort", "reach-charge-leave-experimental"},
     {"fault-cable-takeoff-retry", "reach-charge-leave-experimental"},
+    {"fault-gripper-close-not-sent", "reach-charge-leave-experimental"},
+    {"fault-cable-push-failed", "reach-charge-leave-experimental"},
+    {"fault-release-thrust-drop", "reach-charge-leave-experimental"},
 };
 
 // The faults each exercise arms: fault kind @ mode.
@@ -59,12 +62,16 @@ const std::map<std::string, std::multiset<std::string>> kArmedFaults = {
     {"fault-cable-yaw-unsettled", {"cable_yaw_unsettled@reach_cable"}},
     {"fault-cable-landing-abort", {"cable_landing_aborted@reach_cable", "gripper_not_closed@reach_cable"}},
     {"fault-cable-takeoff-retry", {"operator_intent@cable_charging", "cable_takeoff_rejected@leave_cable"}},
+    {"fault-gripper-close-not-sent", {"gripper_close_not_sent@reach_cable"}},
+    {"fault-cable-push-failed", {"operator_intent@cable_charging", "cable_push_failed@leave_cable"}},
+    {"fault-release-thrust-drop", {"operator_intent@cable_charging", "release_thrust_drop@leave_cable"}},
 };
 
 const std::vector<std::string> kNewMissions = {
     "fault-start-state-retry", "fault-battery-topic-missing", "fault-battery-low-recharge",
     "fault-manual-recharge", "fault-charger-status-missing", "fault-powerline-not-detected",
     "fault-cable-yaw-unsettled", "fault-cable-landing-abort", "fault-cable-takeoff-retry",
+    "fault-gripper-close-not-sent", "fault-cable-push-failed", "fault-release-thrust-drop",
     "powerline-approach-experimental", "field-endurance-hover",
 };
 

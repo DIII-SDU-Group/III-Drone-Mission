@@ -24,11 +24,29 @@
                 initial_yaw="{@initial_yaw}"
             />
 
-            <SubTree 
-                ID="LandOnCableCoreTree"
-                start_position="{start_position}"
-                start_yaw="{start_yaw}"
-            />
+            <!-- A landing that fails secures the gripper and fails into Hold:
+                 it is disarmed (opened) only when the board reports it open in
+                 flight, otherwise it stays armed. -->
+            <Fallback name="land_on_cable_or_secure_gripper_and_hold">
+                <SubTree 
+                    ID="LandOnCableCoreTree"
+                    start_position="{start_position}"
+                    start_yaw="{start_yaw}"
+                />
+                <SubTree ID="SecureGripperAfterFailedLanding"/>
+            </Fallback>
+
+            <!-- R2: land (and later disarm) on the cable only with a fresh
+                 latched CLOSED from the board (1 Hz) immediately before. Not
+                 latched: no Land on the cable; the mode fails into Hold. -->
+            <RetryUntilSuccessful name="verify_gripper_latched_before_land_retry" num_attempts="30">
+                <Decorator ID="Delay" name="delay_verify_gripper_latched_before_land" delay_msec="100">
+                    <Condition
+                        ID="VerifyGripperClosed"
+                        name="verify_gripper_latched_before_land"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
 
             <Action 
                 ID="ModeExecutorAction" 
@@ -36,23 +54,42 @@
                 action_request_type="2"
             />
 
-            <!-- Do not depend on PX4's COM_DISARM_LAND timeout.  The mission
-                 owns the cable handoff and must leave Reach Cable in an
-                 explicitly disarmed state before Cable Charging/Leave Cable. -->
-            <RetryUntilSuccessful name="disarm_on_cable_retry_until_successful" num_attempts="5">
-                <Action
-                    ID="ModeExecutorAction"
-                    name="disarm_on_cable"
-                    action_request_type="4"
-                    force_disarm="true"
-                />
+            <!-- PX4 Land completes when its land detector reports landed: the
+                 gripper holds the vehicle on the conductor. PX4 disarms on its
+                 own (COM_DISARM_LAND); the mission may only add a disarm that
+                 PX4 itself accepts when landed (never forced), and only with
+                 the gripper still latched. If the gripper let go, PX4 Land
+                 takes the vehicle down to the ground and disarms it there. -->
+            <RetryUntilSuccessful name="disarmed_by_px4_landing_retry" num_attempts="20">
+                <Decorator ID="Delay" name="delay_disarmed_by_px4_landing" delay_msec="500">
+                    <Fallback name="disarmed_or_disarm_latched_on_cable">
+                        <Condition
+                            ID="VerifyDisarmed"
+                            name="verify_disarmed"
+                        />
+                        <Sequence name="disarm_latched_on_cable_sequence">
+                            <Condition
+                                ID="VerifyGripperClosed"
+                                name="verify_gripper_latched_before_disarm"
+                            />
+                            <Action
+                                ID="ModeExecutorAction"
+                                name="disarm_on_cable"
+                                action_request_type="4"
+                            />
+                        </Sequence>
+                    </Fallback>
+                </Decorator>
             </RetryUntilSuccessful>
 
-            <RetryUntilSuccessful name="wait_disarmed_retry_until_successful" num_attempts="20">
-                <Decorator ID="Delay" name="delay_wait_disarmed" delay_msec="500">
+            <!-- Reach Cable ends disarmed on the cable with the gripper
+                 latched; a vehicle that came down to the ground fails here and
+                 never reaches Cable Charging or Leave Cable. -->
+            <RetryUntilSuccessful name="verify_gripper_latched_after_disarm_retry" num_attempts="30">
+                <Decorator ID="Delay" name="delay_verify_gripper_latched_after_disarm" delay_msec="100">
                     <Condition
-                        ID="VerifyDisarmed"
-                        name="verify_disarmed"
+                        ID="VerifyGripperClosed"
+                        name="verify_gripper_latched_after_disarm"
                     />
                 </Decorator>
             </RetryUntilSuccessful>
@@ -336,6 +373,19 @@
                                 gripper_command="1"
                             />
 
+                            <!-- R1: the charger/gripper node confirms it sends
+                                 CLOSE (the gripper is armed) before the landing;
+                                 Core refuses the landing otherwise too. -->
+                            <RetryUntilSuccessful name="verify_gripper_close_commanded_retry" num_attempts="30">
+                                <Decorator ID="Delay" name="delay_verify_gripper_close_commanded" delay_msec="100">
+                                    <Condition
+                                        ID="VerifyGripperCommanded"
+                                        name="verify_gripper_close_commanded"
+                                        command="close"
+                                    />
+                                </Decorator>
+                            </RetryUntilSuccessful>
+
                             <Action
                                 ID="CableLanding"
                                 name="cable_landing"
@@ -398,6 +448,9 @@
                     reset="false"
                 />
 
+                <!-- Keep pushing up against the conductor after CLOSED to seat
+                     the gripper (/behavior/hover_on_cable_target_z_velocity,
+                     0.1 m/s), until PX4 Land takes over. -->
                 <Action ID="HoverOnCable" name="hover_on_cable"
                     target_cable_id="{@target_cable_id}"
                     duration_s="10."
@@ -410,16 +463,47 @@
                     msec="1000"
                 />
 
-                <!-- <RetryUntilSuccessful name="gripper_closed_retry" num_attempts="5">
-                    <Delay name="delay_gripper_closed" delay_msec="1000">
-                        <Condition
-                            ID="VerifyGripperClosed"
-                            name="verify_gripper_closed"
-                        />
-                    </Delay>
-                </RetryUntilSuccessful> -->
-
             </Sequence>
         </Sequence>
     </BehaviorTree>
+
+     <!-- After a failed cable landing (or any failure of the landing subtree):
+          the gripper is disarmed (opened) only when the board has reported it
+          OPEN for two board periods without a CLOSED frame (a gripper that
+          just latched is never opened) and PX4 reports the vehicle in flight
+          with thrust. Otherwise it stays armed. Always fails: Hold. -->
+     <BehaviorTree ID="SecureGripperAfterFailedLanding">
+        <Sequence name="secure_gripper_after_failed_landing_sequence">
+            <Action
+                ID="LogMessage"
+                name="log_landing_failed"
+                message="Reach Cable: the cable landing failed; disarming (opening) the gripper only if the board reports it open while the vehicle is in flight, then Hold."
+                log_level="3"
+            />
+            <Fallback name="open_unlatched_gripper_or_keep_it_armed">
+                <Sequence name="open_unlatched_gripper_in_flight_sequence">
+                    <RetryUntilSuccessful name="gripper_unlatched_in_flight_retry" num_attempts="40">
+                        <Decorator ID="Delay" name="delay_gripper_unlatched_in_flight" delay_msec="100">
+                            <Condition
+                                ID="GripperUnlatchedInFlight"
+                                name="gripper_unlatched_in_flight_after_failed_landing"
+                            />
+                        </Decorator>
+                    </RetryUntilSuccessful>
+                    <Action
+                        ID="GripperCommand"
+                        name="gripper_command_open_after_failed_landing"
+                        gripper_command="0"
+                    />
+                </Sequence>
+                <Action
+                    ID="LogMessage"
+                    name="log_gripper_stays_armed"
+                    message="Reach Cable: the gripper stays armed (closed command): it may be latched, or the vehicle is not for sure in flight. Holding."
+                    log_level="3"
+                />
+            </Fallback>
+            <AlwaysFailure name="reach_cable_failed_hold"/>
+        </Sequence>
+     </BehaviorTree>
  </root>

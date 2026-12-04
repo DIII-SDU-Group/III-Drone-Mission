@@ -101,8 +101,16 @@ GenericModeExecutor::GenericModeExecutor(
         [this](const iii_drone_interfaces::msg::CombinedDroneAwareness::SharedPtr msg) {
             CombinedDroneAwarenessAdapter adapter(*msg);
             combined_drone_awareness_adapter_history_.Store(adapter);
+            combined_drone_awareness_received_at_ = std::chrono::steady_clock::now();
         }
 
+    );
+
+    // PX4's land detector for disarm decisions (canDisarm).
+    land_detected_ = std::make_unique<iii_drone::behavior::LatestMessageSubscription<px4_msgs::msg::VehicleLandDetected>>(
+        node_,
+        "/fmu/out/vehicle_land_detected",
+        px4_sub_qos
     );
 
     // Mission Exit monitor: an independent callback group so the falling edge
@@ -1408,7 +1416,7 @@ rclcpp_action::GoalResponse GenericModeExecutor::modeExecutorActionGoalCallback(
                 "GenericModeExecutor::modeExecutorActionGoalCallback(): Received disarming request."
             );
 
-            if (canDisarm()) {
+            if (canDisarm(goal->force_disarm)) {
 
                 RCLCPP_INFO(
                     node_.get_logger(),
@@ -1501,26 +1509,19 @@ void GenericModeExecutor::handleArmAccepted(const std::shared_ptr<GoalHandleMode
 
 void GenericModeExecutor::handleDisarmAccepted(const std::shared_ptr<GoalHandleModeExecutorAction> goal_handle) {
 
-    bool force_disarm = goal_handle->get_goal()->force_disarm;
-
-    if (force_disarm) {
-        RCLCPP_INFO(
-            node_.get_logger(),
-            "GenericModeExecutor::handleDisarmAccepted(): Force disarming."
-        );
-    } else {
-        RCLCPP_INFO(
-            node_.get_logger(),
-            "GenericModeExecutor::handleDisarmAccepted(): Disarming."
-        );
-    }
+    // Never forced (canDisarm refuses a forced request): PX4 accepts this
+    // disarm only while its land detector reports landed or maybe landed.
+    RCLCPP_INFO(
+        node_.get_logger(),
+        "GenericModeExecutor::handleDisarmAccepted(): Disarming (not forced: PX4 accepts it only when landed)."
+    );
 
     (*current_mode_)->StopControls();
 
     px4_ros2::Result res = sendCommandSync(
         px4_msgs::msg::VehicleCommand::VEHICLE_CMD_COMPONENT_ARM_DISARM,
         0,
-        force_disarm ? 21196 : 0
+        0
     );
 
     if (res != px4_ros2::Result::Success) {
@@ -1791,65 +1792,49 @@ bool GenericModeExecutor::canArm() {
 
 }
 
-bool GenericModeExecutor::canDisarm() {
+bool GenericModeExecutor::canDisarm(bool force_requested) {
 
-    if (!is_active_) {
+    DisarmEvidence evidence;
+    evidence.executor_active = is_active_;
+    evidence.armed = isArmed();
+    evidence.force_requested = force_requested;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (!combined_drone_awareness_adapter_history_.empty() &&
+        std::chrono::duration<double>(now - combined_drone_awareness_received_at_.Load()).count() <=
+            kDisarmAwarenessMaxAgeS) {
+        const auto awareness = combined_drone_awareness_adapter_history_[0];
+        evidence.drone_location = awareness.drone_location();
+        evidence.gripper_latched = awareness.gripper_latched();
+    }
+
+    if (land_detected_) {
+        if (const auto land = land_detected_->latest()) {
+            if ((node_.get_clock()->now() - land->receive_time).seconds() <= kDisarmLandSampleMaxAgeS) {
+                evidence.px4_landed_or_maybe_landed = land->message.landed || land->message.maybe_landed;
+            }
+        }
+    }
+
+    const std::string refusal = DisarmRefusal(evidence);
+
+    if (!refusal.empty()) {
 
         RCLCPP_WARN(
             node_.get_logger(),
-            "GenericModeExecutor::canDisarm(): Disarming after current mode rejected: Mode executor is not active."
+            "GenericModeExecutor::canDisarm(): Disarming rejected: %s.",
+            refusal.c_str()
         );
 
         return false;
 
     }
 
-    if (combined_drone_awareness_adapter_history_.empty()){
-
-        RCLCPP_WARN(
-            node_.get_logger(),
-            "GenericModeExecutor::canDisarm(): Disarm after current mode rejected: Combined drone awareness history is empty."
-        );
-
-        return false;
-
-    }
-
-    auto drone_location = combined_drone_awareness_adapter_history_[0].drone_location();
-
-    if (drone_location == DRONE_LOCATION_UNKNOWN) {
-
-        RCLCPP_WARN(
-            node_.get_logger(),
-            "GenericModeExecutor::canDisarm(): Disarming after current mode rejected: Drone location is unknown."
-        );
-
-        return false;
-
-    }
-
-    if (drone_location == DRONE_LOCATION_IN_FLIGHT) {
-
-        RCLCPP_WARN(
-            node_.get_logger(),
-            "GenericModeExecutor::canDisarm(): Disarming after current mode rejected: Drone is in flight."
-        );
-
-        return false;
-
-    }
-
-    // if (combined_drone_awareness_adapter_history_[0].armed()) {
-    if (!isArmed()) {
-
-        RCLCPP_WARN(
-            node_.get_logger(),
-            "GenericModeExecutor::canDisarm(): Disarming after current mode rejected: Drone is not armed."
-        );
-
-        return false;
-
-    }
+    RCLCPP_INFO(
+        node_.get_logger(),
+        "GenericModeExecutor::canDisarm(): Disarm permitted: PX4 reports landed, gripper %s.",
+        evidence.gripper_latched ? "latched" : "not needed (on the ground)"
+    );
 
     return true;
 

@@ -87,7 +87,7 @@ PortsList ModeExecutorActionNode::providedPorts() {
     return providedBasicPorts({
         InputPort<mode_executor_action_request_t>("action_request_type"),
         InputPort<float>("takeoff_altitude"),
-        InputPort<bool>("force_disarm", false, "Force disarm")
+        InputPort<bool>("force_disarm", false, "Refused when true: a forced disarm is never sent")
     });
 
 }
@@ -168,6 +168,19 @@ bool ModeExecutorActionNode::setGoal(Goal & goal) {
             goal.request = iii_drone_interfaces::action::ModeExecutorAction::Goal::REQUEST_DISARM;
 
             getInput("force_disarm", goal.force_disarm);
+
+            // R2: the vehicle is disarmed only by PX4 itself (its land
+            // detector) or by a disarm PX4 accepts only when landed. A forced
+            // disarm bypasses PX4's in-air refusal: never sent.
+            if (goal.force_disarm) {
+                RCLCPP_ERROR(
+                    node_ptr_->get_logger(),
+                    "ModeExecutorActionNode::setGoal(): %s: forced disarm refused: only a disarm PX4 accepts "
+                    "when landed is sent.",
+                    name().c_str()
+                );
+                return false;
+            }
 
             return true;
 

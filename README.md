@@ -203,6 +203,9 @@ that input had failed:
 | `cable_takeoff_rejected` | CableTakeoff | no goal sent; reports `GOAL_REJECTED_BY_SERVER` |
 | `current_state_unavailable` | StoreCurrentState | no vehicle state |
 | `operator_intent` | ApplyPendingIntentUpdates | sets `intent_flag` like a ground intent |
+| `gripper_close_not_sent` | GripperCommand (close) | no close command sent; reported sent (`fault-gripper-close-not-sent`: the close verification refuses the landing) |
+| `cable_push_failed` | CableReleaseGate | the release gate fails (`fault-cable-push-failed`: gripper stays closed, PX4 Land on the cable) |
+| `release_thrust_drop` | GuardCableRelease | PX4's thrust reported below the release fraction after the open (`fault-release-thrust-drop`: re-close, Hold) |
 
 Opt-in and bounded:
 
@@ -298,6 +301,17 @@ The package test suite currently validates:
   unchanged, only `fault-*` missions injecting, and the approach mission
   never touching the cable (`fault_missions_test.cpp`); the catalog rules
   (`test_mission_catalog.py`)
+- gripper safety on the cable (docs/mission-and-behavior-layer.md, "Gripper
+  safety on the cable"): latched only on a fresh CLOSED frame, the commanded
+  CLOSE, the release gate and guard, the executor's disarm matrix, and the
+  production Reach Cable and Leave Cable trees with stand-ins (latched landing,
+  not latched, gripper lost under Land, failed push, failed or refused
+  release, thrust drop or landed after the open, close not sent)
+  (`cable_gripper_safety_test.cpp`, `verify_gripper_closed_test.cpp`); a lint
+  over every mission tree: no forced disarm, every disarm, Land and arm of a
+  gripper tree after a fresh `VerifyGripperClosed`, every open after a release
+  gate, every CableLanding after a verified close
+  (`test_gripper_safety_tree_lint.py`)
 - literal waypoint lists, stick takeover and handoff-scoped failsafe deferral
 
 Typical package-only commands:

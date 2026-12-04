@@ -299,6 +299,42 @@
         "hil"
       ],
       "default_for": []
+    },
+    {
+      "id": "fault-gripper-close-not-sent",
+      "specification": "mission_specification/mission_specification_fault_gripper_close_not_sent.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-cable-push-failed",
+      "specification": "mission_specification/mission_specification_fault_cable_push_failed.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-release-thrust-drop",
+      "specification": "mission_specification/mission_specification_fault_release_thrust_drop.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
     }
   ]
 }

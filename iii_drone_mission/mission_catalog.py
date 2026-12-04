@@ -50,6 +50,10 @@ CAPABILITIES = frozenset({"payload", "perception", "overview"})
 NODE_CAPABILITIES = {
     "GripperCommand": "payload",
     "VerifyGripperClosed": "payload",
+    "VerifyGripperCommanded": "payload",
+    "CableReleaseGate": "payload",
+    "GuardCableRelease": "payload",
+    "GripperUnlatchedInFlight": "payload",
     "CableChargingMonitor": "payload",
     "PLMapperCommand": "perception",
     "VerifyPowerlineDetected": "perception",

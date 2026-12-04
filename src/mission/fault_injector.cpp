@@ -22,6 +22,9 @@ const std::vector<std::pair<FaultKind, const char *>> & KindNames()
         {FaultKind::CableTakeoffRejected, "cable_takeoff_rejected"},
         {FaultKind::CurrentStateUnavailable, "current_state_unavailable"},
         {FaultKind::OperatorIntent, "operator_intent"},
+        {FaultKind::GripperCloseNotSent, "gripper_close_not_sent"},
+        {FaultKind::CablePushFailed, "cable_push_failed"},
+        {FaultKind::ReleaseThrustDrop, "release_thrust_drop"},
     };
     return names;
 }
