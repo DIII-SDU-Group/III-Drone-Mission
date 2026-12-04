@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <iterator>
 #include <limits>
 #include <vector>
@@ -28,6 +29,7 @@ namespace pl_geom = iii_drone::behavior::powerline_geometry;
 namespace {
 
     constexpr double kPointEpsilonM = 1e-4;
+    constexpr double kPylonAxisWarningDeg = 3.0;
     constexpr double kCentralConductorFractionOfHalfWidth = 0.25;
 
     point_t xyOnly(point_t point) {
@@ -44,6 +46,43 @@ namespace {
         if ((previous - point).norm() >= kPointEpsilonM) {
             queue.push_back(point);
         }
+    }
+
+    vector_t unitDirection(const vector_t & direction) {
+        const double norm = direction.norm();
+        return norm > kPointEpsilonM ? vector_t(direction / norm) : vector_t(vector_t::UnitX());
+    }
+
+    double distanceToConductor(
+        const point_t & point,
+        const point_t & conductor,
+        const vector_t & unit_direction
+    ) {
+        const vector_t delta = point - conductor;
+        return (delta - delta.dot(unit_direction) * unit_direction).norm();
+    }
+
+    // Closest approach of segment a-b to any conductor, sampled every 0.1 m.
+    double segmentClearance(
+        const point_t & a,
+        const point_t & b,
+        const std::vector<point_t> & conductors,
+        const vector_t & unit_direction,
+        std::size_t * closest_conductor = nullptr
+    ) {
+        const int samples = std::max(1, static_cast<int>(std::ceil((b - a).norm() / 0.1)));
+        double minimum = std::numeric_limits<double>::infinity();
+        for (int i = 0; i <= samples; ++i) {
+            const point_t sample = a + (static_cast<double>(i) / samples) * (b - a);
+            for (std::size_t k = 0; k < conductors.size(); ++k) {
+                const double distance = distanceToConductor(sample, conductors[k], unit_direction);
+                if (distance < minimum) {
+                    minimum = distance;
+                    if (closest_conductor) *closest_conductor = k;
+                }
+            }
+        }
+        return minimum;
     }
 
     struct RouteCandidate {
@@ -344,9 +383,9 @@ std::optional<CorridorInspectionRoute> iii_drone::behavior::BuildCorridorInspect
     if (start_along >= end_along) {
         return fail("pylon span is too short for the configured endpoint clearances");
     }
-    const double positive_cross =
+    double positive_cross =
         xyOnly(*positive_outer).dot(axes->cross_corridor_no_z) + inspection_clearance_m;
-    const double negative_cross =
+    double negative_cross =
         xyOnly(*negative_outer).dot(axes->cross_corridor_no_z) - inspection_clearance_m;
     const double crossing_z = (*highest_conductor)[2] + inspection_clearance_m;
     const double positive_inspection_z = (*positive_highest)[2];
@@ -358,6 +397,34 @@ std::optional<CorridorInspectionRoute> iii_drone::behavior::BuildCorridorInspect
         point[2] = z;
         return point;
     };
+
+    // The legs follow the long-baseline pylon axis; where the conductors
+    // run a few degrees off it (pylon capture error) a leg converges on
+    // them towards one end. Move each side out until the whole leg and its
+    // end climbs keep the clearance to every conductor.
+    const vector_t conductor_direction = unitDirection(powerline_axes->direction_no_z);
+    const auto widened_cross = [&](double cross, double z, double outward) {
+        for (int iteration = 0; iteration < 20; ++iteration) {
+            const point_t leg_start = point_from_along_cross(start_along, cross, z);
+            const point_t leg_end = point_from_along_cross(end_along, cross, z);
+            const double clearance = std::min({
+                segmentClearance(leg_start, leg_end, powerline_points, conductor_direction),
+                segmentClearance(
+                    leg_start, point_from_along_cross(start_along, cross, crossing_z),
+                    powerline_points, conductor_direction),
+                segmentClearance(
+                    leg_end, point_from_along_cross(end_along, cross, crossing_z),
+                    powerline_points, conductor_direction),
+            });
+            if (clearance >= inspection_clearance_m - 1e-3) {
+                break;
+            }
+            cross += outward * (inspection_clearance_m - clearance + 0.02);
+        }
+        return cross;
+    };
+    positive_cross = widened_cross(positive_cross, positive_inspection_z, 1.0);
+    negative_cross = widened_cross(negative_cross, negative_inspection_z, -1.0);
 
     const point_t positive_start =
         point_from_along_cross(start_along, positive_cross, positive_inspection_z);
@@ -480,9 +547,15 @@ std::optional<CorridorInspectionRoute> iii_drone::behavior::BuildCorridorInspect
         return fail(resume_note + "no route candidate starts on the " + eligibility.side + " side");
     }
 
+    // The ingress joins the (possibly widened) leg of its side.
+    const point_t ingress_point = point_from_along_cross(
+        xyOnly(eligibility.ingress_point).dot(axes->direction_no_z),
+        positive_side ? positive_cross : negative_cross,
+        eligibility.ingress_point[2]);
+
     CorridorInspectionRoute route;
     route.selected_route = selected->name;
-    appendIfMoved(route.waypoints, eligibility.ingress_point, start_position);
+    appendIfMoved(route.waypoints, ingress_point, start_position);
 
     const bool ingress_is_loop_start =
         !route.waypoints.empty() &&
@@ -501,6 +574,42 @@ std::optional<CorridorInspectionRoute> iii_drone::behavior::BuildCorridorInspect
 /*****************************************************************************/
 // Behavior-tree node
 /*****************************************************************************/
+
+std::optional<std::string> iii_drone::behavior::FindCorridorRouteClearanceViolation(
+    const std::deque<point_t> & waypoints,
+    const std::vector<point_t> & conductor_points,
+    const std::vector<int> & conductor_ids,
+    const vector_t & powerline_direction,
+    double required_clearance_m,
+    double tolerance_m
+) {
+    if (waypoints.empty() || conductor_points.empty()) {
+        return std::nullopt;
+    }
+    const vector_t unit_direction = unitDirection(powerline_direction);
+    const auto describe = [&](const std::string & where, double distance, std::size_t conductor) {
+        const int id = conductor < conductor_ids.size() ? conductor_ids[conductor] : static_cast<int>(conductor);
+        char buffer[200];
+        std::snprintf(
+            buffer, sizeof(buffer), "%s passes %.2f m from conductor id %d, clearance %.2f m",
+            where.c_str(), distance, id, required_clearance_m);
+        return std::string(buffer);
+    };
+    for (std::size_t i = 0; i < waypoints.size(); ++i) {
+        std::size_t conductor = 0;
+        const point_t & from = i == 0 ? waypoints[0] : waypoints[i - 1];
+        const double distance = segmentClearance(
+            from, waypoints[i], conductor_points, unit_direction, &conductor);
+        if (distance < required_clearance_m - tolerance_m) {
+            return describe(
+                i == 0 ? "route waypoint 0" :
+                    "route segment " + std::to_string(i) + " (waypoint " + std::to_string(i - 1) +
+                    " to " + std::to_string(i) + ")",
+                distance, conductor);
+        }
+    }
+    return std::nullopt;
+}
 
 PhaseWaypointProviderActionNode::PhaseWaypointProviderActionNode(
     const std::string & name,
@@ -665,6 +774,27 @@ NodeStatus PhaseWaypointProviderActionNode::tick() {
         return NodeStatus::FAILURE;
     }
 
+    {
+        // The route follows the pylon axis; a few degrees between it and the
+        // conductors usually means a pylon capture error.
+        vector_t line_direction = powerline_adapter.projection_plane().normal;
+        line_direction[2] = 0.0;
+        vector_t pylon_direction = pylon_b - pylon_a;
+        pylon_direction[2] = 0.0;
+        if (line_direction.norm() > 1e-6 && pylon_direction.norm() > 1e-6) {
+            const double cosine = std::abs(line_direction.normalized().dot(pylon_direction.normalized()));
+            const double angle_deg = std::acos(std::min(1.0, cosine)) * 180.0 / M_PI;
+            if (angle_deg > kPylonAxisWarningDeg) {
+                RCLCPP_WARN(
+                    node_->get_logger(),
+                    "PhaseWaypointProviderActionNode::tick(): The pylon axis is %.1f deg off the stored "
+                    "conductors' direction (more than %.0f deg): check the pylon overview; the legs are "
+                    "moved out to keep the clearance",
+                    angle_deg, kPylonAxisWarningDeg);
+            }
+        }
+    }
+
     std::string route_failure;
     const auto route = BuildCorridorInspectionRoute(
         powerline_points,
@@ -690,6 +820,25 @@ NodeStatus PhaseWaypointProviderActionNode::tick() {
             "from [%.3f, %.3f, %.3f]: %s",
             start_state.position()(0), start_state.position()(1), start_state.position()(2),
             route_failure.c_str()
+        );
+        return NodeStatus::FAILURE;
+    }
+
+    std::vector<int> conductor_ids;
+    conductor_ids.reserve(stored_powerline.lines.size());
+    for (const auto & line : stored_powerline.lines) {
+        conductor_ids.push_back(line.id);
+    }
+    if (const auto violation = FindCorridorRouteClearanceViolation(
+            route->waypoints,
+            powerline_points,
+            conductor_ids,
+            powerline_adapter.projection_plane().normal,
+            inspection_clearance_m)) {
+        RCLCPP_WARN(
+            node_->get_logger(),
+            "PhaseWaypointProviderActionNode::tick(): Refusing the corridor inspection route: %s",
+            violation->c_str()
         );
         return NodeStatus::FAILURE;
     }

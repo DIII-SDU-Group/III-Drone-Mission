@@ -117,6 +117,22 @@ namespace behavior {
         std::string * failure_reason = nullptr
     );
 
+    /**
+     * The first place where a route breaks the clearance to a known
+     * conductor (straight lines through the stored conductor points along
+     * the powerline direction), as "route segment N passes X m from
+     * conductor id K, clearance Y m"; nullopt when every waypoint and
+     * segment keeps it. tolerance_m absorbs rounding only.
+     */
+    std::optional<std::string> FindCorridorRouteClearanceViolation(
+        const std::deque<iii_drone::types::point_t> & waypoints,
+        const std::vector<iii_drone::types::point_t> & conductor_points,
+        const std::vector<int> & conductor_ids,
+        const iii_drone::types::vector_t & powerline_direction,
+        double required_clearance_m,
+        double tolerance_m = 0.05
+    );
+
     class PhaseWaypointProviderActionNode : public BT::SyncActionNode {
     public:
         PhaseWaypointProviderActionNode(
