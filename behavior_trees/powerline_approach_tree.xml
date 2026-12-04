@@ -1,0 +1,289 @@
+<root BTCPP_format="4" main_tree_to_execute="PowerlineApproach">
+    <!-- Powerline Approach (mission powerline-approach-experimental): the P2
+         stage of the field test, an approach without contact. The same
+         sequence as Reach Cable (reach_cable_tree.xml) up to the hover below
+         the target conductor, then it stops: no gripper command, no cable
+         landing.
+
+         1. Store the start state and fly the overview route to the sensing
+            position below the lines (needs the captured powerline and pylon
+            overviews; the departure route at 0.4 m/s, the stops at the
+            parameter set's FlyToPosition limits).
+         2. Start the PL mapper (reset), hover 30 s, and confirm the live
+            lines match the overview (24 checks 1 s apart).
+         3. Wait for a settled live cable yaw, with up to three perception
+            recoveries (mapper reset, 30 s hover, re-detection), and turn the
+            gripper axis to it at the sensing position.
+         4. FlyToObject and HoverByObject (10 s) to /behavior/target_cable_distance
+            (1.5 m) below the target conductor.
+         Then the mission ends and the executor selects PX4 Hold there; the
+         pilot takes over. Any failure ends the mode into Hold where it is.
+         The PL mapper keeps running; the next cable mission resets it. -->
+    <BehaviorTree ID="PowerlineApproach">
+        <Sequence name="powerline_approach_sequence">
+
+            <RetryUntilSuccessful name="store_initial_state_retry" num_attempts="3">
+                <Decorator ID="Delay" name="delay_store_initial_state" delay_msec="1000">
+                    <Condition
+                        ID="StoreCurrentState"
+                        name="store_initial_state"
+                        current_position="{initial_position}"
+                        current_yaw="{initial_yaw}"
+                        current_state="{initial_state}"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
+
+            <Action
+                ID="GetPowerlineOverview"
+                name="get_powerline_overview"
+                stored_powerline="{stored_powerline}"
+                stored_powerline_origin="{stored_powerline_origin}"
+            />
+
+            <Fallback name="optional_get_pylon_overview_fallback">
+                <Action
+                    ID="GetPylonOverview"
+                    name="get_pylon_overview"
+                    stored_pylon_overview="{stored_pylon_overview}"
+                />
+                <AlwaysSuccess name="no_pylon_overview_available"/>
+            </Fallback>
+
+            <Action
+                ID="PowerlineWaypointProvider"
+                name="fly_to_powerline_waypoint_provider"
+                stored_powerline="{stored_powerline}"
+                stored_powerline_origin="{stored_powerline_origin}"
+                stored_pylon_overview="{stored_pylon_overview}"
+                start_state="{initial_state}"
+                waypoints_depart="{waypoints}"
+                waypoints_return="{waypoints_return}"
+                depart_outside_boundary_index="{outside_boundary_index}"
+                return_outside_boundary_index="{return_outside_boundary_index}"
+                waypoint_target_yaw="{waypoint_target_yaw}"
+                cable_facing_yaw="{cable_facing_yaw}"
+                powerline_overview_required_line_id="{powerline_overview_required_line_id}"
+            />
+
+            <Condition
+                ID="PublishPowerlineWaypoints"
+                name="publish_powerline_waypoints"
+                waypoints="{waypoints}"
+                target_yaw="{waypoint_target_yaw}"
+            />
+
+            <Action
+                ID="PartitionPointQueue"
+                name="partition_depart_waypoints"
+                queue="{waypoints}"
+                boundary_index="{outside_boundary_index}"
+                before="{route_before_boundary}"
+                through="{route_through_boundary}"
+                after="{route_after_boundary}"
+                has_boundary="{has_outside_boundary}"
+            />
+
+            <IfThenElse name="follow_departure_clearance_route_if_present">
+                <Condition ID="QueueHasPoints" name="has_departure_clearance_points" queue="{route_through_boundary}"/>
+                <Action
+                    ID="FollowWaypointPath"
+                    name="follow_departure_to_outside_clearance"
+                    frame_id="world"
+                    waypoints="{route_through_boundary}"
+                    repeat="false"
+                    repeat_from_index="0"
+                    target_yaw="{waypoint_target_yaw}"
+                    nominal_speed_m_s="0.4"
+                />
+                <AlwaysSuccess name="no_departure_clearance_segment"/>
+            </IfThenElse>
+
+            <Action
+                ID="SplitPointQueue"
+                name="split_inside_approach_waypoints"
+                queue="{route_after_boundary}"
+                prefix="{inside_approach_prefix}"
+                last="{final_waypoint}"
+            />
+
+            <LoopPoint queue="{inside_approach_prefix}" value="{waypoint}">
+                <Decorator ID="Delay" name="delay_between_waypoints" delay_msec="100">
+                    <Action
+                        ID="FlyToPosition"
+                        name="fly_to_position"
+                        target_position="{waypoint}"
+                        target_yaw="{waypoint_target_yaw}"
+                        frame_id="world"
+                        blend_to_next="false"
+                    />
+                </Decorator>
+            </LoopPoint>
+
+            <Action
+                ID="FlyToPosition"
+                name="fly_to_final_inside_approach_waypoint"
+                target_position="{final_waypoint}"
+                target_yaw="{waypoint_target_yaw}"
+                frame_id="world"
+            />
+
+            <Action
+                ID="FlyToPosition"
+                name="align_with_cable_at_sensing_position"
+                target_position="{final_waypoint}"
+                target_yaw="{cable_facing_yaw}"
+                frame_id="world"
+            />
+
+            <Action ID="LogMessage" name="log_at_sensing_position" message="Powerline Approach: at the sensing position, detecting the lines" log_level="1"/>
+
+            <Condition
+                ID="StoreCurrentState"
+                name="store_sensing_position"
+                current_position="{sensing_position}"
+            />
+
+            <Action
+                ID="PLMapperCommand"
+                name="pl_mapper_command_start"
+                pl_mapper_command="0"
+                reset="true"
+            />
+            <Action
+                ID="Hover"
+                name="hover_while_waiting_for_powerline"
+                duration_s="30."
+                stop_maneuver_after_timeout_ms="29900"
+            />
+
+            <RetryUntilSuccessful name="detect_powerline_retry_until_successful" num_attempts="24">
+                <Decorator ID="Delay" name="delay_while_waiting_for_powerline" delay_msec="1000">
+                    <Condition
+                        ID="VerifyPowerlineDetected"
+                        name="verify_powerline_detected"
+                        required_n_lines="2"
+                        powerline_overview="{stored_powerline}"
+                        powerline_overview_origin="{stored_powerline_origin}"
+                        stored_pylon_overview="{stored_pylon_overview}"
+                        powerline_overview_required_line_id="{powerline_overview_required_line_id}"
+                        line_match_distance_threshold_m="0.45"
+                        relaxed_line_match_distance_threshold_m="0.85"
+                        line_match_ambiguity_margin_m="0.35"
+                        matched_detected_line_id="{target_cable_id}"
+                        matched_line_distance_m="{target_cable_match_distance_m}"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
+
+            <RetryUntilSuccessful name="recover_until_live_cable_yaw_settles" num_attempts="3">
+                <Fallback name="live_cable_yaw_with_perception_recovery">
+                    <Sequence name="acquire_stable_live_cable_yaw">
+                        <Condition
+                            ID="VerifyPowerlineDetected"
+                            name="verify_powerline_detected_before_approach"
+                            required_n_lines="2"
+                            powerline_overview="{stored_powerline}"
+                            powerline_overview_origin="{stored_powerline_origin}"
+                            stored_pylon_overview="{stored_pylon_overview}"
+                            powerline_overview_required_line_id="{powerline_overview_required_line_id}"
+                            line_match_distance_threshold_m="0.45"
+                            relaxed_line_match_distance_threshold_m="0.85"
+                            line_match_ambiguity_margin_m="0.35"
+                            matched_detected_line_id="{target_cable_id}"
+                            matched_line_distance_m="{target_cable_match_distance_m}"
+                        />
+
+                        <RetryUntilSuccessful name="wait_for_live_cable_yaw_to_settle" num_attempts="50">
+                            <Decorator ID="Delay" name="sample_live_cable_yaw" delay_msec="100">
+                                <Condition
+                                    ID="GetGripperAlignmentYaw"
+                                    name="get_gripper_alignment_yaw"
+                                    target_cable_id="{target_cable_id}"
+                                    settling_window_s="1.5"
+                                    settling_max_yaw_deviation_rad="0.08"
+                                    settling_min_samples="6"
+                                    target_yaw="{target_alignment_yaw}"
+                                />
+                            </Decorator>
+                        </RetryUntilSuccessful>
+                    </Sequence>
+
+                    <Decorator ID="ForceFailure" name="reset_unsettled_perception_force_retry">
+                        <Sequence name="reset_unsettled_perception">
+                            <Action
+                                ID="PLMapperCommand"
+                                name="reset_pl_mapper_after_unsettled_yaw"
+                                pl_mapper_command="0"
+                                reset="true"
+                            />
+                            <Action
+                                ID="Hover"
+                                name="hover_during_perception_reacquisition"
+                                duration_s="30."
+                                stop_maneuver_after_timeout_ms="29900"
+                            />
+                            <RetryUntilSuccessful name="reacquire_powerline_after_direction_reset" num_attempts="9">
+                                <Decorator ID="Delay" name="delay_reacquire_powerline_after_direction_reset" delay_msec="1000">
+                                    <Condition
+                                        ID="VerifyPowerlineDetected"
+                                        name="verify_powerline_detected_after_direction_reset"
+                                        required_n_lines="2"
+                                        powerline_overview="{stored_powerline}"
+                                        powerline_overview_origin="{stored_powerline_origin}"
+                                        stored_pylon_overview="{stored_pylon_overview}"
+                                        powerline_overview_required_line_id="{powerline_overview_required_line_id}"
+                                        line_match_distance_threshold_m="0.45"
+                                        relaxed_line_match_distance_threshold_m="0.85"
+                                        line_match_ambiguity_margin_m="0.35"
+                                        matched_detected_line_id="{target_cable_id}"
+                                        matched_line_distance_m="{target_cable_match_distance_m}"
+                                    />
+                                </Decorator>
+                            </RetryUntilSuccessful>
+                        </Sequence>
+                    </Decorator>
+                </Fallback>
+            </RetryUntilSuccessful>
+
+            <Action
+                ID="FlyToPosition"
+                name="align_gripper_with_live_cable_yaw"
+                target_position="{sensing_position}"
+                target_yaw="{target_alignment_yaw}"
+                frame_id="world"
+            />
+
+            <Action ID="LogMessage" name="log_approaching" message="Powerline Approach: approaching to below the target conductor" log_level="1"/>
+
+            <Condition
+                ID="TargetProvider"
+                name="fly_to_cable_target_provider"
+                mode="0"
+                target_id="{target_cable_id}"
+                target="{fly_to_cable_target}"
+            />
+            <Action
+                ID="FlyToObject"
+                name="fly_to_below_cable"
+                target="{fly_to_cable_target}"
+            />
+
+            <Condition
+                ID="TargetProvider"
+                name="hover_by_cable_target_provider"
+                mode="1"
+                target_id="{target_cable_id}"
+                target="{hover_by_cable_target}"
+            />
+            <Action
+                ID="HoverByObject"
+                name="hover_below_cable"
+                duration_s="10."
+                target="{hover_by_cable_target}"
+            />
+
+            <Action ID="LogMessage" name="log_complete" message="Powerline Approach: holding below the target conductor; the mission ends in Hold, the pilot takes over" log_level="1"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

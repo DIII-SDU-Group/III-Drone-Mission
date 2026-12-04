@@ -1,0 +1,23 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultCableTakeoffRetryArm">
+    <!-- Fault Takeoff Retry (mission fault-cable-takeoff-retry, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to reach_cable, which runs the production tree unchanged.
+
+         Reach Cable lands, Cable Charging leaves on the injected Leave after 20 s,
+         Leave Cable pushes, opens the gripper, the first CableTakeoff is rejected
+         (no goal sent) and the retry 0.5 s later takes off; the vehicle returns to
+         the start position and the mission ends in Hold.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultCableTakeoffRetryArm">
+        <Sequence name="fault_cable_takeoff_retry_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Takeoff Retry: arming the fault-injection exercise fault-cable-takeoff-retry" log_level="2"/>
+            <InjectFault name="operator_leave_cable" fault="operator_intent" mode="cable_charging" delay_s="20" duration_s="900" intent_flag="charging.interrupt_requested"/>
+            <InjectFault name="reject_first_cable_takeoff" fault="cable_takeoff_rejected" mode="leave_cable" duration_s="900" count="1"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

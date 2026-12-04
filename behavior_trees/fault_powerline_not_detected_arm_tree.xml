@@ -1,0 +1,22 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultPowerlineNotDetectedArm">
+    <!-- Fault Line Detection (mission fault-powerline-not-detected, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to reach_cable, which runs the production tree unchanged.
+
+         Reach Cable flies to the sensing position below the line, starts the PL
+         mapper, hovers 30 s, and VerifyPowerlineDetected fails all 24 retries (1 s
+         apart): the mode fails, the executor selects Hold at the sensing position.
+         No contact.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultPowerlineNotDetectedArm">
+        <Sequence name="fault_powerline_not_detected_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Line Detection: arming the fault-injection exercise fault-powerline-not-detected" log_level="2"/>
+            <InjectFault name="withhold_line_detection" fault="powerline_not_detected" mode="reach_cable" duration_s="600"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

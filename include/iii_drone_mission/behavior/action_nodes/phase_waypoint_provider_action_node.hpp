@@ -40,6 +40,7 @@
 /*****************************************************************************/
 // III-Drone-Mission:
 
+#include <iii_drone_mission/behavior/overview_origin_guard.hpp>
 #include <iii_drone_mission/behavior/port_types.hpp>
 
 /*****************************************************************************/
@@ -112,7 +113,24 @@ namespace behavior {
         double pylon_span_margin_m,
         double max_pylon_direction_mismatch_rad,
         const std::optional<CorridorInspectionResume> & resume = std::nullopt,
-        double resume_position_tolerance_m = 0.75
+        double resume_position_tolerance_m = 0.75,
+        std::string * failure_reason = nullptr
+    );
+
+    /**
+     * The first place where a route breaks the clearance to a known
+     * conductor (straight lines through the stored conductor points along
+     * the powerline direction), as "route segment N passes X m from
+     * conductor id K, clearance Y m"; nullopt when every waypoint and
+     * segment keeps it. tolerance_m absorbs rounding only.
+     */
+    std::optional<std::string> FindCorridorRouteClearanceViolation(
+        const std::deque<iii_drone::types::point_t> & waypoints,
+        const std::vector<iii_drone::types::point_t> & conductor_points,
+        const std::vector<int> & conductor_ids,
+        const iii_drone::types::vector_t & powerline_direction,
+        double required_clearance_m,
+        double tolerance_m = 0.05
     );
 
     class PhaseWaypointProviderActionNode : public BT::SyncActionNode {
@@ -121,7 +139,8 @@ namespace behavior {
             const std::string & name,
             const BT::NodeConfig & config,
             rclcpp::Node * node,
-            iii_drone::configuration::Configuration::SharedPtr configuration
+            iii_drone::configuration::Configuration::SharedPtr configuration,
+            std::shared_ptr<WorldOriginCache> world_origin
         );
 
         static BT::PortsList providedPorts();
@@ -131,6 +150,7 @@ namespace behavior {
     private:
         rclcpp::Node * node_;
         iii_drone::configuration::Configuration::SharedPtr configuration_;
+        std::shared_ptr<WorldOriginCache> world_origin_;
 
         double parameterOr(const std::string & name, double fallback) const;
     };

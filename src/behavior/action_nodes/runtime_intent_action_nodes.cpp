@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/action_nodes/runtime_intent_action_nodes.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 
 using namespace BT;
 using namespace iii_drone::behavior;
@@ -97,6 +98,18 @@ NodeStatus ApplyPendingIntentUpdatesActionNode::tick() {
         return NodeStatus::FAILURE;
     }
 
+    // Fault injection (fault-* missions only; nothing is armed otherwise):
+    // an operator intent that is due in this mode applies like one sent
+    // from the ground.
+    for (const auto & effect : iii_drone::mission::FaultInjector::Instance().TakeDueIntents()) {
+        setBoolInBlackboards(config(), global_blackboard_, effect.intent_flag, true);
+        RCLCPP_WARN(
+            node_->get_logger(),
+            "FAULT INJECTION operator_intent: applied injected intent flag=%s value=true",
+            effect.intent_flag.c_str()
+        );
+    }
+
     const auto updates = runtime_intent_buffer_->Drain();
     for (const auto & update : updates) {
         setBoolInBlackboards(config(), global_blackboard_, update.flag_name, update.value);
@@ -109,6 +122,59 @@ NodeStatus ApplyPendingIntentUpdatesActionNode::tick() {
         );
     }
 
+    return NodeStatus::SUCCESS;
+}
+
+/*****************************************************************************/
+// ServeRuntimeIntentActionNode
+/*****************************************************************************/
+
+ServeRuntimeIntentActionNode::ServeRuntimeIntentActionNode(
+    const std::string & name,
+    const NodeConfig & config,
+    std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer,
+    BT::Blackboard::Ptr global_blackboard,
+    std::shared_ptr<rclcpp::Node> node
+) : SyncActionNode(name, config),
+    runtime_intent_buffer_(runtime_intent_buffer),
+    global_blackboard_(global_blackboard),
+    node_(node) { }
+
+PortsList ServeRuntimeIntentActionNode::providedPorts() {
+    return {
+        InputPort<std::string>("flag", "The intent flag whose requests are served."),
+        InputPort<std::string>("served_by", "What serves them, e.g. 'the battery_low recharge'.")
+    };
+}
+
+NodeStatus ServeRuntimeIntentActionNode::tick() {
+    std::string flag;
+    std::string served_by;
+    if (!getInput("flag", flag) || flag.empty() || !getInput("served_by", served_by) || served_by.empty()) {
+        return NodeStatus::FAILURE;
+    }
+    const std::string detail = "served by " + served_by + " already under way";
+
+    bool applied = false;
+    getBoolFromBlackboards(config(), global_blackboard_, flag, applied);
+    if (applied) {
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "ServeRuntimeIntentActionNode::tick(): The request applied in this tick (flag=%s) is %s",
+            flag.c_str(), detail.c_str()
+        );
+    }
+    setBoolInBlackboards(config(), global_blackboard_, flag, false);
+
+    if (runtime_intent_buffer_) {
+        for (const auto & update : runtime_intent_buffer_->ServeFlag(flag, detail)) {
+            RCLCPP_INFO(
+                node_->get_logger(),
+                "ServeRuntimeIntentActionNode::tick(): Runtime intent seq=%llu flag=%s is %s",
+                static_cast<unsigned long long>(update.sequence_id), flag.c_str(), detail.c_str()
+            );
+        }
+    }
     return NodeStatus::SUCCESS;
 }
 

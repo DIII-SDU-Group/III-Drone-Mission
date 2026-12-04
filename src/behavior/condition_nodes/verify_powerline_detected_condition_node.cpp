@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/condition_nodes/verify_powerline_detected_condition_node.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 #include <iii_drone_mission/behavior/powerline_geometry.hpp>
 
 #include <limits>
@@ -19,19 +20,25 @@ VerifyPowerlineDetectedConditionNode::VerifyPowerlineDetectedConditionNode(
     const std::string & name, 
     const NodeConfig & conf,
     const RosNodeParams & params,
-    std::shared_ptr<tf2_ros::Buffer> tf_buffer
+    std::shared_ptr<tf2_ros::Buffer> tf_buffer,
+    std::shared_ptr<WorldOriginCache> world_origin
 ) : RosTopicSubNode<iii_drone_interfaces::msg::Powerline>(
         name, 
         conf, 
         params
 ),  node_ptr_(params.nh.lock()),
-    tf_buffer_(tf_buffer) { }
+    tf_buffer_(tf_buffer),
+    world_origin_(std::move(world_origin)) { }
 
 PortsList VerifyPowerlineDetectedConditionNode::providedPorts() {
 
     return providedBasicPorts({
         InputPort<unsigned int>("required_n_lines"),
         InputPort<iii_drone_interfaces::msg::Powerline>("powerline_overview"),
+        InputPort<iii_drone_interfaces::msg::LocalFrameOrigin>(
+            "powerline_overview_origin",
+            "PX4 origin of powerline_overview (GetPowerlineOverview); checked against the current origin."
+        ),
         InputPort<iii_drone_interfaces::msg::PylonOverview>("stored_pylon_overview"),
         InputPort<double>(
             "max_pylon_direction_mismatch_rad",
@@ -289,7 +296,8 @@ NodeStatus VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverv
         return NodeStatus::SUCCESS;
     }
 
-    RCLCPP_WARN(
+    // Per-attempt: every caller retries; exhausting the retry fails the mode.
+    RCLCPP_INFO(
         node_ptr_->get_logger(),
         "VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverview(): %s: Overview line id %d not matched; best detected line id %d distance %.3f m exceeds strict %.3f m and relaxed/unambiguous gate %.3f m with nearest_other_distance %.3f m and ambiguity_margin %.3f m",
         name().c_str(),
@@ -320,6 +328,21 @@ NodeStatus VerifyPowerlineDetectedConditionNode::onTick(const std::shared_ptr<ii
         return NodeStatus::FAILURE;
     }
 
+    // Fault injection (fault-* missions only; nothing is armed otherwise).
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed()) {
+        if (const auto effect = injector.Take(iii_drone::mission::FaultKind::PowerlineNotDetected)) {
+            RCLCPP_WARN(
+                node_ptr_->get_logger(),
+                "FAULT INJECTION powerline_not_detected: %s: reporting the line as not detected (%d)",
+                name().c_str(),
+                effect->effect_number
+            );
+            setOutput("n_lines", 0);
+            return NodeStatus::FAILURE;
+        }
+    }
+
     unsigned int required_n_lines;
     unsigned int n_lines;
 
@@ -342,6 +365,36 @@ NodeStatus VerifyPowerlineDetectedConditionNode::onTick(const std::shared_ptr<ii
                 name().c_str()
             );
             return NodeStatus::FAILURE;
+        }
+
+        {
+            std::optional<iii_drone_interfaces::msg::LocalFrameOrigin> overview_origin;
+            iii_drone_interfaces::msg::LocalFrameOrigin overview_origin_value;
+            if (getInput("powerline_overview_origin", overview_origin_value)) {
+                overview_origin = overview_origin_value;
+            }
+            std::optional<iii_drone_interfaces::msg::PylonOverview> pylons;
+            iii_drone_interfaces::msg::PylonOverview pylons_value;
+            if (getInput("stored_pylon_overview", pylons_value) && !pylons_value.pylons.empty()) {
+                pylons = pylons_value;
+            }
+            const std::string rejection = OverviewOriginRejection(
+                overview_origin,
+                pylons,
+                world_origin_ ? world_origin_->latest() : std::nullopt,
+                node_ptr_->now()
+            );
+            if (!rejection.empty()) {
+                RCLCPP_ERROR_THROTTLE(
+                    node_ptr_->get_logger(),
+                    *node_ptr_->get_clock(),
+                    5000,
+                    "VerifyPowerlineDetectedConditionNode::onTick(): %s: Refusing the stored overview: %s",
+                    name().c_str(),
+                    rejection.c_str()
+                );
+                return NodeStatus::FAILURE;
+            }
         }
 
         double line_match_distance_threshold_m;

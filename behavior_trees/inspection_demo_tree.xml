@@ -9,6 +9,7 @@
                 ID="GetPowerlineOverview"
                 name="get_powerline_overview"
                 stored_powerline="{stored_powerline}"
+                stored_powerline_origin="{stored_powerline_origin}"
             />
 
             <GetPylonOverview
@@ -31,6 +32,7 @@
             <PhaseWaypointProvider
                 name="phase_waypoint_provider"
                 stored_powerline="{stored_powerline}"
+                stored_powerline_origin="{stored_powerline_origin}"
                 stored_pylon_overview="{stored_pylon_overview}"
                 start_state="{start_state}"
                 resume_valid="{inspection_resume_valid}"
@@ -89,7 +91,7 @@
                     name="apply_pending_manual_recharge_intents"
                 />
 
-                <Condition
+                <Action
                     ID="BlackboardBool"
                     name="manual_recharge_requested"
                     flag="inspection_demo.manual_recharge_requested"
@@ -100,6 +102,13 @@
                     name="set_manual_recharge_reason"
                     flag="inspection_demo.recharge_reason"
                     value="manual_trigger"
+                />
+
+                <Action
+                    ID="LogMessage"
+                    name="log_manual_recharge_start"
+                    message="Recharge starts: reason manual_trigger (Recharge now)"
+                    log_level="1"
                 />
 
                 <SetBlackboardBool
@@ -120,7 +129,7 @@
                     name="apply_pending_battery_recharge_intents"
                 />
 
-                <Condition
+                <Action
                     ID="ShouldRechargeBatteryLow"
                     name="battery_low_should_recharge"
                 />
@@ -129,6 +138,24 @@
                     name="set_battery_recharge_reason"
                     flag="inspection_demo.recharge_reason"
                     value="battery_low"
+                />
+
+                <Action
+                    ID="LogMessage"
+                    name="log_battery_recharge_start"
+                    message="Recharge starts: reason battery_low"
+                    log_level="1"
+                />
+
+                <!-- A Recharge-now request applied in this tick, or arriving
+                     while the inspection winds down for this recharge, is
+                     served by it: left set, it would start a second one when
+                     the inspection resumes; dropped, the operator would see
+                     it expire. -->
+                <ServeRuntimeIntent
+                    name="serve_manual_recharge_request"
+                    flag="inspection_demo.manual_recharge_requested"
+                    served_by="the battery_low recharge"
                 />
             </Sequence>
         </Fallback>

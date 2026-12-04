@@ -7,7 +7,6 @@
 /*****************************************************************************/
 // Std:
 
-#include <atomic>
 #include <deque>
 #include <limits>
 #include <vector>
@@ -47,6 +46,10 @@
 /*****************************************************************************/
 // III-Drone-Mission:
 
+#include <iii_drone_mission/behavior/latest_message_subscription.hpp>
+#include <iii_drone_mission/behavior/overview_origin_guard.hpp>
+#include <iii_drone_mission/behavior/port_types.hpp>
+
 /*****************************************************************************/
 // BT.CPP:
 
@@ -73,13 +76,24 @@ namespace behavior {
          * @param tf_buffer The tf buffer.
          * @param node The ROS2 node.
          * @param params Read-only live configuration view
+         * @param combined_drone_awareness Awareness cache that outlives the
+         *        tree. This node reads it once, synchronously, right after
+         *        its tree is built: a subscription of its own had not always
+         *        received its first sample by then, and the ground-relative
+         *        waypoint floor silently fell back to an absolute height
+         *        (HIL soak run 37).
          */
+        typedef LatestMessageSubscription<iii_drone_interfaces::msg::CombinedDroneAwareness>
+            CombinedDroneAwarenessCache;
+
         PowerlineWaypointProviderActionNode(
             const std::string & name, 
             const BT::NodeConfiguration & conf,
             tf2_ros::Buffer::SharedPtr tf_buffer,
             rclcpp::Node * node,
-            iii_drone::configuration::Configuration::SharedPtr params
+            iii_drone::configuration::Configuration::SharedPtr params,
+            std::shared_ptr<CombinedDroneAwarenessCache> combined_drone_awareness,
+            std::shared_ptr<WorldOriginCache> world_origin
         );
 
         static BT::PortsList providedPorts();
@@ -100,9 +114,8 @@ namespace behavior {
 
         iii_drone::configuration::Configuration::SharedPtr configuration_;
 
-        rclcpp::Subscription<iii_drone_interfaces::msg::CombinedDroneAwareness>::SharedPtr combined_drone_awareness_sub_;
-
-        std::atomic<double> latest_ground_altitude_estimate_{std::numeric_limits<double>::quiet_NaN()};
+        std::shared_ptr<CombinedDroneAwarenessCache> combined_drone_awareness_;
+        std::shared_ptr<WorldOriginCache> world_origin_;
 
         // std::shared_ptr<std::deque<iii_drone::types::point_t>> applyLinearInterpolation(
         //     std::shared_ptr<std::deque<iii_drone::types::point_t>> points

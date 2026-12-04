@@ -1,0 +1,43 @@
+<root BTCPP_format="4" main_tree_to_execute="OptiTrackModeLoopLowerBlend">
+    <!-- OT Lower Blended (mission opti-track-mode-loop).
+
+         One blended lap around the rectangle at the lower altitude
+         (1.2 m): a waypoint path through B, C and D that blends at
+         those corners and stops back at A; then a 1 s hover at A.
+         Next mode: OT Upper Blended. -->
+    <BehaviorTree ID="OptiTrackModeLoopLowerBlend">
+        <Sequence name="otl_lower_blend_sequence">
+
+            <!-- Geometry: rectangle corners A (+x,+y), B (-x,+y), C (-x,-y),
+                 D (+x,-y) in the world frame (metres) at this mode's
+                 altitude, heading fixed at yaw 0 (radians). Every mode tree
+                 of this mission carries the same corners. Adapt to the cage
+                 here. -->
+            <SetBlackboard name="set_corner_a" output_key="corner_a" value="0.4,0.6,1.2"/>
+            <SetBlackboard name="set_corner_b" output_key="corner_b" value="-0.4,0.6,1.2"/>
+            <SetBlackboard name="set_corner_c" output_key="corner_c" value="-0.4,-0.6,1.2"/>
+            <SetBlackboard name="set_corner_d" output_key="corner_d" value="0.4,-0.6,1.2"/>
+            <SetBlackboard name="set_yaw_zero" output_key="yaw_zero" value="0"/>
+
+            <!-- The previous mode ends in a hover at A: one waypoint path
+                 B, C, D, A, blended at B, C and D and stopping at A. -->
+            <SetBlackboard
+                name="set_lap_waypoints"
+                output_key="lap_waypoints"
+                value="-0.4,0.6,1.2; -0.4,-0.6,1.2; 0.4,-0.6,1.2; 0.4,0.6,1.2"
+            />
+            <Action
+                ID="FollowWaypointPath"
+                name="blended_lap"
+                frame_id="world"
+                waypoints="{lap_waypoints}"
+                repeat="false"
+                target_yaw="{yaw_zero}"
+                nominal_speed_m_s="0.3"
+                blend_radius_m="0.2"
+            />
+            <Action ID="Hover" name="hover_at_corner_a" duration_s="1" sustain_action="true"/>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

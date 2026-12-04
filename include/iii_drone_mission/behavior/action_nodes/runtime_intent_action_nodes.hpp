@@ -53,6 +53,32 @@ namespace behavior {
         std::shared_ptr<rclcpp::Node> node_;
     };
 
+    /**
+     * What the flag asks for is under way: a request of the flag applied
+     * in this tick, pending, or arriving later in this mode activation is
+     * served by it (cleared, logged, and reported as served) instead of
+     * starting it again.
+     */
+    class ServeRuntimeIntentActionNode : public BT::SyncActionNode {
+    public:
+        ServeRuntimeIntentActionNode(
+            const std::string & name,
+            const BT::NodeConfig & config,
+            std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer,
+            BT::Blackboard::Ptr global_blackboard,
+            std::shared_ptr<rclcpp::Node> node
+        );
+
+        static BT::PortsList providedPorts();
+
+        BT::NodeStatus tick() override;
+
+    private:
+        std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer_;
+        BT::Blackboard::Ptr global_blackboard_;
+        std::shared_ptr<rclcpp::Node> node_;
+    };
+
     class SetBlackboardBoolActionNode : public BT::SyncActionNode {
     public:
         SetBlackboardBoolActionNode(

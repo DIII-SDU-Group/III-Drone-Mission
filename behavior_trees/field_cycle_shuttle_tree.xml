@@ -1,0 +1,44 @@
+<root BTCPP_format="4" main_tree_to_execute="FieldCycleShuttle">
+    <!-- Field Shuttle (mission field-cycle): shuttle 2 m forward and 2 m
+         back along the start heading at 3 m above the take-off point,
+         turning to face the direction of travel, then back above the
+         take-off point facing the start heading.
+
+         Flies around the origin Field Takeoff stored (@field_origin); without
+         it (this mode selected on its own) the offsets fail and so does the
+         mode. When Field Takeoff set field.cycle_land_now (no Proceed within
+         60 s) the shuttle is skipped and the mission continues with Field
+         Land. -->
+    <BehaviorTree ID="FieldCycleShuttle">
+        <Sequence name="FieldCycleShuttle_sequence">
+
+            <!-- Geometry: offsets forward,left,up in metres from the mission
+                 origin in its heading frame (up above the take-off point's
+                 ground), yaw offsets in radians from the start heading. -->
+            <Action ID="OffsetFromOrigin" name="compute_forward_end" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="2,0,3" position="{shuttle_forward_end}" yaw="{yaw_forward}"/>
+            <Action ID="OffsetFromOrigin" name="compute_back_end" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="-2,0,3" position="{shuttle_back_end}" yaw="{yaw_back}" yaw_offset="3.1415927"/>
+            <Action ID="OffsetFromOrigin" name="compute_cycle_center" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="0,0,3" position="{cycle_center}" yaw="{heading}"/>
+
+            <Fallback name="skip_or_fly_shuttle">
+                <Sequence name="skip_shuttle_and_land">
+                    <BlackboardBool name="cycle_land_now_requested" flag="field.cycle_land_now" expected="true"/>
+                    <Action
+                        ID="LogMessage"
+                        name="log_skipping_shuttle"
+                        message="Field Shuttle: no Proceed, skipping the shuttle"
+                        log_level="1"
+                    />
+                </Sequence>
+                <Sequence name="fly_shuttle">
+                    <Action ID="FlyToPosition" name="fly_to_forward_end" frame_id="world" target_position="{shuttle_forward_end}" target_yaw="{yaw_forward}"/>
+                    <Action ID="Hover" name="hover_at_forward_end" duration_s="2" sustain_action="true"/>
+                    <Action ID="FlyToPosition" name="fly_to_back_end" frame_id="world" target_position="{shuttle_back_end}" target_yaw="{yaw_back}"/>
+                    <Action ID="Hover" name="hover_at_back_end" duration_s="2" sustain_action="true"/>
+                    <Action ID="FlyToPosition" name="return_to_cycle_center" frame_id="world" target_position="{cycle_center}" target_yaw="{heading}"/>
+                    <Action ID="Hover" name="hover_at_cycle_center" duration_s="3" sustain_action="true"/>
+                </Sequence>
+            </Fallback>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

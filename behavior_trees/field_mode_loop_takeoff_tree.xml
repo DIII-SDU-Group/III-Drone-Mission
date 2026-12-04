@@ -1,0 +1,76 @@
+<root BTCPP_format="4" main_tree_to_execute="FieldModeLoopTakeoff">
+    <!-- Field Loop Takeoff (mission field-mode-loop, executor-owned mode).
+
+         Stores the mission origin (on the ground: the take-off point and
+         heading) in the executor's global blackboard (@field_origin), takes
+         off to 3 m unless PX4 already reports the vehicle airborne, then
+         flies to corner A of the rectangle at 3 m.
+
+         After this mode the mission loops forever through Field Lower
+         Stop-and-Go, Field Upper Stop-and-Go, Field Lower Blended and Field
+         Upper Blended; the pilot or the ground control ends it with a mode
+         change.
+
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
+    <BehaviorTree ID="FieldModeLoopTakeoff">
+        <Sequence name="FieldModeLoopTakeoff_sequence">
+
+            <SetBlackboard name="set_takeoff_altitude" output_key="takeoff_altitude" value="3.0"/>
+
+            <!-- The mission origin: the ground point under the vehicle now (the
+                 take-off point when it starts on the ground) and its heading. -->
+            <RetryUntilSuccessful name="store_mission_origin_retry" num_attempts="20">
+                <Decorator ID="Delay" name="delay_store_mission_origin" delay_msec="250">
+                    <Condition
+                        ID="StoreMissionOrigin"
+                        name="store_mission_origin"
+                        origin="{@field_origin}"
+                        origin_yaw="{@field_origin_yaw}"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
+            <!-- Geometry: rectangle corners A (forward-left), B (back-left),
+                 C (back-right), D (forward-right) of a 3 m x 4 m rectangle
+                 centred on the mission origin, as forward,left,up offsets in
+                 metres at this mode's height above the take-off point; the
+                 heading stays at the start heading. Every mode tree of this
+                 mission carries the same corners. -->
+            <Action ID="OffsetFromOrigin" name="compute_corner_a" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="1.5,2,3" position="{corner_a}" yaw="{heading}"/>
+
+            <Fallback name="take_off_unless_airborne">
+                <Action
+                    ID="WaitForPX4Airborne"
+                    name="already_airborne"
+                    hold_ms="500"
+                    timeout_ms="1500"
+                    probe="true"
+                />
+                <Sequence name="take_off_from_the_ground">
+                    <Action
+                        ID="LogMessage"
+                        name="log_taking_off"
+                        message="Field Loop Takeoff: on the ground, taking off to 3 m"
+                        log_level="1"
+                    />
+                    <Action
+                        ID="ModeExecutorAction"
+                        name="take_off"
+                        action_request_type="1"
+                        takeoff_altitude="{takeoff_altitude}"
+                    />
+                    <Action
+                        ID="WaitForPX4Airborne"
+                        name="airborne_after_takeoff"
+                        hold_ms="1000"
+                        timeout_ms="8000"
+                    />
+                </Sequence>
+            </Fallback>
+
+            <Action ID="FlyToPosition" name="fly_to_corner_a" frame_id="world" target_position="{corner_a}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_at_corner_a" duration_s="2" sustain_action="true"/>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

@@ -1,0 +1,22 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultCableYawUnsettledArm">
+    <!-- Fault Cable Yaw (mission fault-cable-yaw-unsettled, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to reach_cable, which runs the production tree unchanged.
+
+         Below the line GetGripperAlignmentYaw never settles: each of the 3 tries
+         resets the PL mapper, hovers 30 s and re-detects the line; after the third
+         the landing attempt fails before any approach, the gripper check fails, and
+         the mode fails into Hold at the sensing position. No contact.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultCableYawUnsettledArm">
+        <Sequence name="fault_cable_yaw_unsettled_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Cable Yaw: arming the fault-injection exercise fault-cable-yaw-unsettled" log_level="2"/>
+            <InjectFault name="unsettle_cable_yaw" fault="cable_yaw_unsettled" mode="reach_cable" duration_s="600"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

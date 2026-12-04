@@ -1,0 +1,114 @@
+<root BTCPP_format="4" main_tree_to_execute="FieldCycleTakeoff">
+    <!-- Field Takeoff (mission field-cycle, executor-owned mode).
+
+         Stores the mission origin first: on the ground that is the take-off
+         point and heading. On the ground the tree requests a takeoff to 3 m
+         above the take-off point (PX4 takeoff; GNSS gives the global ground
+         altitude outdoors); when PX4 already reports the vehicle airborne it
+         skips the takeoff and the origin is the ground point under it. The
+         origin goes to the executor's global blackboard (@field_origin) for
+         the next modes; the executor clears it when the run ends.
+
+         The vehicle then flies to 3 m above the origin and hovers until the
+         operator's Proceed intent (/mission/field/proceed), for at most 60 s.
+         On Proceed the mission continues with Field Shuttle once the current
+         2 s hover slice ends. Without Proceed it sets field.cycle_land_now:
+         Field Shuttle then skips the shuttle and Field Land lands.
+
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
+    <BehaviorTree ID="FieldCycleTakeoff">
+        <Sequence name="FieldCycleTakeoff_sequence">
+
+            <SetBlackboard name="set_takeoff_altitude" output_key="takeoff_altitude" value="3.0"/>
+
+            <!-- Start every run from cleared flags. A Proceed the operator
+                 sends during the takeoff stays queued and applies below. -->
+            <SetBlackboardBool name="clear_proceed" flag="field.proceed" value="false"/>
+            <SetBlackboardBool name="clear_cycle_land_now" flag="field.cycle_land_now" value="false"/>
+
+            <!-- The mission origin: the ground point under the vehicle now (the
+                 take-off point when it starts on the ground) and its heading. -->
+            <RetryUntilSuccessful name="store_mission_origin_retry" num_attempts="20">
+                <Decorator ID="Delay" name="delay_store_mission_origin" delay_msec="250">
+                    <Condition
+                        ID="StoreMissionOrigin"
+                        name="store_mission_origin"
+                        origin="{@field_origin}"
+                        origin_yaw="{@field_origin_yaw}"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
+            <!-- Geometry: offsets forward,left,up in metres from the mission
+                 origin in its heading frame (up above the take-off point's
+                 ground), yaw offsets in radians from the start heading. -->
+            <Action ID="OffsetFromOrigin" name="compute_cycle_center" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="0,0,3" position="{cycle_center}" yaw="{heading}"/>
+
+            <Fallback name="take_off_unless_airborne">
+                <Action
+                    ID="WaitForPX4Airborne"
+                    name="already_airborne"
+                    hold_ms="500"
+                    timeout_ms="1500"
+                    probe="true"
+                />
+                <Sequence name="take_off_from_the_ground">
+                    <Action
+                        ID="LogMessage"
+                        name="log_taking_off"
+                        message="Field Takeoff: on the ground, taking off to 3 m"
+                        log_level="1"
+                    />
+                    <Action
+                        ID="ModeExecutorAction"
+                        name="take_off"
+                        action_request_type="1"
+                        takeoff_altitude="{takeoff_altitude}"
+                    />
+                    <Action
+                        ID="WaitForPX4Airborne"
+                        name="airborne_after_takeoff"
+                        hold_ms="1000"
+                        timeout_ms="8000"
+                    />
+                </Sequence>
+            </Fallback>
+
+            <Action ID="FlyToPosition" name="fly_to_cycle_center" frame_id="world" target_position="{cycle_center}" target_yaw="{heading}"/>
+            <Action ID="LogMessage" name="log_waiting_for_proceed" message="Field Takeoff: hovering until Proceed (at most 60 s)" log_level="1"/>
+
+            <!-- The hover runs in 2 s slices and Proceed is checked between
+                 them, so no running maneuver is interrupted: each slice ends
+                 on its own and keeps holding position (sustain_action). After
+                 30 slices without Proceed the mission lands. -->
+            <Fallback name="hover_until_proceed">
+                <RetryUntilSuccessful name="check_proceed_between_hover_slices" num_attempts="30">
+                    <Fallback name="proceed_or_hover_slice">
+                        <Sequence name="proceed_requested">
+                            <ApplyPendingIntentUpdates name="apply_pending_cycle_intents"/>
+                            <BlackboardBool name="proceed_flag_set" flag="field.proceed" expected="true"/>
+                        </Sequence>
+                        <ForceFailure name="check_proceed_again_after_the_slice">
+                            <Action
+                                ID="Hover"
+                                name="hover_waiting_for_proceed"
+                                duration_s="2"
+                                sustain_action="true"
+                            />
+                        </ForceFailure>
+                    </Fallback>
+                </RetryUntilSuccessful>
+                <Sequence name="land_without_proceed">
+                    <Action
+                        ID="LogMessage"
+                        name="log_no_proceed"
+                        message="Field Cycle: no Proceed within 60 s, landing"
+                        log_level="1"
+                    />
+                    <SetBlackboardBool name="request_cycle_land_now" flag="field.cycle_land_now" value="true"/>
+                </Sequence>
+            </Fallback>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

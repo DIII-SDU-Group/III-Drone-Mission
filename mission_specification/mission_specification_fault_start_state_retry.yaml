@@ -1,0 +1,64 @@
+# Fault-injection exercise fault-start-state-retry (real, sim, hil; experimental):
+# inspection start: the vehicle state is withheld for the first 5 reads; the start-state retry recovers and the inspection proceeds.
+# 
+# Inspection Demo's start-state check (StoreCurrentState, up to 10 tries 0.5 s
+# apart) fails 5 times, then stores the start state; the inspection flies on.
+# End it with Hold. Without the recovery the mode fails into Hold at the start.
+# 
+# The first mode arms the faults (InjectFault), holds 3 s and hands over to
+# the production modes, whose trees are byte-identical to the production
+# missions'. Start it from a steady hover at the inspection start; end it with Hold. Software only; nothing in PX4 changes.
+required_capabilities:
+  - "payload"
+  - "perception"
+  - "overview"
+
+executor_owned_mode: "fault_arm"
+
+intent_services:
+  - service_name: "/mission/inspection_demo/trigger_recharge_now"
+    flag_name: "inspection_demo.manual_recharge_requested"
+    type: "bool"
+    valid_modes:
+      - "inspection_demo"
+  - service_name: "/mission/cable_charging/stay_on_cable"
+    flag_name: "charging.stay_on_cable"
+    type: "bool"
+    valid_modes:
+      - "cable_charging"
+  - service_name: "/mission/cable_charging/interrupt_recharging_now"
+    flag_name: "charging.interrupt_requested"
+    type: "bool"
+    valid_modes:
+      - "cable_charging"
+
+entries:
+  - key: "fault_arm"
+    mode_name: "Fault Start State"
+    behavior_tree_xml_file: "behavior_trees/fault_start_state_retry_arm_tree.xml"
+    allow_activate_when_disarmed: false
+    next_mode: "inspection_demo"
+
+  - key: "inspection_demo"
+    mode_name: "Inspection Demo"
+    behavior_tree_xml_file: "behavior_trees/inspection_demo_tree.xml"
+    allow_activate_when_disarmed: false
+    next_mode: "reach_cable"
+
+  - key: "reach_cable"
+    mode_name: "Reach Cable"
+    behavior_tree_xml_file: "behavior_trees/reach_cable_tree.xml"
+    allow_activate_when_disarmed: true
+    next_mode: "cable_charging"
+
+  - key: "cable_charging"
+    mode_name: "Cable Charging"
+    behavior_tree_xml_file: "behavior_trees/cable_charging_tree.xml"
+    next_mode: "leave_cable"
+    allow_activate_when_disarmed: true
+
+  - key: "leave_cable"
+    mode_name: "Leave Cable"
+    behavior_tree_xml_file: "behavior_trees/leave_cable_tree.xml"
+    allow_activate_when_disarmed: true
+    next_mode: "inspection_demo"

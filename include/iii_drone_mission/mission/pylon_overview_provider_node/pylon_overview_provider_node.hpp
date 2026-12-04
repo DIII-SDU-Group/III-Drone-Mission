@@ -11,8 +11,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
-#include <tf2_ros/buffer.h>
-#include <tf2_ros/transform_listener.h>
+#include <optional>
+#include <vector>
 
 #include <iii_drone_core/utils/atomic.hpp>
 #include <iii_drone_interfaces/msg/pylon_overview.hpp>
@@ -23,7 +23,8 @@
 #include <iii_drone_interfaces/srv/get_pylon_overview.hpp>
 #include <iii_drone_interfaces/srv/store_pylon_overview.hpp>
 #include <iii_drone_mission/mission/overview_gnss_persistence.hpp>
-#include <px4_msgs/msg/vehicle_global_position.hpp>
+#include <px4_msgs/msg/sensor_gps.hpp>
+#include <px4_msgs/msg/vehicle_local_position.hpp>
 #include <px4_msgs/msg/vehicle_odometry.hpp>
 
 namespace iii_drone {
@@ -37,6 +38,8 @@ namespace pylon_overview_provider_node {
             std::string node_namespace = "/mission/pylon_overview_provider",
             const rclcpp::NodeOptions & options = rclcpp::NodeOptions()
         );
+
+        ~PylonOverviewProviderNode() override;
 
         rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn on_configure(
             const rclcpp_lifecycle::State & state
@@ -63,14 +66,19 @@ namespace pylon_overview_provider_node {
         ) override;
 
     private:
+        // The stored endpoints (WGS84) and how they got here; projected into
+        // the current PX4 origin's world frame on every read.
         mutable std::mutex mutex_;
-        std::map<int32_t, iii_drone_interfaces::msg::Pylon> pylons_;
-        std::string frame_id_ = "world";
+        iii_drone::mission::overview_gnss::StoredPylonOverview stored_;
         std::string overview_source_ = "none";
-        bool has_persisted_gnss_pylons_ = false;
-        std::filesystem::path gnss_persistence_path_;
-        iii_drone::utils::Atomic<px4_msgs::msg::VehicleGlobalPosition> latest_global_position_;
-        iii_drone::utils::Atomic<px4_msgs::msg::VehicleOdometry> latest_vehicle_odometry_;
+        bool persistence_file_present_ = false;
+        std::string load_note_;
+        std::string profile_;
+        std::filesystem::path persistence_path_;
+        iii_drone::mission::overview_gnss::Px4FrameMonitor px4_frame_;
+        // Odometry and the stationary dwell. Guarded by odometry_mutex_.
+        mutable std::mutex odometry_mutex_;
+        std::optional<px4_msgs::msg::VehicleOdometry> latest_vehicle_odometry_;
         std::chrono::steady_clock::time_point last_odometry_received_{};
         std::chrono::steady_clock::time_point stationary_since_{};
         bool stationary_dwell_active_ = false;
@@ -82,22 +90,45 @@ namespace pylon_overview_provider_node {
         rclcpp::Service<iii_drone_interfaces::srv::GetPylonOverview>::SharedPtr get_pylon_overview_srv_;
         rclcpp::Service<iii_drone_interfaces::srv::ClearPylonOverview>::SharedPtr clear_pylon_overview_srv_;
         rclcpp::Service<iii_drone_interfaces::srv::CaptureCurrentPylon>::SharedPtr capture_current_pylon_srv_;
-        rclcpp::Subscription<px4_msgs::msg::VehicleGlobalPosition>::SharedPtr vehicle_global_position_sub_;
+        rclcpp::Subscription<px4_msgs::msg::VehicleLocalPosition>::SharedPtr vehicle_local_position_sub_;
+        rclcpp::Subscription<px4_msgs::msg::SensorGps>::SharedPtr vehicle_gps_position_sub_;
         rclcpp::Subscription<px4_msgs::msg::VehicleOdometry>::SharedPtr vehicle_odometry_sub_;
 
-        tf2_ros::Buffer::SharedPtr tf_buffer_;
-        std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+        // PX4 local position and odometry (100 Hz each) run on their own
+        // single-threaded executor instead of waking the node's executor for
+        // every message; a captured endpoint is the odometry position (as
+        // drone_frame_broadcaster's world->drone TF), stored through the
+        // EKF origin of the same PX4 frame.
+        rclcpp::CallbackGroup::SharedPtr sensor_callback_group_;
+        std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> sensor_executor_;
+        std::thread sensor_thread_;
+        void stopSensorIngress();
 
         rclcpp_lifecycle::LifecyclePublisher<iii_drone_interfaces::msg::StringStamped>::SharedPtr status_pub_;
         rclcpp_lifecycle::LifecyclePublisher<iii_drone_interfaces::msg::PylonOverviewStatus>::SharedPtr overview_status_pub_;
         rclcpp::TimerBase::SharedPtr status_timer_;
 
-        bool validLocked() const;
-        iii_drone_interfaces::msg::PylonOverview overviewLocked() const;
-        void replaceOverviewLocked(const iii_drone_interfaces::msg::PylonOverview & overview);
-        bool persistOverview(const iii_drone_interfaces::msg::PylonOverview & overview);
-        bool loadPersistedOverviewToMemoryLocked();
+        /** The stored endpoints in the current world frame, or why they are not available. */
+        struct ProjectedOverview {
+            iii_drone_interfaces::msg::PylonOverview overview;
+            std::vector<iii_drone_interfaces::msg::OverviewCaptureMetadata> captures;
+            std::optional<iii_drone::mission::overview_gnss::Origin> origin;
+            std::size_t stored_count = 0;
+            bool in_frame = false;
+            bool valid = false;
+            std::string source;
+            std::string reason;
+        };
+        ProjectedOverview projectLocked() const;
         iii_drone_interfaces::msg::PylonOverviewStatus statusLocked() const;
+        void loadPersistedOverview();
+
+        /** Persist the candidate durably, then (only then) make it the stored overview. */
+        bool commitLocked(
+            const iii_drone::mission::overview_gnss::StoredPylonOverview & candidate,
+            const std::string & source,
+            std::string & error
+        );
 
         void captureCurrentPylonCallback(
             const std::shared_ptr<rmw_request_id_t> request_header,

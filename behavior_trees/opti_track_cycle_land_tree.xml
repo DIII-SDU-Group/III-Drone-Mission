@@ -1,0 +1,29 @@
+<root BTCPP_format="4" main_tree_to_execute="OptiTrackCycleLand">
+    <!-- OT Land (mission opti-track-cycle, last mode): PX4 lands the vehicle
+         where it is; PX4 disarms it after landing. -->
+    <BehaviorTree ID="OptiTrackCycleLand">
+        <Sequence name="ot_cycle_land_sequence">
+
+            <Action
+                ID="LogMessage"
+                name="log_landing"
+                message="OT Land: landing"
+                log_level="1"
+            />
+
+            <Action
+                ID="ModeExecutorAction"
+                name="land"
+                action_request_type="2"
+            />
+
+            <Action
+                ID="LogMessage"
+                name="log_landed"
+                message="OT Land: landed"
+                log_level="1"
+            />
+
+        </Sequence>
+    </BehaviorTree>
+</root>

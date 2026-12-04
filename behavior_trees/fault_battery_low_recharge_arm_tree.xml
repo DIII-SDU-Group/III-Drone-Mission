@@ -1,0 +1,27 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultBatteryLowRechargeArm">
+    <!-- Fault Battery Low (mission fault-battery-low-recharge, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to inspection_demo, which runs the production tree unchanged.
+
+         60 s into the inspection plus the 2 s debounce the recharge starts with
+         reason battery_low (the fault is then spent), Reach Cable lands, Cable
+         Charging holds on the cable (injected Stay after 1 s, so a full charger does
+         not end it) until the injected Leave after 45 s, Leave Cable takes off and
+         returns, and the inspection resumes on the real voltage from its resume point.
+         End it with Hold. If the 900 s window ends before the vehicle is on the cable
+         the intents do not come: send Leave cable from the GUI.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultBatteryLowRechargeArm">
+        <Sequence name="fault_battery_low_recharge_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Battery Low: arming the fault-injection exercise fault-battery-low-recharge" log_level="2"/>
+            <InjectFault name="report_battery_low" fault="battery_voltage_low" mode="inspection_demo" delay_s="60" duration_s="900" value="10.0"/>
+            <InjectFault name="operator_stay_on_cable" fault="operator_intent" mode="cable_charging" delay_s="1" duration_s="900" intent_flag="charging.stay_on_cable"/>
+            <InjectFault name="operator_leave_cable" fault="operator_intent" mode="cable_charging" delay_s="45" duration_s="900" intent_flag="charging.interrupt_requested"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

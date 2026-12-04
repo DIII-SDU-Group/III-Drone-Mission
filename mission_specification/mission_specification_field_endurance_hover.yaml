@@ -1,0 +1,26 @@
+# Field flight-basics mission (real, sim, hil; needs no payload, perception
+# or overview): the F9 endurance flight of the field test. Every target is an
+# offset from the mission origin that the mode captures (StoreMissionOrigin):
+# the take-off point and heading when it starts on the ground, the ground
+# point under the vehicle when it starts airborne.
+#
+# Field Endurance: take off unless airborne (to 3 m above the take-off
+# point), fly to 3 m straight above the origin, hover there until PX4 reports
+# its low-battery warning (/fmu/out/battery_status warning >= 1, checked
+# every 2 s), for at most 30 min, then land where it is; PX4 disarms after
+# landing. Conservative like the other field missions: 3 m, no horizontal
+# offset, FlyToPosition at the parameter set's limits (0.45 m/s).
+#
+# The mission only reads PX4's warning; PX4's own low-battery actions and the
+# safety pilot stay in charge. In the real profile III Mission starts only an
+# armed vehicle (the pilot arms on the ground, then selects Mission); a GUI
+# start in SIM/HIL may arm it.
+required_capabilities: []
+
+executor_owned_mode: "field_endurance"
+
+entries:
+  - key: "field_endurance"
+    mode_name: "Field Endurance"
+    behavior_tree_xml_file: "behavior_trees/field_endurance_hover_tree.xml"
+    allow_activate_when_disarmed: true

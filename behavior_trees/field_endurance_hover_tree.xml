@@ -1,0 +1,99 @@
+<root BTCPP_format="4" main_tree_to_execute="FieldEnduranceHover">
+    <!-- Field Endurance (mission field-endurance-hover, executor-owned mode):
+         the F9 endurance flight. Stores the mission origin (the take-off
+         point and heading when it starts on the ground), takes off to 3 m
+         unless PX4 already reports the vehicle airborne, flies to 3 m above
+         the origin and hovers there until PX4 reports its low-battery
+         warning (/fmu/out/battery_status warning >= 1), for at most 30 min,
+         then lands where it is. PX4 disarms after landing.
+
+         The hover runs in 2 s slices and the warning is checked between
+         them, so no running maneuver is interrupted. The tree only reads
+         PX4's warning; PX4's own low-battery actions (COM_LOW_BAT_ACT) and
+         the safety pilot stay in charge, and any mode change ends the
+         mission. The system daemon records the flight. -->
+    <BehaviorTree ID="FieldEnduranceHover">
+        <Sequence name="FieldEnduranceHover_sequence">
+
+            <SetBlackboard name="set_takeoff_altitude" output_key="takeoff_altitude" value="3.0"/>
+
+            <RetryUntilSuccessful name="store_mission_origin_retry" num_attempts="20">
+                <Decorator ID="Delay" name="delay_store_mission_origin" delay_msec="250">
+                    <Condition
+                        ID="StoreMissionOrigin"
+                        name="store_mission_origin"
+                        origin="{origin}"
+                        origin_yaw="{origin_yaw}"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
+            <!-- Geometry: offsets forward,left,up in metres from the mission
+                 origin in its heading frame (up above the take-off point's
+                 ground). -->
+            <Action ID="OffsetFromOrigin" name="compute_hover_point" origin="{origin}" origin_yaw="{origin_yaw}" offset="0,0,3" position="{hover_point}" yaw="{heading}"/>
+
+            <Fallback name="take_off_unless_airborne">
+                <Action
+                    ID="WaitForPX4Airborne"
+                    name="already_airborne"
+                    hold_ms="500"
+                    timeout_ms="1500"
+                    probe="true"
+                />
+                <Sequence name="take_off_from_the_ground">
+                    <Action
+                        ID="LogMessage"
+                        name="log_taking_off"
+                        message="Field Endurance: on the ground, taking off to 3 m"
+                        log_level="1"
+                    />
+                    <Action
+                        ID="ModeExecutorAction"
+                        name="take_off"
+                        action_request_type="1"
+                        takeoff_altitude="{takeoff_altitude}"
+                    />
+                    <Action
+                        ID="WaitForPX4Airborne"
+                        name="airborne_after_takeoff"
+                        hold_ms="1000"
+                        timeout_ms="8000"
+                    />
+                </Sequence>
+            </Fallback>
+
+            <Action ID="FlyToPosition" name="fly_to_hover_point" frame_id="world" target_position="{hover_point}" target_yaw="{heading}"/>
+            <Action ID="LogMessage" name="log_hovering" message="Field Endurance: hovering 3 m above the take-off point until PX4's low-battery warning (at most 30 min)" log_level="1"/>
+
+            <Fallback name="hover_until_battery_warning">
+                <RetryUntilSuccessful name="check_warning_between_hover_slices" num_attempts="900">
+                    <Fallback name="warning_or_hover_slice">
+                        <Condition ID="PX4BatteryWarning" name="px4_low_battery_warning" min_warning="1"/>
+                        <ForceFailure name="check_warning_again_after_the_slice">
+                            <Action
+                                ID="Hover"
+                                name="hover_until_battery_warning_slice"
+                                duration_s="2"
+                                sustain_action="true"
+                            />
+                        </ForceFailure>
+                    </Fallback>
+                </RetryUntilSuccessful>
+                <Action
+                    ID="LogMessage"
+                    name="log_no_warning"
+                    message="Field Endurance: no PX4 low-battery warning within 30 min, landing"
+                    log_level="2"
+                />
+            </Fallback>
+
+            <Action ID="LogMessage" name="log_landing" message="Field Endurance: landing" log_level="1"/>
+            <Action
+                ID="ModeExecutorAction"
+                name="land"
+                action_request_type="2"
+            />
+            <Action ID="LogMessage" name="log_landed" message="Field Endurance: landed" log_level="1"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

@@ -1,0 +1,93 @@
+<root BTCPP_format="4" main_tree_to_execute="OptiTrackHover">
+    <!-- OT Hover (mission opti-track-hover): OptiTrack lab flight basics.
+
+         Holds the takeover position, flies to the cage centre at 1.2 m,
+         climbs to 1.5 m and returns to 1.2 m. All targets are absolute, in
+         the III world frame "world".
+
+         Precondition: the pilot hands over from a steady hover in the cage.
+         FlyToPosition rejects targets below
+         /control/maneuver_controller/minimum_target_altitude (1.0 m in the
+         real parameter set); both altitudes lie above it and 1.1 m below the
+         2.6 m cage ceiling at the most. When the sequence ends the mission
+         executor selects /mission/mission_done_select_mode (PX4 Hold).
+
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
+    <BehaviorTree ID="OptiTrackHover">
+        <Sequence name="opti_track_hover_sequence">
+
+            <!-- Geometry: world frame (metres), yaw in radians. Adapt to
+                 the cage here. -->
+            <SetBlackboard name="set_center" output_key="center" value="0,0,1.2"/>
+            <SetBlackboard name="set_center_high" output_key="center_high" value="0,0,1.5"/>
+
+            <Action
+                ID="LogMessage"
+                name="log_holding_takeover_position"
+                message="OT Hover: holding the takeover position"
+                log_level="1"
+            />
+
+            <Action
+                ID="Hover"
+                name="hold_takeover_position"
+                duration_s="10"
+                sustain_action="true"
+            />
+
+            <Action
+                ID="FlyToPosition"
+                name="fly_to_center"
+                frame_id="world"
+                target_position="{center}"
+                target_yaw="0"
+            />
+
+            <Action
+                ID="Hover"
+                name="hover_at_center"
+                duration_s="5"
+                sustain_action="true"
+            />
+
+            <Action
+                ID="FlyToPosition"
+                name="climb"
+                frame_id="world"
+                target_position="{center_high}"
+                target_yaw="0"
+            />
+
+            <Action
+                ID="Hover"
+                name="hover_after_climb"
+                duration_s="5"
+                sustain_action="true"
+            />
+
+            <Action
+                ID="FlyToPosition"
+                name="return_to_lower_altitude"
+                frame_id="world"
+                target_position="{center}"
+                target_yaw="0"
+            />
+
+            <Action
+                ID="Hover"
+                name="hover_after_return"
+                duration_s="5"
+                sustain_action="true"
+            />
+
+            <Action
+                ID="LogMessage"
+                name="log_complete"
+                message="OT Hover: complete"
+                log_level="1"
+            />
+
+        </Sequence>
+    </BehaviorTree>
+</root>

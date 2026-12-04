@@ -18,6 +18,7 @@
 // III-Drone-Interfaces:
 
 #include <iii_drone_interfaces/srv/get_powerline_overview.hpp>
+#include <iii_drone_interfaces/msg/local_frame_origin.hpp>
 #include <iii_drone_interfaces/msg/powerline.hpp>
 
 /*****************************************************************************/
@@ -34,7 +35,9 @@ namespace iii_drone {
 namespace behavior {
 
     /**
-     * @brief PL mapper command action node, sends a PL mapper command.
+     * @brief Gets the stored powerline overview, projected into the world
+     * frame of the current PX4 origin, and that origin
+     * (stored_powerline_origin) for the use-time origin check.
      */
     class GetPowerlineOverviewActionNode : public BT::RosServiceNode<iii_drone_interfaces::srv::GetPowerlineOverview> {
     public:

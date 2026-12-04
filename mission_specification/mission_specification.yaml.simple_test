@@ -1,7 +1,14 @@
+# Capabilities beyond flight control (payload, perception, overview): the
+# executor refuses this mission while one of them is not active.
+required_capabilities:
+  - "payload"
+  - "perception"
+  - "overview"
+
 executor_owned_mode: "reach_cable"
 
 entries:
   - key: "reach_cable"
     mode_name: "Reach Cable"
-    behavior_tree_xml_file: "$BEHAVIOR_TREES_DIR/reach_cable_tree_simple.xml"
+    behavior_tree_xml_file: "behavior_trees/reach_cable_tree_simple.xml"
     allow_activate_when_disarmed: true

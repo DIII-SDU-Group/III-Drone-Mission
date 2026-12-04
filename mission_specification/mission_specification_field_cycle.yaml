@@ -1,0 +1,53 @@
+# Field flight-basics mission (real, sim, hil; needs no payload, perception
+# or overview). Every target is an offset from the mission origin that the
+# first mode captures (StoreMissionOrigin): the point on the ground under the
+# vehicle when the mission starts - the take-off point for a mission that takes
+# off - and the vehicle's heading then. Offsets are forward,left,up in metres
+# in that heading frame; up is above the take-off point's ground (the maneuver
+# controller's ground altitude estimate). Not absolute cage coordinates: the
+# outdoor world-frame origin is the EKF origin.
+#
+# Conservative by design: about 3 m above the take-off point (never below
+# 3.0 m, never above 4.0 m), every target within 2.5 m horizontally of the
+# origin, FlyToPosition at the parameter set's trajectory limits (0.45 m/s,
+# yaw at most 0.75 rad/s, on average 0.5 rad/s) and waypoint paths at
+# 0.4 m/s. The safety pilot stays on the RC; a mode change or stick movement
+# ends the mission.
+#
+# Field Cycle: take off unless airborne (to 3 m above the take-off point),
+# hover there until the operator's Proceed intent (/mission/field/proceed, at
+# most 60 s), shuttle 2 m forward and 2 m back along the start heading, facing
+# the direction of travel, return above the take-off point, then land there.
+#
+# Without Proceed within 60 s the takeoff mode sets field.cycle_land_now and
+# the shuttle is skipped. In the real profile III Mission starts only an armed
+# vehicle (the pilot arms on the ground, then selects Mission); a GUI start in
+# SIM/HIL may arm it (Field Takeoff may run disarmed).
+required_capabilities: []
+
+executor_owned_mode: "field_cycle_takeoff"
+
+intent_services:
+  - service_name: "/mission/field/proceed"
+    flag_name: "field.proceed"
+    type: "bool"
+    valid_modes:
+      - "field_cycle_takeoff"
+
+entries:
+  - key: "field_cycle_takeoff"
+    mode_name: "Field Takeoff"
+    behavior_tree_xml_file: "behavior_trees/field_cycle_takeoff_tree.xml"
+    allow_activate_when_disarmed: true
+    next_mode: "field_cycle_shuttle"
+
+  - key: "field_cycle_shuttle"
+    mode_name: "Field Shuttle"
+    behavior_tree_xml_file: "behavior_trees/field_cycle_shuttle_tree.xml"
+    allow_activate_when_disarmed: false
+    next_mode: "field_cycle_land"
+
+  - key: "field_cycle_land"
+    mode_name: "Field Land"
+    behavior_tree_xml_file: "behavior_trees/field_cycle_land_tree.xml"
+    allow_activate_when_disarmed: false
