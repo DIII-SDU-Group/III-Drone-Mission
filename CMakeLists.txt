@@ -86,6 +86,7 @@ set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/behavior_node_registry.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/latest_message_subscription.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/powerline_geometry.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/overview_origin_guard.hpp"
 
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/maneuver_action_node.hpp"
 
@@ -155,6 +156,7 @@ set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/behavior/port_types.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/behavior_node_registry.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/powerline_geometry.cpp"
+  "${PROJECT_SOURCE_DIR}/src/behavior/overview_origin_guard.cpp"
 
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/maneuver_action_node.cpp"
 
@@ -544,6 +546,16 @@ if(BUILD_TESTING)
   iii_drone_mission_add_isolated_gtest(iii_drone_overview_gnss_persistence_test
     test/overview_gnss_persistence_test.cpp
   )
+  iii_drone_mission_add_isolated_gtest(iii_drone_overview_origin_guard_test
+    test/overview_origin_guard_test.cpp
+  )
+  # The providers' sources without their main(): node-level tests.
+  iii_drone_mission_add_isolated_gtest(iii_drone_overview_provider_node_test
+    test/overview_provider_node_test.cpp
+    src/mission/powerline_overview_provider_node/powerline_overview_provider_node.cpp
+    src/mission/pylon_overview_provider_node/pylon_overview_provider_node.cpp
+    TIMEOUT 120
+  )
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_exit_test
     test/mission_exit_test.cpp
   )
@@ -612,6 +624,16 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_overview_gnss_persistence_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_overview_gnss_persistence_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_overview_gnss_persistence_test ${dependencies})
+  endif()
+  foreach(overview_test iii_drone_overview_origin_guard_test iii_drone_overview_provider_node_test)
+    if(TARGET ${overview_test})
+      target_include_directories(${overview_test} PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+      target_link_libraries(${overview_test} iii_drone_mission_lib)
+      ament_target_dependencies(${overview_test} ${dependencies})
+    endif()
+  endforeach()
+  if(TARGET iii_drone_overview_provider_node_test)
+    target_compile_definitions(iii_drone_overview_provider_node_test PRIVATE III_OVERVIEW_PROVIDER_NO_MAIN)
   endif()
 
   if(TARGET iii_drone_cable_axis_yaw_settler_test)

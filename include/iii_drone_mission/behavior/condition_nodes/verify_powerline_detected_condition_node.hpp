@@ -15,6 +15,7 @@
 /*****************************************************************************/
 // III-Drone-Mission:
 
+#include <iii_drone_mission/behavior/overview_origin_guard.hpp>
 #include <iii_drone_mission/behavior/port_types.hpp>
 
 /*****************************************************************************/
@@ -59,7 +60,8 @@ namespace behavior {
             const std::string & name, 
             const BT::NodeConfig & conf,
             const BT::RosNodeParams & params,
-            std::shared_ptr<tf2_ros::Buffer> tf_buffer
+            std::shared_ptr<tf2_ros::Buffer> tf_buffer,
+            std::shared_ptr<WorldOriginCache> world_origin
         );
 
         static BT::PortsList providedPorts();
@@ -70,6 +72,8 @@ namespace behavior {
         rclcpp::Node::SharedPtr node_ptr_;
 
         std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+
+        std::shared_ptr<WorldOriginCache> world_origin_;
 
         BT::NodeStatus verifyLineMatchesPowerlineOverview(
             const iii_drone_interfaces::msg::Powerline & detected_powerline,

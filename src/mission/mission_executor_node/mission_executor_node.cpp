@@ -7,6 +7,7 @@
 #include <iii_drone_core/diagnostics/hil_trace.hpp>
 #include <iii_drone_mission/mission/mission_exit.hpp>
 #include <iii_drone_mission/mission/profile_restrictions.hpp>
+#include <iii_drone_mission/mission/overview_gnss_persistence.hpp>
 
 #include <iii_drone_core/adapters/powerline_adapter.hpp>
 
@@ -933,11 +934,29 @@ void MissionExecutorNode::populateInspectionStartEligibility(
         pylons = pylon_overview_response_;
     }
     if (!powerline || !powerline->success) {
-        output.failure_reasons.push_back("stored powerline overview is unavailable");
+        output.failure_reasons.push_back(
+            powerline && !powerline->message.empty()
+                ? "stored powerline overview is unavailable: " + powerline->message
+                : "stored powerline overview is unavailable"
+        );
         return;
     }
     if (!pylons || !pylons->success || !pylons->valid || pylons->stored_pylon_overview.pylons.size() != 2) {
-        output.failure_reasons.push_back("exactly two valid stored pylons are required");
+        output.failure_reasons.push_back(
+            pylons && !pylons->message.empty() && !pylons->valid
+                ? "exactly two valid stored pylons are required: " + pylons->message
+                : "exactly two valid stored pylons are required"
+        );
+        return;
+    }
+    // Both overviews are world coordinates of the PX4 origin they were read
+    // under; right after an origin change the two cached reads can differ.
+    if (const std::string mismatch = iii_drone::mission::overview_gnss::originMismatchReason(
+            "the stored pylon overview",
+            pylons->stored_pylon_overview.world_origin,
+            powerline->world_origin
+        ); !mismatch.empty()) {
+        output.failure_reasons.push_back(mismatch);
         return;
     }
     const auto configuration = mission_executor_->phaseWaypointConfiguration();

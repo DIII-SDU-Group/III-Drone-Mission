@@ -40,6 +40,7 @@
 /*****************************************************************************/
 // III-Drone-Mission:
 
+#include <iii_drone_mission/behavior/overview_origin_guard.hpp>
 #include <iii_drone_mission/behavior/port_types.hpp>
 
 /*****************************************************************************/
@@ -122,7 +123,8 @@ namespace behavior {
             const std::string & name,
             const BT::NodeConfig & config,
             rclcpp::Node * node,
-            iii_drone::configuration::Configuration::SharedPtr configuration
+            iii_drone::configuration::Configuration::SharedPtr configuration,
+            std::shared_ptr<WorldOriginCache> world_origin
         );
 
         static BT::PortsList providedPorts();
@@ -132,6 +134,7 @@ namespace behavior {
     private:
         rclcpp::Node * node_;
         iii_drone::configuration::Configuration::SharedPtr configuration_;
+        std::shared_ptr<WorldOriginCache> world_origin_;
 
         double parameterOr(const std::string & name, double fallback) const;
     };

@@ -3,7 +3,9 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/mission/powerline_overview_provider_node/powerline_overview_provider_node.hpp>
+#include <iii_drone_mission/mission/profile_restrictions.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -14,63 +16,13 @@ using namespace iii_drone::mission::powerline_overview_provider_node;
 using namespace iii_drone::adapters;
 using namespace iii_drone::types;
 using namespace iii_drone::math;
+namespace overview_gnss = iii_drone::mission::overview_gnss;
 
 namespace {
-constexpr std::size_t kMinimumPowerlineOverviewLines = 4;
 constexpr std::size_t kRequiredStablePowerlineOverviewSamples = 5;
 constexpr double kMaxStableLinePositionDeltaM = 0.30;
-constexpr double kMinimumPowerlineOverviewVerticalSpanM = 2.0;
-constexpr double kMaximumPowerlineOverviewVerticalSpanM = 12.0;
-constexpr double kMaximumPowerlineOverviewCoordinateMagnitudeM = 100.0;
-
-bool isFinitePoint(const point_t & point) {
-    return std::isfinite(point.x())
-        && std::isfinite(point.y())
-        && std::isfinite(point.z())
-        && std::abs(point.x()) < kMaximumPowerlineOverviewCoordinateMagnitudeM
-        && std::abs(point.y()) < kMaximumPowerlineOverviewCoordinateMagnitudeM
-        && std::abs(point.z()) < kMaximumPowerlineOverviewCoordinateMagnitudeM;
-}
-
-bool isOverviewGeometryPlausible(const PowerlineAdapter & adapter, std::string & reason) {
-    std::vector<SingleLineAdapter> visible_lines = adapter.GetVisibleLineAdapters();
-    if (visible_lines.size() < kMinimumPowerlineOverviewLines) {
-        reason = "not enough visible lines";
-        return false;
-    }
-
-    if (!std::isfinite(adapter.projection_plane().normal.x())
-        || !std::isfinite(adapter.projection_plane().normal.y())
-        || !std::isfinite(adapter.projection_plane().normal.z())
-        || adapter.projection_plane().normal.norm() < 0.5) {
-        reason = "invalid projection-plane normal";
-        return false;
-    }
-
-    double min_z = std::numeric_limits<double>::infinity();
-    double max_z = -std::numeric_limits<double>::infinity();
-    for (const SingleLineAdapter & line : visible_lines) {
-        if (!isFinitePoint(line.position()) || !isFinitePoint(line.projected_position())) {
-            reason = "non-finite line point";
-            return false;
-        }
-        min_z = std::min(min_z, static_cast<double>(line.position().z()));
-        max_z = std::max(max_z, static_cast<double>(line.position().z()));
-    }
-
-    const double vertical_span = max_z - min_z;
-    if (vertical_span < kMinimumPowerlineOverviewVerticalSpanM) {
-        reason = "vertical span too small";
-        return false;
-    }
-    if (vertical_span > kMaximumPowerlineOverviewVerticalSpanM) {
-        reason = "vertical span too large";
-        return false;
-    }
-
-    reason = "";
-    return true;
-}
+constexpr const char * kLegacyNote =
+    "an overview in the pre-v3 format at %s is ignored (it has no capture time, profile or GNSS quality): capture the overview again";
 
 bool isOverviewStableAgainstPrevious(
     const PowerlineAdapter & previous,
@@ -96,6 +48,12 @@ bool isOverviewStableAgainstPrevious(
 
     return true;
 }
+
+std::int64_t utcNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
+}
 }
 
 /*****************************************************************************/
@@ -108,10 +66,9 @@ PowerlineOverviewProviderNode::PowerlineOverviewProviderNode(
     const rclcpp::NodeOptions & options
 ) : rclcpp_lifecycle::LifecycleNode(node_name, node_namespace, options)
 {
-    const auto default_path = iii_drone::mission::overview_gnss::defaultOverviewDirectory() / "powerline_overview.yaml";
-    declare_parameter<std::string>("gnss_persistence_path", default_path.string());
-    gnss_persistence_path_ = get_parameter("gnss_persistence_path").as_string();
-    has_persisted_gnss_powerline_ = std::filesystem::exists(gnss_persistence_path_);
+    declare_parameter<std::string>(iii_drone::mission::kRuntimeProfileParameter, "");
+    // Empty: overviews/<profile>/powerline_overview.yaml under CONFIG_BASE_DIR.
+    declare_parameter<std::string>("gnss_persistence_path", "");
 
     auto set_logger_level = [this](int severity) {
         const rcutils_ret_t ret = rcutils_logging_set_logger_level(this->get_logger().get_name(), severity);
@@ -127,9 +84,9 @@ PowerlineOverviewProviderNode::PowerlineOverviewProviderNode(
 
 		// Convert to upper case:
 		std::transform(
-			log_level.begin(), 
-			log_level.end(), 
-			log_level.begin(), 
+			log_level.begin(),
+			log_level.end(),
+			log_level.begin(),
 			[](unsigned char c){ return std::toupper(c); }
 		);
 
@@ -148,6 +105,7 @@ PowerlineOverviewProviderNode::PowerlineOverviewProviderNode(
 	}
 
     cb_group_1_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    capture_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
     stored_powerline_points_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
         "stored_powerline_points",
@@ -167,39 +125,54 @@ PowerlineOverviewProviderNode::PowerlineOverviewProviderNode(
         "overview_status",
         10
     );
+    // Not a lifecycle publisher: the mission's origin check needs the current
+    // origin whatever this node's state.
+    world_origin_pub_ = rclcpp::create_publisher<iii_drone_interfaces::msg::LocalFrameOrigin>(
+        *this,
+        "world_origin",
+        rclcpp::QoS(1).reliable().transient_local()
+    );
 
     stored_powerline_status_timer_ = create_wall_timer(
         std::chrono::seconds(1),
         [this]() -> void {
+            publishWorldOrigin();
+
+            const ProjectedOverview projected = projectStoredOverview();
 
             iii_drone_interfaces::msg::StringStamped status_msg;
             status_msg.stamp = rclcpp::Clock().now();
-            if (has_stored_powerline_) {
+            if (projected.powerline.has_value()) {
                 status_msg.data = "Powerline stored";
-            } else if (has_persisted_gnss_powerline_) {
-                status_msg.data = "Powerline stored on disk (GNSS)";
+            } else if (projected.stored) {
+                status_msg.data = "Powerline overview not placeable (stored in GNSS): " + projected.reason;
             } else {
                 status_msg.data = "No powerline stored";
             }
-
             if (stored_powerline_status_pub_->is_activated()) stored_powerline_status_pub_->publish(status_msg);
+
             iii_drone_interfaces::msg::PowerlineOverviewStatus overview_status;
             overview_status.stamp = status_msg.stamp;
-            overview_status.valid = has_stored_powerline_;
-            overview_status.overview_in_frame = has_stored_powerline_;
-            overview_status.overview_gnss_only = !has_stored_powerline_ && has_persisted_gnss_powerline_;
-            overview_status.overview_source = overview_source_;
-            overview_status.persistence_file_present = has_persisted_gnss_powerline_;
-            if (has_stored_powerline_) {
-                overview_status.overview = stored_powerline_.Load();
-                overview_status.line_count = static_cast<uint32_t>(overview_status.overview.lines.size());
+            overview_status.profile = profile_;
+            overview_status.valid = projected.powerline.has_value();
+            overview_status.overview_in_frame = projected.powerline.has_value();
+            overview_status.overview_gnss_only = projected.stored && !projected.powerline.has_value();
+            overview_status.overview_source = projected.source;
+            {
+                std::lock_guard<std::mutex> lock(overview_mutex_);
+                overview_status.persistence_file_present = persistence_file_present_;
+            }
+            overview_status.world_origin = overview_gnss::originToMsg(projected.origin);
+            if (projected.stored) {
+                overview_status.capture = overview_gnss::metadataToMsg(projected.metadata);
+            }
+            if (projected.powerline.has_value()) {
+                overview_status.overview = *projected.powerline;
+                overview_status.line_count = static_cast<uint32_t>(projected.powerline->lines.size());
             } else {
-                overview_status.degraded_reason = overview_status.overview_gnss_only
-                    ? "GNSS powerline data cannot be reprojected into the active world frame"
-                    : "no powerline overview is stored";
+                overview_status.degraded_reason = projected.reason;
             }
             if (overview_status_pub_->is_activated()) overview_status_pub_->publish(overview_status);
-
         }
     );
 
@@ -224,6 +197,63 @@ PowerlineOverviewProviderNode::~PowerlineOverviewProviderNode()
 
 }
 
+void PowerlineOverviewProviderNode::publishWorldOrigin()
+{
+    std::string reason;
+    const auto origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
+    world_origin_pub_->publish(overview_gnss::originToMsg(origin));
+}
+
+void PowerlineOverviewProviderNode::loadPersistedOverview()
+{
+    const auto loaded = overview_gnss::loadPowerlineOverview(persistence_path_, profile_);
+    std::string note;
+    const auto legacy = overview_gnss::legacyOverviewFile(overview_gnss::kPowerlineOverviewFileName);
+    std::error_code ignored;
+    if (std::filesystem::exists(legacy, ignored)) {
+        char buffer[512];
+        std::snprintf(buffer, sizeof(buffer), kLegacyNote, legacy.string().c_str());
+        note = buffer;
+        RCLCPP_WARN(get_logger(), "PowerlineOverviewProviderNode: %s", note.c_str());
+    }
+
+    std::lock_guard<std::mutex> lock(overview_mutex_);
+    stored_ = loaded.overview;
+    persistence_file_present_ = loaded.file_present;
+    if (loaded.overview.has_value()) {
+        overview_source_ = loaded.from_backup ? "loaded_from_backup" : "loaded_from_disk";
+        if (loaded.from_backup) {
+            RCLCPP_WARN(
+                get_logger(),
+                "PowerlineOverviewProviderNode: %s; recovered the previous overview from its backup (captured %s)",
+                loaded.error.c_str(),
+                overview_gnss::formatUtc(loaded.overview->metadata.captured_at_unix_ns).c_str()
+            );
+        } else {
+            RCLCPP_INFO(
+                get_logger(),
+                "PowerlineOverviewProviderNode: loaded the powerline overview captured %s from %s",
+                overview_gnss::formatUtc(loaded.overview->metadata.captured_at_unix_ns).c_str(),
+                persistence_path_.string().c_str()
+            );
+        }
+        load_note_.clear();
+    } else {
+        overview_source_ = "none";
+        load_note_ = loaded.error;
+        if (!loaded.error.empty()) {
+            RCLCPP_ERROR(
+                get_logger(),
+                "PowerlineOverviewProviderNode: the stored powerline overview is not usable: %s",
+                loaded.error.c_str()
+            );
+        }
+        if (!note.empty()) {
+            load_note_ += (load_note_.empty() ? "" : "; ") + note;
+        }
+    }
+}
+
 rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PowerlineOverviewProviderNode::on_configure(
     const rclcpp_lifecycle::State & state
 )
@@ -239,10 +269,21 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
 
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
-    gnss_persistence_path_ = get_parameter("gnss_persistence_path").as_string();
-    has_persisted_gnss_powerline_ = std::filesystem::exists(gnss_persistence_path_);
-    has_stored_powerline_ = false;
-    overview_source_ = has_persisted_gnss_powerline_ ? "gnss_only_unavailable" : "none";
+
+    profile_ = iii_drone::mission::ResolveRuntimeProfile(
+        get_parameter(iii_drone::mission::kRuntimeProfileParameter).as_string()
+    );
+    const std::string configured_path = get_parameter("gnss_persistence_path").as_string();
+    persistence_path_ = configured_path.empty()
+        ? overview_gnss::overviewDirectory(profile_) / overview_gnss::kPowerlineOverviewFileName
+        : std::filesystem::path(configured_path);
+    RCLCPP_INFO(
+        get_logger(),
+        "PowerlineOverviewProviderNode: profile '%s', overview file %s",
+        profile_.c_str(),
+        persistence_path_.string().c_str()
+    );
+    loadPersistedOverview();
 
     return rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS;
 }
@@ -301,12 +342,31 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
         sub_options
     );
 
-    vehicle_global_position_sub_ = create_subscription<px4_msgs::msg::VehicleGlobalPosition>(
-        "/fmu/out/vehicle_global_position",
+    vehicle_local_position_sub_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
+        "/fmu/out/vehicle_local_position",
         rclcpp::SensorDataQoS(),
-        [this](const px4_msgs::msg::VehicleGlobalPosition::SharedPtr msg) -> void
+        [this](const px4_msgs::msg::VehicleLocalPosition::SharedPtr msg) -> void
         {
-            latest_global_position_.Store(*msg);
+            if (px4_frame_.onLocalPosition(*msg, std::chrono::steady_clock::now())) {
+                std::string reason;
+                const auto origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
+                RCLCPP_WARN(
+                    get_logger(),
+                    "PowerlineOverviewProviderNode: PX4 origin is now %s; the stored overview is projected into it on every read",
+                    origin.has_value() ? origin->describe().c_str() : reason.c_str()
+                );
+                world_origin_pub_->publish(overview_gnss::originToMsg(origin));
+            }
+        },
+        sub_options
+    );
+
+    vehicle_gps_position_sub_ = create_subscription<px4_msgs::msg::SensorGps>(
+        "/fmu/out/vehicle_gps_position",
+        rclcpp::SensorDataQoS(),
+        [this](const px4_msgs::msg::SensorGps::SharedPtr msg) -> void
+        {
+            px4_frame_.onGps(*msg, std::chrono::steady_clock::now());
         },
         sub_options
     );
@@ -316,7 +376,9 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
 
     update_powerline_overview_srv_ = create_service<iii_drone_interfaces::srv::UpdatePowerlineOverview>(
         "update_powerline_overview",
-        std::bind(&PowerlineOverviewProviderNode::updatePowerlineOverviewCallback, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3)
+        std::bind(&PowerlineOverviewProviderNode::updatePowerlineOverviewCallback, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3),
+        rclcpp::ServicesQoS(),
+        capture_cb_group_
     );
 
     get_powerline_overview_srv_ = create_service<iii_drone_interfaces::srv::GetPowerlineOverview>(
@@ -324,15 +386,21 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
         std::bind(&PowerlineOverviewProviderNode::getPowerlineOverviewCallback, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3)
     );
 
+    clear_powerline_overview_srv_ = create_service<iii_drone_interfaces::srv::ClearPowerlineOverview>(
+        "clear_powerline_overview",
+        std::bind(&PowerlineOverviewProviderNode::clearPowerlineOverviewCallback, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3)
+    );
+
     stored_powerline_points_timer_ = create_wall_timer(
         std::chrono::seconds(1),
         [this]() -> void {
 
-            if (!has_stored_powerline_) {
+            const ProjectedOverview projected = projectStoredOverview();
+            if (!projected.powerline.has_value()) {
                 return;
             }
 
-            PowerlineAdapter stored_pl_adapter = stored_powerline_adapter_.Load();
+            PowerlineAdapter stored_pl_adapter(*projected.powerline);
 
             PointCloudAdapter pc_adapter(
                 rclcpp::Clock().now(),
@@ -385,9 +453,11 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
     pl_mapper_command_client_.reset();
     stopSensorIngress();
     powerline_sub_.reset();
-    vehicle_global_position_sub_.reset();
+    vehicle_local_position_sub_.reset();
+    vehicle_gps_position_sub_.reset();
     update_powerline_overview_srv_.reset();
     get_powerline_overview_srv_.reset();
+    clear_powerline_overview_srv_.reset();
     stored_powerline_points_timer_->cancel();
     stored_powerline_points_timer_.reset();
 
@@ -427,6 +497,82 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
     return rclcpp_lifecycle::LifecycleNode::on_error(state);
 }
 
+PowerlineOverviewProviderNode::ProjectedOverview PowerlineOverviewProviderNode::projectStoredOverview() const
+{
+    ProjectedOverview projected;
+    std::optional<overview_gnss::StoredPowerlineOverview> stored;
+    std::string load_note;
+    {
+        std::lock_guard<std::mutex> lock(overview_mutex_);
+        stored = stored_;
+        projected.source = overview_source_;
+        load_note = load_note_;
+    }
+    if (!stored.has_value()) {
+        projected.reason = "no powerline overview is stored for profile '" + profile_ + "'"
+            + (load_note.empty() ? std::string() : ": " + load_note);
+        return projected;
+    }
+    projected.stored = true;
+    projected.metadata = stored->metadata;
+
+    std::string reason;
+    projected.origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
+    if (!projected.origin.has_value()) {
+        projected.reason = "the stored powerline overview cannot be placed in the world frame: " + reason;
+        return projected;
+    }
+
+    auto powerline = overview_gnss::storedToWorldPowerline(*stored, *projected.origin, rclcpp::Clock().now());
+    const std::string rejection = overview_gnss::powerlineGeometryRejection(PowerlineAdapter(powerline));
+    if (!rejection.empty()) {
+        projected.reason = "the stored powerline overview is not plausible in the current world frame: " + rejection;
+        return projected;
+    }
+    projected.powerline = std::move(powerline);
+    return projected;
+}
+
+bool PowerlineOverviewProviderNode::commitCapture(
+    const iii_drone_interfaces::msg::Powerline & world_powerline,
+    const overview_gnss::Origin & origin,
+    const overview_gnss::GnssQuality & quality,
+    const std::string & flight_id,
+    overview_gnss::CaptureMetadata & metadata,
+    std::string & error
+)
+{
+    metadata = overview_gnss::CaptureMetadata();
+    metadata.profile = profile_;
+    metadata.captured_at_unix_ns = utcNowNs();
+    metadata.flight_id = flight_id;
+    metadata.source = "live_mapper_store";
+    metadata.capture_origin = origin;
+    metadata.quality = quality;
+
+    const auto stored = overview_gnss::powerlineToStored(world_powerline, origin, metadata);
+    metadata = stored.metadata;
+    const std::string content = overview_gnss::encodePowerlineOverview(stored);
+
+    // The file holds what memory will hold: decode it back before replacing anything.
+    std::string decode_error;
+    if (!overview_gnss::decodePowerlineOverview(content, profile_, decode_error).has_value()) {
+        error = "the captured overview does not encode to a valid file: " + decode_error;
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(overview_mutex_);
+    if (!overview_gnss::writeFileDurably(persistence_path_, content, error)) {
+        error = "the overview could not be saved, the stored overview is unchanged: " + error;
+        return false;
+    }
+    stored_ = stored;
+    overview_source_ = "live_mapper_store";
+    persistence_file_present_ = true;
+    load_note_.clear();
+    return true;
+}
+
 void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
     const std::shared_ptr<rmw_request_id_t> request_header,
     const std::shared_ptr<iii_drone_interfaces::srv::UpdatePowerlineOverview::Request> request,
@@ -437,9 +583,38 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
     RCLCPP_INFO(get_logger(), "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback()");
     response->success = false;
 
+    const auto reject = [this, &response](const std::string & reason) {
+        response->message = reason;
+        RCLCPP_WARN(
+            get_logger(),
+            "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Powerline overview not stored: %s",
+            reason.c_str()
+        );
+    };
+
+    // Refuse at once when the GNSS frame cannot hold an overview; the
+    // same checks run again on the sample that is stored.
+    const overview_gnss::CaptureGate gate = overview_gnss::captureGateForProfile(profile_);
+    std::string reason;
+    const auto start_origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
+    if (!start_origin.has_value()) {
+        reject(reason);
+        return;
+    }
+    const auto start_quality = px4_frame_.currentQuality(std::chrono::steady_clock::now(), reason);
+    if (!start_quality.has_value()) {
+        reject(reason);
+        return;
+    }
+    if (const std::string rejection = overview_gnss::captureQualityRejection(*start_quality, gate); !rejection.empty()) {
+        reject(rejection);
+        return;
+    }
+    const auto start_frame = px4_frame_.frameIdentity();
+
     if (!pl_mapper_command_client_->wait_for_service(std::chrono::seconds(1)))
     {
-        RCLCPP_ERROR(get_logger(), "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Service not available");
+        reject("the PL mapper command service is not available");
         return;
     }
 
@@ -450,9 +625,9 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
 
     auto future = pl_mapper_command_client_->async_send_request(plm_cmd_req);
 
-    if (future.wait_for(std::chrono::seconds(1)) != std::future_status::ready) 
+    if (future.wait_for(std::chrono::seconds(1)) != std::future_status::ready)
     {
-        RCLCPP_ERROR(get_logger(), "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Service call failed");
+        reject("the PL mapper did not answer the start command");
         return;
     }
 
@@ -476,12 +651,6 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
         const int64_t latest_stamp_ns = rclcpp::Time(latest_pl.stamp).nanoseconds();
 
         if (latest_stamp_ns <= request_start_cached_stamp_ns) {
-            RCLCPP_DEBUG(
-                get_logger(),
-                "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Waiting for fresh powerline sample (cached_stamp_ns=%ld, latest_stamp_ns=%ld)",
-                request_start_cached_stamp_ns,
-                latest_stamp_ns
-            );
             last_wait_reason = "waiting for fresh powerline sample";
             rate.sleep();
             continue;
@@ -494,7 +663,7 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
         }
         latest_evaluated_stamp_ns = latest_stamp_ns;
 
-        if (latest_pl.lines.size() >= kMinimumPowerlineOverviewLines) {
+        if (latest_pl.lines.size() >= overview_gnss::kMinimumPowerlineOverviewLines) {
 
             adapters::PowerlineAdapter powerline_adapter(latest_pl);
 
@@ -508,8 +677,8 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
                 continue;
             }
 
-            std::string geometry_reject_reason;
-            if (!isOverviewGeometryPlausible(powerline_adapter, geometry_reject_reason)) {
+            const std::string geometry_reject_reason = overview_gnss::powerlineGeometryRejection(powerline_adapter);
+            if (!geometry_reject_reason.empty()) {
                 stable_sample_count = 0;
                 previous_stable_candidate.reset();
                 last_wait_reason = "overview geometry rejected: " + geometry_reject_reason;
@@ -526,12 +695,6 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
             if (!previous_stable_candidate.has_value()) {
                 stable_sample_count = 1;
                 previous_stable_candidate = powerline_adapter;
-                RCLCPP_DEBUG(
-                    get_logger(),
-                    "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - First stable overview candidate (%zu/%zu)",
-                    stable_sample_count,
-                    kRequiredStablePowerlineOverviewSamples
-                );
                 last_wait_reason = "waiting for stable overview samples";
                 rate.sleep();
                 continue;
@@ -553,38 +716,59 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
             stable_sample_count++;
             previous_stable_candidate = powerline_adapter;
 
-            RCLCPP_DEBUG(
-                get_logger(),
-                "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Stable overview candidate (%zu/%zu, max_delta=%.3f m)",
-                stable_sample_count,
-                kRequiredStablePowerlineOverviewSamples,
-                max_line_delta
-            );
-
             if (stable_sample_count < kRequiredStablePowerlineOverviewSamples) {
                 last_wait_reason = "waiting for stable overview samples";
                 rate.sleep();
                 continue;
             }
 
-            stored_powerline_ = powerline_adapter.ToMsg();
-            if (!persistStoredPowerlineOverview(stored_powerline_.Load())) {
-                RCLCPP_ERROR(
-                    get_logger(),
-                    "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Stable overview received, but GNSS persistence failed"
+            // The stable samples are world coordinates of the frame the
+            // capture started in: the PX4 origin and position resets must
+            // not have changed since, and the GNSS must still pass the gate.
+            const auto commit_origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
+            if (!commit_origin.has_value()) {
+                reject(reason);
+                return;
+            }
+            const auto commit_frame = px4_frame_.frameIdentity();
+            if (!start_frame.has_value() || !commit_frame.has_value() || !start_frame->sameAs(*commit_frame)) {
+                reject(
+                    "the PX4 origin or local position was reset during the capture (now "
+                    + commit_origin->describe() + "): capture again"
                 );
                 return;
             }
-            stored_powerline_adapter_ = powerline_adapter;
-            has_stored_powerline_ = true;
-            overview_source_ = "live_mapper_store";
+            const auto commit_quality = px4_frame_.currentQuality(std::chrono::steady_clock::now(), reason);
+            if (!commit_quality.has_value()) {
+                reject(reason);
+                return;
+            }
+            if (const std::string rejection = overview_gnss::captureQualityRejection(*commit_quality, gate); !rejection.empty()) {
+                reject(rejection);
+                return;
+            }
+
+            overview_gnss::CaptureMetadata metadata;
+            std::string error;
+            if (!commitCapture(powerline_adapter.ToMsg(), *commit_origin, *commit_quality, request->flight_id, metadata, error)) {
+                RCLCPP_ERROR(get_logger(), "PowerlineOverviewProviderNode: %s", error.c_str());
+                response->message = error;
+                return;
+            }
 
             response->success = true;
+            response->capture = overview_gnss::metadataToMsg(metadata);
+            response->message = "powerline overview stored with "
+                + std::to_string(powerline_adapter.GetVisibleLineAdapters().size()) + " visible line(s)";
 
             RCLCPP_INFO(
                 get_logger(),
-                "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Stable powerline overview received with %zu visible line(s)",
-                powerline_adapter.GetVisibleLineAdapters().size()
+                "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Stored the powerline overview (%zu visible line(s), fix_type %u, eph %.3f m) in %s under origin %s",
+                powerline_adapter.GetVisibleLineAdapters().size(),
+                static_cast<unsigned>(commit_quality->fix_type),
+                static_cast<double>(commit_quality->gnss_eph),
+                persistence_path_.string().c_str(),
+                commit_origin->describe().c_str()
             );
 
             return;
@@ -595,7 +779,7 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
             get_logger(),
             "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Not enough powerline registered (%zu/%zu), waiting for more...",
             latest_pl.lines.size(),
-            kMinimumPowerlineOverviewLines
+            overview_gnss::kMinimumPowerlineOverviewLines
         );
         last_wait_reason = "not enough powerline lines registered";
 
@@ -603,11 +787,7 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
 
     }
 
-    RCLCPP_WARN(
-        get_logger(),
-        "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Powerline overview not stored before timeout: %s",
-        last_wait_reason.c_str()
-    );
+    reject("no stable overview before the timeout: " + last_wait_reason);
 
 }
 
@@ -621,118 +801,68 @@ void PowerlineOverviewProviderNode::getPowerlineOverviewCallback(
     (void)request;
     RCLCPP_DEBUG(get_logger(), "PowerlineOverviewProviderNode::getPowerlineOverviewCallback()");
 
-    const bool had_gnss_on_disk = has_persisted_gnss_powerline_ || std::filesystem::exists(gnss_persistence_path_);
-
-    if (!has_stored_powerline_) {
-        loadPersistedPowerlineOverviewToMemory();
+    const ProjectedOverview projected = projectStoredOverview();
+    response->overview_source = projected.source;
+    response->world_origin = overview_gnss::originToMsg(projected.origin);
+    if (projected.stored) {
+        response->capture = overview_gnss::metadataToMsg(projected.metadata);
     }
 
-    if (!has_stored_powerline_) {
+    if (!projected.powerline.has_value()) {
         RCLCPP_WARN_THROTTLE(
             get_logger(),
             *get_clock(),
             10000,
-            "PowerlineOverviewProviderNode::getPowerlineOverviewCallback() - No stored powerline available"
+            "PowerlineOverviewProviderNode::getPowerlineOverviewCallback() - %s",
+            projected.reason.c_str()
         );
         response->success = false;
         response->overview_in_frame = false;
-        response->overview_gnss_only = had_gnss_on_disk;
-        response->overview_source = had_gnss_on_disk ? "gnss_only_unavailable" : "none";
+        response->overview_gnss_only = projected.stored;
+        response->message = projected.reason;
         return;
     }
 
-    iii_drone_interfaces::msg::Powerline stored_pl = stored_powerline_.Load();
-
-    response->stored_powerline = stored_pl;
+    response->stored_powerline = *projected.powerline;
     response->success = true;
     response->overview_in_frame = true;
     response->overview_gnss_only = false;
-    response->overview_source = overview_source_;
-
-    RCLCPP_DEBUG(get_logger(), "PowerlineOverviewProviderNode::getPowerlineOverviewCallback() - Stored powerline sent");
-
+    response->message = "powerline overview captured " + overview_gnss::formatUtc(projected.metadata.captured_at_unix_ns)
+        + ", projected into PX4 origin " + projected.origin->describe();
 }
 
-bool PowerlineOverviewProviderNode::persistStoredPowerlineOverview(
-    const iii_drone_interfaces::msg::Powerline & powerline
+void PowerlineOverviewProviderNode::clearPowerlineOverviewCallback(
+    const std::shared_ptr<rmw_request_id_t> request_header,
+    const std::shared_ptr<iii_drone_interfaces::srv::ClearPowerlineOverview::Request> request,
+    std::shared_ptr<iii_drone_interfaces::srv::ClearPowerlineOverview::Response> response
 )
 {
-    const auto reference = iii_drone::mission::overview_gnss::makeReference(
-        latest_global_position_.Load(),
-        tf_buffer_,
-        get_logger(),
-        get_clock()
-    );
-    if (!reference.has_value()) {
-        return false;
-    }
+    (void)request_header;
+    (void)request;
 
-    if (!iii_drone::mission::overview_gnss::persistPowerlineOverview(
-            powerline,
-            reference.value(),
-            gnss_persistence_path_,
-            get_logger())) {
-        return false;
+    std::lock_guard<std::mutex> lock(overview_mutex_);
+    std::string error;
+    if (!overview_gnss::removeFileDurably(persistence_path_, error)) {
+        response->success = false;
+        response->message = "the stored powerline overview could not be removed and is unchanged: " + error;
+        RCLCPP_ERROR(get_logger(), "PowerlineOverviewProviderNode: %s", response->message.c_str());
+        return;
     }
-
-    has_persisted_gnss_powerline_ = true;
+    stored_.reset();
+    overview_source_ = "none";
+    persistence_file_present_ = false;
+    load_note_.clear();
+    response->success = true;
+    response->message = "powerline overview cleared";
     RCLCPP_INFO(
         get_logger(),
-        "PowerlineOverviewProviderNode: persisted GNSS powerline overview to %s",
-        gnss_persistence_path_.string().c_str()
+        "PowerlineOverviewProviderNode: cleared the powerline overview (%s)",
+        persistence_path_.string().c_str()
     );
-    return true;
 }
 
-bool PowerlineOverviewProviderNode::loadPersistedPowerlineOverviewToMemory()
-{
-    if (!has_persisted_gnss_powerline_ && !std::filesystem::exists(gnss_persistence_path_)) {
-        return false;
-    }
-
-    const auto reference = iii_drone::mission::overview_gnss::makeReference(
-        latest_global_position_.Load(),
-        tf_buffer_,
-        get_logger(),
-        get_clock()
-    );
-    if (!reference.has_value()) {
-        return false;
-    }
-
-    const auto loaded_powerline = iii_drone::mission::overview_gnss::loadPowerlineOverview(
-        gnss_persistence_path_,
-        reference.value(),
-        get_logger()
-    );
-    if (!loaded_powerline.has_value()) {
-        return false;
-    }
-
-    PowerlineAdapter adapter(loaded_powerline.value());
-    std::string reject_reason;
-    if (!isOverviewGeometryPlausible(adapter, reject_reason)) {
-        RCLCPP_WARN(
-            get_logger(),
-            "PowerlineOverviewProviderNode: persisted GNSS powerline overview transformed to implausible world geometry: %s",
-            reject_reason.c_str()
-        );
-        return false;
-    }
-
-    stored_powerline_ = loaded_powerline.value();
-    stored_powerline_adapter_ = adapter;
-    has_stored_powerline_ = true;
-    overview_source_ = "loaded_gnss_to_world";
-    has_persisted_gnss_powerline_ = true;
-    RCLCPP_INFO(
-        get_logger(),
-        "PowerlineOverviewProviderNode: loaded GNSS powerline overview from %s into current world frame",
-        gnss_persistence_path_.string().c_str()
-    );
-    return true;
-}
-
+// The node-level tests compile this file without its main().
+#ifndef III_OVERVIEW_PROVIDER_NO_MAIN
 int main(int argc, char * argv[])
 {
     rclcpp::init(argc, argv);
@@ -757,3 +887,4 @@ int main(int argc, char * argv[])
 
     return 0;
 }
+#endif

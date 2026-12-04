@@ -66,6 +66,7 @@
                 ID="GetPowerlineOverview"
                 name="get_powerline_overview"
                 stored_powerline="{@stored_powerline}"
+                stored_powerline_origin="{@stored_powerline_origin}"
             />
 
             <Fallback name="optional_get_pylon_overview_fallback">
@@ -81,6 +82,7 @@
                 ID="PowerlineWaypointProvider"
                 name="fly_to_powerline_waypoint_provider"
                 stored_powerline="{@stored_powerline}"
+                stored_powerline_origin="{@stored_powerline_origin}"
                 stored_pylon_overview="{@stored_pylon_overview}"
                 start_state="{initial_state}"
                 waypoints_depart="{waypoints}"
@@ -193,6 +195,7 @@
                             name="verify_powerline_detected" 
                             required_n_lines="2"
                             powerline_overview="{@stored_powerline}"
+                            powerline_overview_origin="{@stored_powerline_origin}"
                             stored_pylon_overview="{@stored_pylon_overview}"
                             powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
                             line_match_distance_threshold_m="0.45"
@@ -230,6 +233,7 @@
                                             name="verify_powerline_detected_before_landing_attempt"
                                             required_n_lines="2"
                                             powerline_overview="{@stored_powerline}"
+                                            powerline_overview_origin="{@stored_powerline_origin}"
                                             stored_pylon_overview="{@stored_pylon_overview}"
                                             powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
                                             line_match_distance_threshold_m="0.45"
@@ -275,6 +279,7 @@
                                                         name="verify_powerline_detected_after_direction_reset"
                                                         required_n_lines="2"
                                                         powerline_overview="{@stored_powerline}"
+                                                        powerline_overview_origin="{@stored_powerline_origin}"
                                                         stored_pylon_overview="{@stored_pylon_overview}"
                                                         powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
                                                         line_match_distance_threshold_m="0.45"

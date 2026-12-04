@@ -20,19 +20,25 @@ VerifyPowerlineDetectedConditionNode::VerifyPowerlineDetectedConditionNode(
     const std::string & name, 
     const NodeConfig & conf,
     const RosNodeParams & params,
-    std::shared_ptr<tf2_ros::Buffer> tf_buffer
+    std::shared_ptr<tf2_ros::Buffer> tf_buffer,
+    std::shared_ptr<WorldOriginCache> world_origin
 ) : RosTopicSubNode<iii_drone_interfaces::msg::Powerline>(
         name, 
         conf, 
         params
 ),  node_ptr_(params.nh.lock()),
-    tf_buffer_(tf_buffer) { }
+    tf_buffer_(tf_buffer),
+    world_origin_(std::move(world_origin)) { }
 
 PortsList VerifyPowerlineDetectedConditionNode::providedPorts() {
 
     return providedBasicPorts({
         InputPort<unsigned int>("required_n_lines"),
         InputPort<iii_drone_interfaces::msg::Powerline>("powerline_overview"),
+        InputPort<iii_drone_interfaces::msg::LocalFrameOrigin>(
+            "powerline_overview_origin",
+            "PX4 origin of powerline_overview (GetPowerlineOverview); checked against the current origin."
+        ),
         InputPort<iii_drone_interfaces::msg::PylonOverview>("stored_pylon_overview"),
         InputPort<double>(
             "max_pylon_direction_mismatch_rad",
@@ -359,6 +365,36 @@ NodeStatus VerifyPowerlineDetectedConditionNode::onTick(const std::shared_ptr<ii
                 name().c_str()
             );
             return NodeStatus::FAILURE;
+        }
+
+        {
+            std::optional<iii_drone_interfaces::msg::LocalFrameOrigin> overview_origin;
+            iii_drone_interfaces::msg::LocalFrameOrigin overview_origin_value;
+            if (getInput("powerline_overview_origin", overview_origin_value)) {
+                overview_origin = overview_origin_value;
+            }
+            std::optional<iii_drone_interfaces::msg::PylonOverview> pylons;
+            iii_drone_interfaces::msg::PylonOverview pylons_value;
+            if (getInput("stored_pylon_overview", pylons_value) && !pylons_value.pylons.empty()) {
+                pylons = pylons_value;
+            }
+            const std::string rejection = OverviewOriginRejection(
+                overview_origin,
+                pylons,
+                world_origin_ ? world_origin_->latest() : std::nullopt,
+                node_ptr_->now()
+            );
+            if (!rejection.empty()) {
+                RCLCPP_ERROR_THROTTLE(
+                    node_ptr_->get_logger(),
+                    *node_ptr_->get_clock(),
+                    5000,
+                    "VerifyPowerlineDetectedConditionNode::onTick(): %s: Refusing the stored overview: %s",
+                    name().c_str(),
+                    rejection.c_str()
+                );
+                return NodeStatus::FAILURE;
+            }
         }
 
         double line_match_distance_threshold_m;

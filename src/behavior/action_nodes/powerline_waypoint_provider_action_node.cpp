@@ -29,18 +29,24 @@ PowerlineWaypointProviderActionNode::PowerlineWaypointProviderActionNode(
     tf2_ros::Buffer::SharedPtr tf_buffer,
     rclcpp::Node * node,
     Configuration::SharedPtr params,
-    std::shared_ptr<CombinedDroneAwarenessCache> combined_drone_awareness
+    std::shared_ptr<CombinedDroneAwarenessCache> combined_drone_awareness,
+    std::shared_ptr<WorldOriginCache> world_origin
 ) : SyncActionNode(name, conf),
     tf_buffer_(tf_buffer),
     node_(node),
     configuration_(params),
-    combined_drone_awareness_(std::move(combined_drone_awareness)) {
+    combined_drone_awareness_(std::move(combined_drone_awareness)),
+    world_origin_(std::move(world_origin)) {
 }
 
 PortsList PowerlineWaypointProviderActionNode::providedPorts() {
 
     return {
         InputPort<iii_drone_interfaces::msg::Powerline>("stored_powerline"),
+        InputPort<iii_drone_interfaces::msg::LocalFrameOrigin>(
+            "stored_powerline_origin",
+            "PX4 origin of stored_powerline (GetPowerlineOverview); checked against the current origin."
+        ),
         InputPort<iii_drone_interfaces::msg::PylonOverview>("stored_pylon_overview"),
         InputPort<State>("start_state"),
         OutputPort<SharedQueue<point_t>>("waypoints_depart"),
@@ -110,6 +116,35 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
             "PowerlineWaypointProviderActionNode::tick(): Start state not provided"
         );
         return NodeStatus::FAILURE;
+    }
+
+    // The stored overviews are world coordinates of the PX4 origin they were
+    // read under: refuse them if PX4 has moved its origin since.
+    {
+        std::optional<iii_drone_interfaces::msg::LocalFrameOrigin> powerline_origin;
+        iii_drone_interfaces::msg::LocalFrameOrigin powerline_origin_value;
+        if (getInput("stored_powerline_origin", powerline_origin_value)) {
+            powerline_origin = powerline_origin_value;
+        }
+        std::optional<iii_drone_interfaces::msg::PylonOverview> pylons;
+        iii_drone_interfaces::msg::PylonOverview pylons_value;
+        if (getInput("stored_pylon_overview", pylons_value) && !pylons_value.pylons.empty()) {
+            pylons = pylons_value;
+        }
+        const std::string rejection = OverviewOriginRejection(
+            powerline_origin,
+            pylons,
+            world_origin_ ? world_origin_->latest() : std::nullopt,
+            node_->now()
+        );
+        if (!rejection.empty()) {
+            RCLCPP_ERROR(
+                node_->get_logger(),
+                "PowerlineWaypointProviderActionNode::tick(): Refusing the stored overview: %s; capture it again or restart the mission",
+                rejection.c_str()
+            );
+            return NodeStatus::FAILURE;
+        }
     }
 
     RCLCPP_INFO(

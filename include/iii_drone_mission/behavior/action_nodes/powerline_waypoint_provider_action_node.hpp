@@ -47,6 +47,7 @@
 // III-Drone-Mission:
 
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
+#include <iii_drone_mission/behavior/overview_origin_guard.hpp>
 #include <iii_drone_mission/behavior/port_types.hpp>
 
 /*****************************************************************************/
@@ -91,7 +92,8 @@ namespace behavior {
             tf2_ros::Buffer::SharedPtr tf_buffer,
             rclcpp::Node * node,
             iii_drone::configuration::Configuration::SharedPtr params,
-            std::shared_ptr<CombinedDroneAwarenessCache> combined_drone_awareness
+            std::shared_ptr<CombinedDroneAwarenessCache> combined_drone_awareness,
+            std::shared_ptr<WorldOriginCache> world_origin
         );
 
         static BT::PortsList providedPorts();
@@ -113,6 +115,7 @@ namespace behavior {
         iii_drone::configuration::Configuration::SharedPtr configuration_;
 
         std::shared_ptr<CombinedDroneAwarenessCache> combined_drone_awareness_;
+        std::shared_ptr<WorldOriginCache> world_origin_;
 
         // std::shared_ptr<std::deque<iii_drone::types::point_t>> applyLinearInterpolation(
         //     std::shared_ptr<std::deque<iii_drone::types::point_t>> points

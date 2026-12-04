@@ -141,6 +141,8 @@ namespace behavior {
         std::shared_ptr<PowerlineWaypointProviderActionNode::CombinedDroneAwarenessCache>
             combined_drone_awareness_;
 
+        std::shared_ptr<WorldOriginCache> world_origin_;
+
         BT::BehaviorTreeFactory factory_;
 
         BT::Tree tree_;

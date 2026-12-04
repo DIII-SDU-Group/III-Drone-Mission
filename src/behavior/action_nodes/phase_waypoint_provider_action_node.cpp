@@ -506,14 +506,20 @@ PhaseWaypointProviderActionNode::PhaseWaypointProviderActionNode(
     const std::string & name,
     const NodeConfig & config,
     rclcpp::Node * node,
-    Configuration::SharedPtr configuration
+    Configuration::SharedPtr configuration,
+    std::shared_ptr<WorldOriginCache> world_origin
 ) : SyncActionNode(name, config),
     node_(node),
-    configuration_(configuration) { }
+    configuration_(configuration),
+    world_origin_(std::move(world_origin)) { }
 
 PortsList PhaseWaypointProviderActionNode::providedPorts() {
     return {
         InputPort<iii_drone_interfaces::msg::Powerline>("stored_powerline"),
+        InputPort<iii_drone_interfaces::msg::LocalFrameOrigin>(
+            "stored_powerline_origin",
+            "PX4 origin of stored_powerline (GetPowerlineOverview); checked against the current origin."
+        ),
         InputPort<iii_drone_interfaces::msg::PylonOverview>("stored_pylon_overview"),
         InputPort<State>("start_state"),
         InputPort<bool>("resume_valid", false, "Use persisted inspection progress when valid."),
@@ -565,6 +571,28 @@ NodeStatus PhaseWaypointProviderActionNode::tick() {
     if (!getInput("start_state", start_state)) {
         RCLCPP_WARN(node_->get_logger(), "PhaseWaypointProviderActionNode::tick(): start_state missing");
         return NodeStatus::FAILURE;
+    }
+
+    {
+        std::optional<iii_drone_interfaces::msg::LocalFrameOrigin> powerline_origin;
+        iii_drone_interfaces::msg::LocalFrameOrigin powerline_origin_value;
+        if (getInput("stored_powerline_origin", powerline_origin_value)) {
+            powerline_origin = powerline_origin_value;
+        }
+        const std::string rejection = OverviewOriginRejection(
+            powerline_origin,
+            stored_pylon_overview,
+            world_origin_ ? world_origin_->latest() : std::nullopt,
+            node_->now()
+        );
+        if (!rejection.empty()) {
+            RCLCPP_ERROR(
+                node_->get_logger(),
+                "PhaseWaypointProviderActionNode::tick(): Refusing the stored overviews: %s; capture them again or restart the mission",
+                rejection.c_str()
+            );
+            return NodeStatus::FAILURE;
+        }
     }
 
     PowerlineAdapter powerline_adapter(stored_powerline);

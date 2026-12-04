@@ -9,6 +9,7 @@
                 ID="GetPowerlineOverview"
                 name="get_powerline_overview"
                 stored_powerline="{stored_powerline}"
+                stored_powerline_origin="{stored_powerline_origin}"
             />
 
             <GetPylonOverview
@@ -31,6 +32,7 @@
             <PhaseWaypointProvider
                 name="phase_waypoint_provider"
                 stored_powerline="{stored_powerline}"
+                stored_powerline_origin="{stored_powerline_origin}"
                 stored_pylon_overview="{stored_pylon_overview}"
                 start_state="{start_state}"
                 resume_valid="{inspection_resume_valid}"

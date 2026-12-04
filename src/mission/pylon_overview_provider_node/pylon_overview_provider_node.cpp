@@ -1,19 +1,27 @@
 #include <iii_drone_mission/mission/pylon_overview_provider_node/pylon_overview_provider_node.hpp>
+#include <iii_drone_mission/mission/profile_restrictions.hpp>
 
 #include <iii_drone_core/adapters/px4/vehicle_odometry_adapter.hpp>
 
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <iii_drone_core/utils/multi_threaded_executor.hpp>
 
 using namespace iii_drone::mission::pylon_overview_provider_node;
+namespace overview_gnss = iii_drone::mission::overview_gnss;
 
 namespace {
 constexpr std::size_t kRequiredPylonCount = 2;
-constexpr double kMaximumCoordinateMagnitudeM = 10000.0;
 
 bool finiteCoordinate(double value) {
-    return std::isfinite(value) && std::abs(value) < kMaximumCoordinateMagnitudeM;
+    return std::isfinite(value) && std::abs(value) < overview_gnss::kMaximumPylonCoordinateMagnitudeM;
+}
+
+std::int64_t utcNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
 }
 }
 
@@ -23,13 +31,12 @@ PylonOverviewProviderNode::PylonOverviewProviderNode(
     const rclcpp::NodeOptions & options
 ) : rclcpp_lifecycle::LifecycleNode(node_name, node_namespace, options)
 {
-    const auto default_path = iii_drone::mission::overview_gnss::defaultOverviewDirectory() / "pylon_overview.yaml";
-    declare_parameter<std::string>("gnss_persistence_path", default_path.string());
+    declare_parameter<std::string>(iii_drone::mission::kRuntimeProfileParameter, "");
+    // Empty: overviews/<profile>/pylon_overview.yaml under CONFIG_BASE_DIR.
+    declare_parameter<std::string>("gnss_persistence_path", "");
     declare_parameter<double>("capture_max_horizontal_speed_mps", 0.3);
     declare_parameter<double>("capture_stationary_dwell_s", 1.0);
     declare_parameter<double>("capture_pose_max_age_s", 0.5);
-    gnss_persistence_path_ = get_parameter("gnss_persistence_path").as_string();
-    has_persisted_gnss_pylons_ = std::filesystem::exists(gnss_persistence_path_);
 
     status_pub_ = create_publisher<iii_drone_interfaces::msg::StringStamped>(
         "stored_pylon_status",
@@ -46,17 +53,21 @@ PylonOverviewProviderNode::PylonOverviewProviderNode(
             iii_drone_interfaces::msg::StringStamped msg;
             msg.stamp = rclcpp::Clock().now();
 
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (validLocked()) {
+            iii_drone_interfaces::msg::PylonOverviewStatus status;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                status = statusLocked();
+            }
+            if (status.valid) {
                 msg.data = "Pylon overview stored";
-            } else if (has_persisted_gnss_pylons_) {
-                msg.data = "Pylon overview stored on disk (GNSS)";
+            } else if (status.overview_gnss_only) {
+                msg.data = "Pylon overview not placeable (stored in GNSS): " + status.degraded_reason;
             } else {
                 msg.data = "No valid pylon overview stored";
             }
 
             if (status_pub_->is_activated()) status_pub_->publish(msg);
-            if (overview_status_pub_->is_activated()) overview_status_pub_->publish(statusLocked());
+            if (overview_status_pub_->is_activated()) overview_status_pub_->publish(status);
         }
     );
 }
@@ -64,6 +75,54 @@ PylonOverviewProviderNode::PylonOverviewProviderNode(
 PylonOverviewProviderNode::~PylonOverviewProviderNode()
 {
     stopSensorIngress();
+}
+
+void PylonOverviewProviderNode::loadPersistedOverview()
+{
+    const auto loaded = overview_gnss::loadPylonOverview(persistence_path_, profile_);
+    std::string legacy_note;
+    const auto legacy = overview_gnss::legacyOverviewFile(overview_gnss::kPylonOverviewFileName);
+    std::error_code ignored;
+    if (std::filesystem::exists(legacy, ignored)) {
+        legacy_note = "an overview in the pre-v3 format at " + legacy.string()
+            + " is ignored (it has no capture time, profile or GNSS quality): capture both pylons again";
+        RCLCPP_WARN(get_logger(), "PylonOverviewProviderNode: %s", legacy_note.c_str());
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    stored_ = loaded.overview.value_or(overview_gnss::StoredPylonOverview());
+    persistence_file_present_ = loaded.file_present;
+    load_note_.clear();
+    if (loaded.overview.has_value()) {
+        overview_source_ = loaded.from_backup ? "loaded_from_backup" : "loaded_from_disk";
+        if (loaded.from_backup) {
+            RCLCPP_WARN(
+                get_logger(),
+                "PylonOverviewProviderNode: %s; recovered the previous pylon overview from its backup",
+                loaded.error.c_str()
+            );
+        } else {
+            RCLCPP_INFO(
+                get_logger(),
+                "PylonOverviewProviderNode: loaded %zu pylon endpoint(s) from %s",
+                stored_.pylons.size(),
+                persistence_path_.string().c_str()
+            );
+        }
+    } else {
+        overview_source_ = "none";
+        load_note_ = loaded.error;
+        if (!loaded.error.empty()) {
+            RCLCPP_ERROR(
+                get_logger(),
+                "PylonOverviewProviderNode: the stored pylon overview is not usable: %s",
+                loaded.error.c_str()
+            );
+        }
+    }
+    if (!legacy_note.empty() && stored_.pylons.empty()) {
+        load_note_ += (load_note_.empty() ? "" : "; ") + legacy_note;
+    }
 }
 
 rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonOverviewProviderNode::on_configure(
@@ -77,16 +136,26 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
         return ret;
     }
 
-    gnss_persistence_path_ = get_parameter("gnss_persistence_path").as_string();
+    profile_ = iii_drone::mission::ResolveRuntimeProfile(
+        get_parameter(iii_drone::mission::kRuntimeProfileParameter).as_string()
+    );
+    const std::string configured_path = get_parameter("gnss_persistence_path").as_string();
+    persistence_path_ = configured_path.empty()
+        ? overview_gnss::overviewDirectory(profile_) / overview_gnss::kPylonOverviewFileName
+        : std::filesystem::path(configured_path);
     capture_max_horizontal_speed_mps_ = get_parameter("capture_max_horizontal_speed_mps").as_double();
     capture_stationary_dwell_s_ = get_parameter("capture_stationary_dwell_s").as_double();
     capture_pose_max_age_s_ = get_parameter("capture_pose_max_age_s").as_double();
-    has_persisted_gnss_pylons_ = std::filesystem::exists(gnss_persistence_path_);
+    RCLCPP_INFO(
+        get_logger(),
+        "PylonOverviewProviderNode: profile '%s', overview file %s",
+        profile_.c_str(),
+        persistence_path_.string().c_str()
+    );
 
+    loadPersistedOverview();
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        pylons_.clear();
-        overview_source_ = has_persisted_gnss_pylons_ ? "gnss_only_unavailable" : "none";
+        std::lock_guard<std::mutex> lock(odometry_mutex_);
         stationary_dwell_active_ = false;
     }
 
@@ -165,12 +234,29 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
         rclcpp::CallbackGroupType::MutuallyExclusive, false);
     rclcpp::SubscriptionOptions sensor_options;
     sensor_options.callback_group = sensor_callback_group_;
-    vehicle_global_position_sub_ = create_subscription<px4_msgs::msg::VehicleGlobalPosition>(
-        "/fmu/out/vehicle_global_position",
+    vehicle_local_position_sub_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
+        "/fmu/out/vehicle_local_position",
         rclcpp::SensorDataQoS(),
-        [this](const px4_msgs::msg::VehicleGlobalPosition::SharedPtr msg) -> void
+        [this](const px4_msgs::msg::VehicleLocalPosition::SharedPtr msg) -> void
         {
-            latest_global_position_.Store(*msg);
+            if (px4_frame_.onLocalPosition(*msg, std::chrono::steady_clock::now())) {
+                std::string reason;
+                const auto origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
+                RCLCPP_WARN(
+                    get_logger(),
+                    "PylonOverviewProviderNode: PX4 origin is now %s; stored endpoints are projected into it on every read",
+                    origin.has_value() ? origin->describe().c_str() : reason.c_str()
+                );
+            }
+        },
+        sensor_options
+    );
+    vehicle_gps_position_sub_ = create_subscription<px4_msgs::msg::SensorGps>(
+        "/fmu/out/vehicle_gps_position",
+        rclcpp::SensorDataQoS(),
+        [this](const px4_msgs::msg::SensorGps::SharedPtr msg) -> void
+        {
+            px4_frame_.onGps(*msg, std::chrono::steady_clock::now());
         },
         sensor_options
     );
@@ -181,8 +267,8 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
         {
             const auto now = std::chrono::steady_clock::now();
             const double horizontal_speed = std::hypot(msg->velocity[0], msg->velocity[1]);
-            std::lock_guard<std::mutex> lock(mutex_);
-            latest_vehicle_odometry_.Store(*msg);
+            std::lock_guard<std::mutex> lock(odometry_mutex_);
+            latest_vehicle_odometry_ = *msg;
             last_odometry_received_ = now;
             if (std::isfinite(horizontal_speed) && horizontal_speed <= capture_max_horizontal_speed_mps_) {
                 if (!stationary_dwell_active_) {
@@ -215,15 +301,6 @@ void PylonOverviewProviderNode::stopSensorIngress()
     sensor_executor_.reset();
 }
 
-std::optional<iii_drone::types::point_t> PylonOverviewProviderNode::droneWorldPosition() const
-{
-    const auto odometry = latest_vehicle_odometry_.Load();
-    if (odometry.timestamp == 0) {
-        return std::nullopt;
-    }
-    return iii_drone::adapters::px4::VehicleOdometryAdapter(odometry).position();
-}
-
 rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonOverviewProviderNode::on_deactivate(
     const rclcpp_lifecycle::State & state
 )
@@ -240,7 +317,8 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
     clear_pylon_overview_srv_.reset();
     capture_current_pylon_srv_.reset();
     stopSensorIngress();
-    vehicle_global_position_sub_.reset();
+    vehicle_local_position_sub_.reset();
+    vehicle_gps_position_sub_.reset();
     vehicle_odometry_sub_.reset();
 
     return rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS;
@@ -274,122 +352,86 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
     return rclcpp_lifecycle::LifecycleNode::on_error(state);
 }
 
-bool PylonOverviewProviderNode::validLocked() const
+PylonOverviewProviderNode::ProjectedOverview PylonOverviewProviderNode::projectLocked() const
 {
-    return pylons_.size() == kRequiredPylonCount;
-}
-
-iii_drone_interfaces::msg::PylonOverview PylonOverviewProviderNode::overviewLocked() const
-{
-    iii_drone_interfaces::msg::PylonOverview overview;
-    overview.stamp = rclcpp::Clock().now();
-    overview.frame_id = frame_id_;
-    overview.pylons.reserve(pylons_.size());
-
-    for (const auto & item : pylons_) {
-        overview.pylons.push_back(item.second);
+    ProjectedOverview projected;
+    projected.source = overview_source_;
+    projected.stored_count = stored_.pylons.size();
+    projected.overview.stamp = rclcpp::Clock().now();
+    projected.overview.frame_id = "world";
+    for (const auto & item : stored_.pylons) {
+        projected.captures.push_back(overview_gnss::metadataToMsg(item.second.metadata));
+    }
+    if (stored_.pylons.empty()) {
+        projected.reason = "no pylon endpoints are stored for profile '" + profile_ + "'"
+            + (load_note_.empty() ? std::string() : ": " + load_note_);
+        return projected;
     }
 
-    return overview;
+    std::string reason;
+    projected.origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
+    if (!projected.origin.has_value()) {
+        projected.reason = "the stored pylon endpoints cannot be placed in the world frame: " + reason;
+        return projected;
+    }
+    auto overview = overview_gnss::storedToWorldPylons(stored_, *projected.origin, projected.overview.stamp);
+    const std::string rejection = overview_gnss::pylonGeometryRejection(overview);
+    if (!rejection.empty()) {
+        projected.reason = "the stored pylon endpoints are not plausible in the current world frame: " + rejection;
+        return projected;
+    }
+    projected.overview = std::move(overview);
+    projected.in_frame = true;
+    projected.valid = stored_.pylons.size() == kRequiredPylonCount;
+    if (!projected.valid) {
+        projected.reason = "pylon overview requires exactly two captured endpoints";
+    }
+    return projected;
 }
 
 iii_drone_interfaces::msg::PylonOverviewStatus PylonOverviewProviderNode::statusLocked() const
 {
+    const ProjectedOverview projected = projectLocked();
     iii_drone_interfaces::msg::PylonOverviewStatus status;
     status.stamp = rclcpp::Clock().now();
-    status.valid = validLocked();
-    status.pylon_count = static_cast<uint32_t>(pylons_.size());
-    status.overview_in_frame = !pylons_.empty();
-    status.overview_gnss_only = pylons_.empty() && has_persisted_gnss_pylons_;
-    status.overview_source = overview_source_;
-    status.persistence_file_present = has_persisted_gnss_pylons_;
-    status.overview = overviewLocked();
-    for (const auto & item : pylons_) {
+    status.profile = profile_;
+    status.valid = projected.valid;
+    status.pylon_count = static_cast<uint32_t>(projected.stored_count);
+    status.overview_in_frame = projected.in_frame;
+    status.overview_gnss_only = projected.stored_count > 0 && !projected.in_frame;
+    status.overview_source = projected.source;
+    status.persistence_file_present = persistence_file_present_;
+    status.overview = projected.overview;
+    status.captures = projected.captures;
+    for (const auto & item : stored_.pylons) {
         status.pylon_ids.push_back(item.first);
     }
     if (!status.valid) {
-        status.degraded_reason = status.overview_gnss_only
-            ? "GNSS pylon data cannot be reprojected into the active world frame"
-            : "pylon overview requires exactly two captured endpoints";
+        status.degraded_reason = projected.reason;
     }
     return status;
 }
 
-void PylonOverviewProviderNode::replaceOverviewLocked(
-    const iii_drone_interfaces::msg::PylonOverview & overview
+bool PylonOverviewProviderNode::commitLocked(
+    const overview_gnss::StoredPylonOverview & candidate,
+    const std::string & source,
+    std::string & error
 )
 {
-    frame_id_ = overview.frame_id;
-    pylons_.clear();
-    for (const auto & pylon : overview.pylons) {
-        pylons_[pylon.id] = pylon;
-    }
-}
-
-bool PylonOverviewProviderNode::persistOverview(
-    const iii_drone_interfaces::msg::PylonOverview & overview
-)
-{
-    const auto reference = iii_drone::mission::overview_gnss::makeReference(
-        latest_global_position_.Load(),
-        droneWorldPosition(),
-        get_logger(),
-        get_clock()
-    );
-    if (!reference.has_value()) {
+    const std::string content = overview_gnss::encodePylonOverview(candidate);
+    std::string decode_error;
+    if (!overview_gnss::decodePylonOverview(content, profile_, decode_error).has_value()) {
+        error = "the pylon overview would not be valid: " + decode_error;
         return false;
     }
-
-    if (!iii_drone::mission::overview_gnss::persistPylonOverview(
-            overview,
-            reference.value(),
-            gnss_persistence_path_,
-            get_logger())) {
+    if (!overview_gnss::writeFileDurably(persistence_path_, content, error)) {
+        error = "the pylon overview could not be saved, the stored endpoints are unchanged: " + error;
         return false;
     }
-
-    has_persisted_gnss_pylons_ = true;
-    RCLCPP_INFO(
-        get_logger(),
-        "PylonOverviewProviderNode: persisted GNSS pylon overview to %s",
-        gnss_persistence_path_.string().c_str()
-    );
-    return true;
-}
-
-bool PylonOverviewProviderNode::loadPersistedOverviewToMemoryLocked()
-{
-    if (!has_persisted_gnss_pylons_ && !std::filesystem::exists(gnss_persistence_path_)) {
-        return false;
-    }
-
-    const auto reference = iii_drone::mission::overview_gnss::makeReference(
-        latest_global_position_.Load(),
-        droneWorldPosition(),
-        get_logger(),
-        get_clock()
-    );
-    if (!reference.has_value()) {
-        return false;
-    }
-
-    const auto loaded_overview = iii_drone::mission::overview_gnss::loadPylonOverview(
-        gnss_persistence_path_,
-        reference.value(),
-        get_logger()
-    );
-    if (!loaded_overview.has_value()) {
-        return false;
-    }
-
-    replaceOverviewLocked(loaded_overview.value());
-    overview_source_ = "loaded_gnss_to_world";
-    has_persisted_gnss_pylons_ = true;
-    RCLCPP_INFO(
-        get_logger(),
-        "PylonOverviewProviderNode: loaded GNSS pylon overview from %s into current world frame",
-        gnss_persistence_path_.string().c_str()
-    );
+    stored_ = candidate;
+    overview_source_ = source;
+    persistence_file_present_ = true;
+    load_note_.clear();
     return true;
 }
 
@@ -402,58 +444,70 @@ void PylonOverviewProviderNode::storePylonOverviewCallback(
     (void)request_header;
     response->success = false;
 
+    const auto reject = [this, &response](const std::string & message) {
+        response->message = message;
+        RCLCPP_WARN(get_logger(), "PylonOverviewProviderNode::storePylonOverviewCallback(): %s", message.c_str());
+    };
+
+    // Engineering and simulation staging only: on the aircraft an endpoint is
+    // where the aircraft stood, measured with the capture's GNSS gate.
+    if (profile_ == "real") {
+        reject("typed pylon coordinates are refused on the real profile: fly to each pylon and capture it (capture_current_pylon)");
+        return;
+    }
     if (request->frame_id != "world") {
-        response->message = "pylon overview storage currently requires frame_id=world";
-        RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
+        reject("pylon overview storage currently requires frame_id=world");
         return;
     }
-
+    if (request->id != 1 && request->id != 2) {
+        reject("pylon slot must be 1 or 2");
+        return;
+    }
     if (!finiteCoordinate(request->x) || !finiteCoordinate(request->y)) {
-        response->message = "pylon coordinates must be finite and within configured bounds";
-        RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
+        reject("pylon coordinates must be finite and within configured bounds");
         return;
     }
 
-    iii_drone_interfaces::msg::Pylon pylon;
+    std::string reason;
+    const auto now = std::chrono::steady_clock::now();
+    const auto origin = px4_frame_.currentOrigin(now, reason);
+    if (!origin.has_value()) {
+        reject("the pylon cannot be stored: " + reason);
+        return;
+    }
+    overview_gnss::CaptureMetadata metadata;
+    metadata.profile = profile_;
+    metadata.captured_at_unix_ns = utcNowNs();
+    metadata.source = "external_world_input";
+    metadata.capture_origin = *origin;
+    metadata.quality = px4_frame_.currentQuality(now, reason).value_or(overview_gnss::GnssQuality());
+    metadata.item_count = 1;
+
+    overview_gnss::StoredPylon pylon;
     pylon.id = request->id;
-    pylon.x = request->x;
-    pylon.y = request->y;
+    pylon.position = overview_gnss::worldToGnss(Eigen::Vector3d(request->x, request->y, 0.0), *origin);
+    pylon.metadata = metadata;
 
-    iii_drone_interfaces::msg::PylonOverview candidate_overview;
-    std::string previous_frame_id;
-    std::string previous_source;
-    std::map<int32_t, iii_drone_interfaces::msg::Pylon> previous_pylons;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        previous_frame_id = frame_id_;
-        previous_source = overview_source_;
-        previous_pylons = pylons_;
-        frame_id_ = request->frame_id;
-        pylons_[request->id] = pylon;
-        overview_source_ = "external_world_input";
-        candidate_overview = overviewLocked();
-    }
-
-    if (!persistOverview(candidate_overview)) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        frame_id_ = previous_frame_id;
-        overview_source_ = previous_source;
-        pylons_ = previous_pylons;
-        response->message = "failed to persist pylon overview in GNSS coordinates";
-        RCLCPP_ERROR(get_logger(), "%s", response->message.c_str());
+    std::lock_guard<std::mutex> lock(mutex_);
+    overview_gnss::StoredPylonOverview candidate = stored_;
+    candidate.pylons[request->id] = pylon;
+    std::string error;
+    if (!commitLocked(candidate, "external_world_input", error)) {
+        reject(error);
         return;
     }
 
-    response->stored_pylon_overview = candidate_overview;
+    response->stored_pylon_overview = projectLocked().overview;
     response->success = true;
     response->message = "pylon stored";
 
     RCLCPP_INFO(
         get_logger(),
-        "PylonOverviewProviderNode::storePylonOverviewCallback(): Stored pylon id=%d x=%.3f y=%.3f",
+        "PylonOverviewProviderNode::storePylonOverviewCallback(): Stored pylon id=%d x=%.3f y=%.3f under origin %s",
         request->id,
         request->x,
-        request->y
+        request->y,
+        origin->describe().c_str()
     );
 }
 
@@ -465,65 +519,117 @@ void PylonOverviewProviderNode::captureCurrentPylonCallback(
 {
     (void)request_header;
     response->success = false;
+    const auto reject = [this, &response](const std::string & message) {
+        response->message = message;
+        RCLCPP_WARN(get_logger(), "PylonOverviewProviderNode::captureCurrentPylonCallback(): %s", message.c_str());
+    };
     if (request->id != 1 && request->id != 2) {
-        response->message = "pylon slot must be 1 or 2";
+        reject("pylon slot must be 1 or 2");
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    std::string reason;
+    const auto origin = px4_frame_.currentOrigin(now, reason);
+    if (!origin.has_value()) {
+        reject(reason);
+        return;
+    }
+    const auto quality = px4_frame_.currentQuality(now, reason);
+    if (!quality.has_value()) {
+        reject(reason);
+        return;
+    }
+    const std::string quality_rejection = overview_gnss::captureQualityRejection(
+        *quality,
+        overview_gnss::captureGateForProfile(profile_)
+    );
+    if (!quality_rejection.empty()) {
+        reject(quality_rejection);
         return;
     }
 
     px4_msgs::msg::VehicleOdometry odometry;
-    std::string previous_frame_id;
-    std::string previous_source;
-    std::map<int32_t, iii_drone_interfaces::msg::Pylon> previous_pylons;
-    const auto now = std::chrono::steady_clock::now();
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (last_odometry_received_ == std::chrono::steady_clock::time_point{} ||
+        std::lock_guard<std::mutex> lock(odometry_mutex_);
+        if (!latest_vehicle_odometry_.has_value() ||
             std::chrono::duration<double>(now - last_odometry_received_).count() > capture_pose_max_age_s_) {
-            response->message = "aircraft pose/velocity is unavailable or stale";
+            reject("aircraft pose/velocity is unavailable or stale");
             return;
         }
         if (!stationary_dwell_active_ ||
             std::chrono::duration<double>(now - stationary_since_).count() < capture_stationary_dwell_s_) {
-            response->message = "horizontal speed must remain below the capture threshold for the full dwell time";
+            reject("horizontal speed must remain below the capture threshold for the full dwell time");
             return;
         }
-        if (pylons_.count(request->id) > 0 && !request->replace_existing) {
-            response->message = "pylon slot is occupied; explicit replacement confirmation is required";
-            return;
-        }
-        odometry = latest_vehicle_odometry_.Load();
-        if (!finiteCoordinate(odometry.position[0]) || !finiteCoordinate(odometry.position[1])) {
-            response->message = "aircraft pose contains invalid coordinates";
-            return;
-        }
-        previous_frame_id = frame_id_;
-        previous_source = overview_source_;
-        previous_pylons = pylons_;
-        frame_id_ = "world";
-        iii_drone_interfaces::msg::Pylon pylon;
-        pylon.id = request->id;
-        pylon.x = odometry.position[0];
-        pylon.y = -odometry.position[1];
-        pylons_[request->id] = pylon;
-        overview_source_ = "operator_capture_memory_world";
-        response->captured_pylon = pylon;
-        response->stored_pylon_overview = overviewLocked();
+        odometry = *latest_vehicle_odometry_;
     }
+    // The odometry of the whole dwell must be in the frame of this origin:
+    // no origin change or position reset since the dwell began.
+    const auto frame_since = px4_frame_.frameStableSince();
+    if (!frame_since.has_value() ||
+        std::chrono::duration<double>(now - *frame_since).count() < capture_stationary_dwell_s_) {
+        reject("the PX4 origin or local position was reset within the dwell time: hold still and capture again");
+        return;
+    }
+    if (!finiteCoordinate(odometry.position[0]) || !finiteCoordinate(odometry.position[1]) ||
+        !std::isfinite(odometry.position[2])) {
+        reject("aircraft pose contains invalid coordinates");
+        return;
+    }
+    const auto world = iii_drone::adapters::px4::VehicleOdometryAdapter(odometry).position();
 
-    if (!persistOverview(response->stored_pylon_overview)) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        frame_id_ = previous_frame_id;
-        overview_source_ = previous_source;
-        pylons_ = previous_pylons;
-        response->message = "capture rejected because a fresh GNSS/TF persistence reference is unavailable";
+    overview_gnss::CaptureMetadata metadata;
+    metadata.profile = profile_;
+    metadata.captured_at_unix_ns = utcNowNs();
+    metadata.flight_id = request->flight_id;
+    metadata.source = "operator_capture";
+    metadata.capture_origin = *origin;
+    metadata.quality = *quality;
+    metadata.item_count = 1;
+
+    overview_gnss::StoredPylon pylon;
+    pylon.id = request->id;
+    pylon.position = overview_gnss::worldToGnss(
+        Eigen::Vector3d(world.x(), world.y(), world.z()),
+        *origin
+    );
+    pylon.metadata = metadata;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stored_.pylons.count(request->id) > 0 && !request->replace_existing) {
+        reject("pylon slot is occupied; explicit replacement confirmation is required");
+        return;
+    }
+    overview_gnss::StoredPylonOverview candidate = stored_;
+    candidate.pylons[request->id] = pylon;
+    std::string error;
+    if (!commitLocked(candidate, "operator_capture", error)) {
+        reject(error);
         return;
     }
 
     response->success = true;
     response->message = "current aircraft position captured as pylon endpoint";
-    response->captured_at = rclcpp::Clock().now();
+    response->captured_at.sec = static_cast<int32_t>(metadata.captured_at_unix_ns / 1000000000LL);
+    response->captured_at.nanosec = static_cast<uint32_t>(metadata.captured_at_unix_ns % 1000000000LL);
+    response->captured_pylon.id = request->id;
+    response->captured_pylon.x = world.x();
+    response->captured_pylon.y = world.y();
     response->gnss_reference_valid = true;
     response->persistence_source = "operator_capture_gnss";
+    response->stored_pylon_overview = projectLocked().overview;
+    response->capture = overview_gnss::metadataToMsg(metadata);
+    RCLCPP_INFO(
+        get_logger(),
+        "PylonOverviewProviderNode: captured pylon %d at world [%.3f, %.3f] (fix_type %u, eph %.3f m) under origin %s",
+        request->id,
+        world.x(),
+        world.y(),
+        static_cast<unsigned>(quality->fix_type),
+        static_cast<double>(quality->gnss_eph),
+        origin->describe().c_str()
+    );
 }
 
 void PylonOverviewProviderNode::getPylonOverviewCallback(
@@ -536,23 +642,15 @@ void PylonOverviewProviderNode::getPylonOverviewCallback(
     (void)request;
 
     std::lock_guard<std::mutex> lock(mutex_);
-    const bool had_gnss_on_disk = has_persisted_gnss_pylons_ || std::filesystem::exists(gnss_persistence_path_);
-
-    if (!validLocked()) {
-        loadPersistedOverviewToMemoryLocked();
-    }
-
-    response->valid = validLocked();
+    const ProjectedOverview projected = projectLocked();
+    response->valid = projected.valid;
     response->success = true;
-    response->message = response->valid
-        ? "valid pylon overview available"
-        : "pylon overview requires exactly two pylons";
-    response->overview_in_frame = response->valid;
-    response->overview_gnss_only = !response->valid && had_gnss_on_disk;
-    response->overview_source = response->valid
-        ? overview_source_
-        : (had_gnss_on_disk ? "gnss_only_unavailable" : overview_source_);
-    response->stored_pylon_overview = overviewLocked();
+    response->message = projected.valid ? "valid pylon overview available" : projected.reason;
+    response->overview_in_frame = projected.in_frame;
+    response->overview_gnss_only = projected.stored_count > 0 && !projected.in_frame;
+    response->overview_source = projected.source;
+    response->stored_pylon_overview = projected.overview;
+    response->captures = projected.captures;
 }
 
 void PylonOverviewProviderNode::clearPylonOverviewCallback(
@@ -565,29 +663,28 @@ void PylonOverviewProviderNode::clearPylonOverviewCallback(
     (void)request;
 
     std::lock_guard<std::mutex> lock(mutex_);
-    pylons_.clear();
-    overview_source_ = "none";
-    if (std::filesystem::exists(gnss_persistence_path_)) {
-        std::error_code error;
-        std::filesystem::remove(gnss_persistence_path_, error);
-        if (error) {
-            RCLCPP_WARN(
-                get_logger(),
-                "Failed to remove persisted GNSS pylon overview %s: %s",
-                gnss_persistence_path_.string().c_str(),
-                error.message().c_str()
-            );
-        }
+    std::string error;
+    if (!overview_gnss::removeFileDurably(persistence_path_, error)) {
+        response->success = false;
+        response->message = "the stored pylon overview could not be removed and is unchanged: " + error;
+        response->stored_pylon_overview = projectLocked().overview;
+        RCLCPP_ERROR(get_logger(), "PylonOverviewProviderNode: %s", response->message.c_str());
+        return;
     }
-    has_persisted_gnss_pylons_ = false;
+    stored_ = overview_gnss::StoredPylonOverview();
+    overview_source_ = "none";
+    persistence_file_present_ = false;
+    load_note_.clear();
 
     response->success = true;
     response->message = "pylon overview cleared";
-    response->stored_pylon_overview = overviewLocked();
+    response->stored_pylon_overview = projectLocked().overview;
 
     RCLCPP_INFO(get_logger(), "PylonOverviewProviderNode::clearPylonOverviewCallback(): Cleared pylon overview");
 }
 
+// The node-level tests compile this file without its main().
+#ifndef III_OVERVIEW_PROVIDER_NO_MAIN
 int main(int argc, char ** argv)
 {
     rclcpp::init(argc, argv);
@@ -601,3 +698,4 @@ int main(int argc, char ** argv)
     rclcpp::shutdown();
     return 0;
 }
+#endif

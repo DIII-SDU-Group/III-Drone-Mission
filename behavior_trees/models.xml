@@ -39,6 +39,7 @@
         </Action>
         <Action ID="GetPowerlineOverview">
             <output_port name="stored_powerline" type="iii_drone_interfaces::msg::Powerline_&lt;std::allocator&lt;void&gt; &gt;"/>
+            <output_port name="stored_powerline_origin" type="iii_drone_interfaces::msg::LocalFrameOrigin_&lt;std::allocator&lt;void&gt; &gt;"/>
         </Action>
         <Action ID="GripperCommand">
             <input_port name="gripper_command" type="iii_drone::behavior::gripper_command_t"/>
@@ -77,6 +78,7 @@
             <output_port name="cable_facing_yaw" type="float"/>
             <output_port name="powerline_overview_required_line_id" type="int"/>
             <input_port name="stored_powerline" type="iii_drone_interfaces::msg::Powerline_&lt;std::allocator&lt;void&gt; &gt;"/>
+            <input_port name="stored_powerline_origin" type="iii_drone_interfaces::msg::LocalFrameOrigin_&lt;std::allocator&lt;void&gt; &gt;"/>
         </Action>
         <Action ID="PartitionPointQueue">
             <input_port name="queue"/>
@@ -114,6 +116,7 @@
         <Condition ID="VerifyPowerlineDetected">
             <input_port name="required_n_lines" type="unsigned int"/>
             <input_port name="powerline_overview" type="iii_drone_interfaces::msg::Powerline_&lt;std::allocator&lt;void&gt; &gt;"/>
+            <input_port name="powerline_overview_origin" type="iii_drone_interfaces::msg::LocalFrameOrigin_&lt;std::allocator&lt;void&gt; &gt;"/>
             <input_port name="stored_pylon_overview" type="iii_drone_interfaces::msg::PylonOverview_&lt;std::allocator&lt;void&gt; &gt;"/>
             <input_port name="max_pylon_direction_mismatch_rad" type="double" default="0.35"/>
             <input_port name="powerline_overview_required_line_id" type="int" default="-1"/>

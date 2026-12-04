@@ -349,6 +349,10 @@ void TreeExecutor::registerNodes() {
 
     std::shared_ptr<rclcpp::Node> node = node_->shared_from_this();
 
+    // The current PX4 origin for the use-time check of stored overviews
+    // (transient local, published on change and at 1 Hz).
+    world_origin_ = MakeWorldOriginCache(*node_);
+
     {
         BT::RosNodeParams params;
 
@@ -506,7 +510,8 @@ void TreeExecutor::registerNodes() {
         factory_.registerNodeType<VerifyPowerlineDetectedConditionNode>(
             "VerifyPowerlineDetected",
             params,
-            tf_buffer_
+            tf_buffer_,
+            world_origin_
         );
     }
 
@@ -600,7 +605,8 @@ void TreeExecutor::registerNodes() {
             tf_buffer_,
             node_,
             configurator_->GetConfiguration("powerline_waypoint_provider_action_node"),
-            combined_drone_awareness_
+            combined_drone_awareness_,
+            world_origin_
         );
     }
 
@@ -608,7 +614,8 @@ void TreeExecutor::registerNodes() {
         factory_.registerNodeType<PhaseWaypointProviderActionNode>(
             "PhaseWaypointProvider",
             node_,
-            configurator_->GetConfiguration("phase_waypoint_provider_action_node")
+            configurator_->GetConfiguration("phase_waypoint_provider_action_node"),
+            world_origin_
         );
     }
 
