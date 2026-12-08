@@ -77,12 +77,48 @@ namespace powerline_geometry {
         double current_yaw
     );
 
-    // Approach the selected outer conductor from outside the corridor while
-    // keeping forward-facing sensors pointed back toward that conductor.
+    // The heading that faces the selected outer conductor from the entry side
+    // outside the corridor. A mission heading uses it only folded to the cable
+    // axis (ComputeSensingPositionYaw): nothing on the aircraft must face the
+    // conductor.
     std::optional<double> ComputeCableFacingYaw(
         const iii_drone::types::vector_t & cross_corridor_no_z,
         bool positive_side_is_entry
     );
+
+    // Nothing on the aircraft has to face the conductor: only the cable axis
+    // matters. Folds a cable-facing yaw to whichever of the two equivalent
+    // headings (facing, or facing + pi) is nearer reference_yaw, the heading
+    // the aircraft has when it starts the turn. The turn is then at most
+    // pi/2. On a tie (within kCableAxisYawTieToleranceRad of pi/2) the facing
+    // heading is kept, so the choice is deterministic. Returns a yaw in
+    // [-pi, pi].
+    inline constexpr double kCableAxisYawTieToleranceRad = 1e-6;
+
+    double FoldCableAxisYaw(
+        double cable_facing_yaw,
+        double reference_yaw
+    );
+
+    struct SensingPositionYaw {
+        // The cable-facing yaw of ComputeCableFacingYaw.
+        double raw_yaw = 0.0;
+        // raw_yaw folded by FoldCableAxisYaw toward the reference heading.
+        double folded_yaw = 0.0;
+    };
+
+    // The yaw of the alignment at the sensing position: ComputeCableFacingYaw
+    // folded toward reference_yaw (the heading transit preserves).
+    std::optional<SensingPositionYaw> ComputeSensingPositionYaw(
+        const iii_drone::types::vector_t & cross_corridor_no_z,
+        bool positive_side_is_entry,
+        double reference_yaw
+    );
+
+    // The yaw error that aligns an axis with the cable axis, folded to
+    // [-pi/2, pi/2] (the cable has no direction). Used by
+    // GetGripperAlignmentYaw.
+    double WrapCableAxisYawError(double angle);
 
     std::optional<iii_drone::types::point_t> SelectHighestPoint(
         const std::vector<iii_drone::types::point_t> & points

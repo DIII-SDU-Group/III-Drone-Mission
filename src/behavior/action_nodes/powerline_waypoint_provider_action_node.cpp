@@ -675,18 +675,23 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
     const bool start_state_is_inside_corridor = corridor_classification.inside_corridor;
     const bool start_state_is_below_top_conductor = start_state_position[2] < highest_z;
     point_t under_cable_target_line_point = positive_direction_is_higher ? positive_direction_furthest_point : negative_direction_furthest_point;
-    const auto waypoint_target_yaw_result = pl_geom::ComputeCableFacingYaw(
+    // Transit preserves the start heading (waypoint_target_yaw below), so the
+    // alignment at the sensing position starts from start_state.yaw(). Only
+    // the cable axis matters: fold the cable-facing yaw to the nearer of
+    // facing and facing + pi, a turn of at most 90 degrees.
+    const auto sensing_position_yaw = pl_geom::ComputeSensingPositionYaw(
         powerline_normal_no_z,
-        positive_direction_is_higher
+        positive_direction_is_higher,
+        start_state.yaw()
     );
-    if (!waypoint_target_yaw_result) {
+    if (!sensing_position_yaw) {
         RCLCPP_WARN(
             node_->get_logger(),
             "PowerlineWaypointProviderActionNode::tick(): Could not compute a cable-facing yaw from the cross-corridor axis"
         );
         return NodeStatus::FAILURE;
     }
-    const double waypoint_target_yaw = *waypoint_target_yaw_result;
+    const double waypoint_target_yaw = sensing_position_yaw->folded_yaw;
     bool force_above_corridor_route = false;
 
     if (pylon_a && pylon_b) {
@@ -731,17 +736,19 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
     }
     // Preserve the vehicle heading during transit. A large yaw step on the
     // first blended waypoint can prevent the maneuver handoff from producing
-    // references. Rotate toward the cable only at the final sensing position.
+    // references. Align with the cable axis only at the final sensing position.
     setOutput("waypoint_target_yaw", static_cast<float>(start_state.yaw()));
     setOutput("cable_facing_yaw", static_cast<float>(waypoint_target_yaw));
     setOutput("powerline_overview_required_line_id", powerline_overview_required_line_id);
     RCLCPP_INFO(
         node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Under-cable target overview line id: %d point=[%.3f, %.3f, %.3f] waypoint_yaw=%.3f",
+        "PowerlineWaypointProviderActionNode::tick(): Under-cable target overview line id: %d point=[%.3f, %.3f, %.3f] start_yaw=%.3f raw_cable_facing_yaw=%.3f cable_facing_yaw=%.3f (folded to the cable axis)",
         powerline_overview_required_line_id,
         under_cable_target_line_point[0],
         under_cable_target_line_point[1],
         under_cable_target_line_point[2],
+        start_state.yaw(),
+        sensing_position_yaw->raw_yaw,
         waypoint_target_yaw
     );
     const auto clearance_point = [&](const point_t & outer, bool positive) {

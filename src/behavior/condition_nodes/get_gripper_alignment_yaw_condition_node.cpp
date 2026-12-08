@@ -4,6 +4,7 @@
 
 #include <iii_drone_mission/behavior/condition_nodes/get_gripper_alignment_yaw_condition_node.hpp>
 #include <iii_drone_mission/mission/fault_injector.hpp>
+#include <iii_drone_mission/behavior/powerline_geometry.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -15,23 +16,7 @@ using namespace iii_drone::math;
 
 using namespace BT;
 
-namespace {
-
-double wrapToPi(double angle) {
-    return std::atan2(std::sin(angle), std::cos(angle));
-}
-
-double wrapCableAxisYawError(double angle) {
-    angle = wrapToPi(angle);
-    if (angle > M_PI_2) {
-        angle -= M_PI;
-    } else if (angle < -M_PI_2) {
-        angle += M_PI;
-    }
-    return angle;
-}
-
-}  // namespace
+using iii_drone::behavior::powerline_geometry::WrapCableAxisYawError;
 
 /*****************************************************************************/
 // Implementation
@@ -169,7 +154,7 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
     }
 
     const double raw_yaw_error = quatToEul(quaternionFromQuaternionMsg(gripper_q_cable_msg.quaternion))[2];
-    const double yaw_error = wrapCableAxisYawError(raw_yaw_error);
+    const double yaw_error = WrapCableAxisYawError(raw_yaw_error);
     const double current_yaw = quatToEul(quaternionFromTransformMsg(world_T_drone_msg.transform))[2];
     const double live_target_yaw = current_yaw + yaw_error;
 
@@ -187,7 +172,7 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
     getInput("settling_min_samples", settling_min_samples);
 
     const auto now = std::chrono::steady_clock::now();
-    const double live_axis_yaw = wrapCableAxisYawError(live_target_yaw);
+    const double live_axis_yaw = WrapCableAxisYawError(live_target_yaw);
 
     const auto settled_axis_yaw = yaw_settler_.addSample(
         live_axis_yaw,
@@ -214,7 +199,7 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
         return NodeStatus::FAILURE;
     }
 
-    const double target_yaw = current_yaw + wrapCableAxisYawError(*settled_axis_yaw - current_yaw);
+    const double target_yaw = current_yaw + WrapCableAxisYawError(*settled_axis_yaw - current_yaw);
 
     setOutput("target_yaw", static_cast<float>(target_yaw));
 
@@ -271,7 +256,7 @@ std::optional<double> CableAxisYawSettler::addSample(
     for (const auto & sample : samples_) {
         max_deviation_rad_ = std::max(
             max_deviation_rad_,
-            std::abs(wrapCableAxisYawError(sample.axis_yaw - mean_axis_yaw))
+            std::abs(WrapCableAxisYawError(sample.axis_yaw - mean_axis_yaw))
         );
     }
 

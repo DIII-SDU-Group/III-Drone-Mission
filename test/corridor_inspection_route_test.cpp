@@ -18,6 +18,9 @@ using iii_drone::behavior::NextInspectionWaypointIndex;
 using iii_drone::behavior::powerline_geometry::ComputePowerlineAlignedYaw;
 using iii_drone::behavior::powerline_geometry::ComputePylonAlignedAxes;
 using iii_drone::behavior::powerline_geometry::ComputeCableFacingYaw;
+using iii_drone::behavior::powerline_geometry::ComputeSensingPositionYaw;
+using iii_drone::behavior::powerline_geometry::FoldCableAxisYaw;
+using iii_drone::behavior::powerline_geometry::WrapCableAxisYawError;
 using iii_drone::types::point_t;
 using iii_drone::types::vector_t;
 
@@ -66,6 +69,34 @@ namespace {
         EXPECT_NEAR(actual[0], expected_x, 1e-6);
         EXPECT_NEAR(actual[1], expected_y, 1e-6);
         EXPECT_NEAR(actual[2], expected_z, 1e-6);
+    }
+
+    double wrapToPi(double angle) {
+        return std::atan2(std::sin(angle), std::cos(angle));
+    }
+
+    // Angular distance between two headings, in [0, pi].
+    double headingDistance(double lhs, double rhs) {
+        return std::abs(wrapToPi(lhs - rhs));
+    }
+
+    // The cross-corridor axis of the 2026-12-08 P2 flight's overview.
+    const vector_t kFieldCrossAxis = point(0.969, -0.246, 0.0);
+
+    void expectFoldedYaw(double raw_yaw, double start_yaw) {
+        const double folded = FoldCableAxisYaw(raw_yaw, start_yaw);
+        EXPECT_GE(folded, -M_PI);
+        EXPECT_LE(folded, M_PI);
+        // Same cable axis as the raw heading: facing or facing + pi.
+        EXPECT_NEAR(std::sin(folded - raw_yaw), 0.0, 1e-9);
+        // At most a 90 degree turn from the start heading.
+        EXPECT_LE(headingDistance(folded, start_yaw), M_PI_2 + 1e-6)
+            << "raw=" << raw_yaw << " start=" << start_yaw;
+        // Never the farther of the two headings.
+        EXPECT_LE(
+            headingDistance(folded, start_yaw),
+            headingDistance(folded + M_PI, start_yaw) + 1e-6
+        );
     }
 
 } // namespace
@@ -581,4 +612,137 @@ TEST(CorridorInspectionRoute, AnAlignedRouteKeepsItsClearanceUnwidened) {
     ASSERT_TRUE(route);
     EXPECT_FALSE(FindCorridorRouteClearanceViolation(
         route->waypoints, kConductors, {1, 2, 3, 4}, kPowerlineDirection, 1.5));
+}
+
+TEST(SensingPositionYaw, FieldFlightFacingAwayTurnsLessThan90Degrees) {
+    // P2 2026-12-08: raw target yaw 2.895, current yaw -0.172, a 176 degree
+    // turn. Folded, the turn is about 4 degrees.
+    const auto yaw = ComputeSensingPositionYaw(kFieldCrossAxis, true, -0.172);
+
+    ASSERT_TRUE(yaw);
+    EXPECT_NEAR(yaw->raw_yaw, 2.895, 5e-3);
+    EXPECT_NEAR(yaw->folded_yaw, wrapToPi(yaw->raw_yaw + M_PI), 1e-9);
+    EXPECT_LT(headingDistance(yaw->folded_yaw, -0.172), 0.1);
+}
+
+TEST(SensingPositionYaw, FacingAwayFoldsToTheReverseHeadingFromBothEntrySides) {
+    for (const bool positive_side_is_entry : {true, false}) {
+        const auto raw = ComputeCableFacingYaw(kFieldCrossAxis, positive_side_is_entry);
+        ASSERT_TRUE(raw);
+        for (const double away_offset : {M_PI, M_PI - 1.0, M_PI + 1.0, M_PI_2 + 0.01, -M_PI_2 - 0.01}) {
+            const double start_yaw = wrapToPi(*raw + away_offset);
+            const auto yaw = ComputeSensingPositionYaw(
+                kFieldCrossAxis, positive_side_is_entry, start_yaw);
+            ASSERT_TRUE(yaw);
+            EXPECT_NEAR(yaw->raw_yaw, *raw, 1e-12);
+            EXPECT_NEAR(yaw->folded_yaw, wrapToPi(*raw + M_PI), 1e-9)
+                << "entry_positive=" << positive_side_is_entry << " offset=" << away_offset;
+            EXPECT_LE(headingDistance(yaw->folded_yaw, start_yaw), M_PI_2);
+        }
+    }
+}
+
+TEST(SensingPositionYaw, FacingTowardTheCableIsUnchangedFromBothEntrySides) {
+    for (const bool positive_side_is_entry : {true, false}) {
+        const auto raw = ComputeCableFacingYaw(kFieldCrossAxis, positive_side_is_entry);
+        ASSERT_TRUE(raw);
+        for (const double toward_offset : {0.0, 0.3, -0.3, 1.5, -1.5}) {
+            const auto yaw = ComputeSensingPositionYaw(
+                kFieldCrossAxis, positive_side_is_entry, wrapToPi(*raw + toward_offset));
+            ASSERT_TRUE(yaw);
+            EXPECT_NEAR(yaw->folded_yaw, *raw, 1e-12)
+                << "entry_positive=" << positive_side_is_entry << " offset=" << toward_offset;
+        }
+    }
+}
+
+TEST(SensingPositionYaw, EveryStartHeadingTurnsAtMost90Degrees) {
+    for (const bool positive_side_is_entry : {true, false}) {
+        for (const vector_t & cross_axis : {
+                kFieldCrossAxis, point(1.0, 0.0, 0.0), point(-1.0, 0.0, 0.0),
+                point(0.0, 1.0, 0.0), point(-0.6, -0.8, 0.0)}) {
+            const auto raw = ComputeCableFacingYaw(cross_axis, positive_side_is_entry);
+            ASSERT_TRUE(raw);
+            for (int i = -360; i <= 360; ++i) {
+                expectFoldedYaw(*raw, i * M_PI / 360.0);
+            }
+        }
+    }
+}
+
+TEST(SensingPositionYaw, TieAt90DegreesKeepsTheFacingHeadingDeterministically) {
+    const auto raw = ComputeCableFacingYaw(kFieldCrossAxis, true);
+    ASSERT_TRUE(raw);
+
+    for (const double tie_offset : {M_PI_2, -M_PI_2}) {
+        const double start_yaw = wrapToPi(*raw + tie_offset);
+        const double first = FoldCableAxisYaw(*raw, start_yaw);
+        EXPECT_NEAR(first, *raw, 1e-12);
+        for (int tick = 0; tick < 100; ++tick) {
+            EXPECT_EQ(FoldCableAxisYaw(*raw, start_yaw), first);
+        }
+        // Float noise at the tie still keeps the facing heading.
+        EXPECT_NEAR(FoldCableAxisYaw(*raw, start_yaw + 1e-9), *raw, 1e-12);
+        EXPECT_NEAR(FoldCableAxisYaw(*raw, start_yaw - 1e-9), *raw, 1e-12);
+    }
+
+    // Clearly past 90 degrees the reverse heading is nearer.
+    EXPECT_NEAR(FoldCableAxisYaw(*raw, wrapToPi(*raw + M_PI_2 + 1e-3)), wrapToPi(*raw + M_PI), 1e-9);
+    EXPECT_NEAR(FoldCableAxisYaw(*raw, wrapToPi(*raw - M_PI_2 - 1e-3)), wrapToPi(*raw + M_PI), 1e-9);
+    EXPECT_NEAR(FoldCableAxisYaw(*raw, wrapToPi(*raw + M_PI_2 - 1e-3)), *raw, 1e-12);
+    EXPECT_NEAR(FoldCableAxisYaw(*raw, wrapToPi(*raw - M_PI_2 + 1e-3)), *raw, 1e-12);
+}
+
+TEST(SensingPositionYaw, HandlesTheAngleWrapAtPi) {
+    // Facing heading just below +pi, start just above -pi: 0.02 rad apart
+    // across the wrap, so the facing heading is kept.
+    EXPECT_NEAR(FoldCableAxisYaw(M_PI - 0.01, -M_PI + 0.01), M_PI - 0.01, 1e-12);
+    EXPECT_NEAR(FoldCableAxisYaw(-M_PI + 0.01, M_PI - 0.01), -M_PI + 0.01, 1e-12);
+    // Facing +pi from a start near 0: the reverse heading 0 is nearer.
+    EXPECT_NEAR(FoldCableAxisYaw(M_PI, 0.05), 0.0, 1e-12);
+    // Folding across the wrap lands in [-pi, pi].
+    const double folded = FoldCableAxisYaw(0.1, M_PI - 0.05);
+    EXPECT_NEAR(folded, 0.1 - M_PI, 1e-12);
+    // Inputs outside [-pi, pi] are wrapped.
+    EXPECT_NEAR(FoldCableAxisYaw(0.2 + 2.0 * M_PI, 0.0), 0.2, 1e-12);
+    EXPECT_NEAR(FoldCableAxisYaw(0.2, 4.0 * M_PI + 0.1), 0.2, 1e-12);
+}
+
+TEST(SensingPositionYaw, GripperAlignmentFollowsFromEitherFoldedHeading) {
+    // GetGripperAlignmentYaw turns the cable_gripper frame onto the cable axis
+    // with WrapCableAxisYawError. From the sensing-position yaw it must reach
+    // the cable axis with at most a 90 degree turn whichever of the two
+    // headings the fold chose, for any gripper mounting yaw.
+    for (const bool positive_side_is_entry : {true, false}) {
+        const auto raw = ComputeCableFacingYaw(kFieldCrossAxis, positive_side_is_entry);
+        ASSERT_TRUE(raw);
+        // The conductor axis is perpendicular to the cross-corridor axis.
+        const double cable_axis_yaw = std::atan2(kFieldCrossAxis[0], -kFieldCrossAxis[1]);
+        for (const double start_offset : {0.0, M_PI}) {
+            const double start_yaw = wrapToPi(*raw + start_offset);
+            const double sensing_yaw = FoldCableAxisYaw(*raw, start_yaw);
+            for (const double gripper_mount_yaw : {0.0, M_PI_2, -M_PI_2, 0.4}) {
+                const double raw_error = cable_axis_yaw - (sensing_yaw + gripper_mount_yaw);
+                const double error = WrapCableAxisYawError(raw_error);
+                const double target_yaw = sensing_yaw + error;
+                EXPECT_LE(std::abs(error), M_PI_2 + 1e-12);
+                // The gripper lies along the cable axis (either direction).
+                EXPECT_NEAR(std::sin(target_yaw + gripper_mount_yaw - cable_axis_yaw), 0.0, 1e-9)
+                    << "entry_positive=" << positive_side_is_entry
+                    << " start_offset=" << start_offset
+                    << " mount=" << gripper_mount_yaw;
+            }
+        }
+    }
+}
+
+TEST(SensingPositionYaw, CableAxisYawErrorIsFoldedToHalfPi) {
+    EXPECT_NEAR(WrapCableAxisYawError(0.3), 0.3, 1e-12);
+    EXPECT_NEAR(WrapCableAxisYawError(M_PI - 0.3), -0.3, 1e-12);
+    EXPECT_NEAR(WrapCableAxisYawError(-M_PI + 0.3), 0.3, 1e-12);
+    EXPECT_NEAR(WrapCableAxisYawError(3.0 * M_PI + 0.2), 0.2, 1e-9);
+}
+
+TEST(SensingPositionYaw, RejectsDegenerateCrossAxis) {
+    EXPECT_FALSE(ComputeSensingPositionYaw(point(0.0, 0.0, 5.0), true, 0.0));
 }

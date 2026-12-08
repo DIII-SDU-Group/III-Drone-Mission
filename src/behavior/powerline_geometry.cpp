@@ -41,6 +41,10 @@ namespace {
         return std::acos(clamped_dot);
     }
 
+    double WrapToPi(double angle) {
+        return std::atan2(std::sin(angle), std::cos(angle));
+    }
+
 } // namespace
 
 /*****************************************************************************/
@@ -148,6 +152,46 @@ std::optional<double> iii_drone::behavior::powerline_geometry::ComputeCableFacin
         toward_cable *= -1.0;
     }
     return std::atan2(toward_cable[1], toward_cable[0]);
+}
+
+double iii_drone::behavior::powerline_geometry::FoldCableAxisYaw(
+    double cable_facing_yaw,
+    double reference_yaw
+) {
+    const double facing_error = WrapToPi(cable_facing_yaw - reference_yaw);
+    if (std::abs(facing_error) <= M_PI_2 + kCableAxisYawTieToleranceRad) {
+        return WrapToPi(cable_facing_yaw);
+    }
+    return WrapToPi(cable_facing_yaw + M_PI);
+}
+
+std::optional<iii_drone::behavior::powerline_geometry::SensingPositionYaw>
+iii_drone::behavior::powerline_geometry::ComputeSensingPositionYaw(
+    const vector_t & cross_corridor_no_z,
+    bool positive_side_is_entry,
+    double reference_yaw
+) {
+    const auto raw_yaw = ComputeCableFacingYaw(
+        cross_corridor_no_z,
+        positive_side_is_entry
+    );
+    if (!raw_yaw) {
+        return std::nullopt;
+    }
+    return SensingPositionYaw{
+        .raw_yaw = *raw_yaw,
+        .folded_yaw = FoldCableAxisYaw(*raw_yaw, reference_yaw)
+    };
+}
+
+double iii_drone::behavior::powerline_geometry::WrapCableAxisYawError(double angle) {
+    angle = WrapToPi(angle);
+    if (angle > M_PI_2) {
+        angle -= M_PI;
+    } else if (angle < -M_PI_2) {
+        angle += M_PI;
+    }
+    return angle;
 }
 
 std::optional<point_t> iii_drone::behavior::powerline_geometry::SelectHighestPoint(
