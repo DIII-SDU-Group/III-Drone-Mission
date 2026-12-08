@@ -17,6 +17,8 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <atomic>
+#include <lifecycle_msgs/srv/get_state.hpp>
 #include <vector>
 #include "ros_test_isolation.hpp"
 
@@ -161,7 +163,8 @@ TEST(MissionCapabilitiesTest, TheReasonNamesTheCapabilityAndTheNodeThatIsDown)
     ASSERT_EQ(missing.size(), 2U);
     EXPECT_EQ(
         mission::CapabilityRefusalReason("inspection-production", missing),
-        "mission inspection-production needs payload, which is not active (charger_gripper: unconfigured); "
+        "mission inspection-production needs payload, which is not active "
+        "(charger_gripper: unconfigured (get_state answer 0.0 s ago)); "
         "and perception, which is not active (mmwave: not running); see `iii system status`"
     );
 }
@@ -178,7 +181,7 @@ TEST(MissionCapabilitiesTest, StaleOrMissingAnswersCountAsNotActive)
     auto observations = AllActive(providers, now - std::chrono::seconds(10));
     EXPECT_EQ(
         mission::MissingCapabilities({"payload"}, providers, observations, now, std::chrono::seconds(6)).at(0).detail,
-        "charger_gripper: no recent answer"
+        "charger_gripper: no get_state answer for 10.0 s"
     );
 }
 
@@ -239,7 +242,166 @@ TEST(MissionCapabilitiesTest, TheMonitorReadsLifecycleStatesWithoutBlocking)
         EXPECT_EQ(missing[0].capability, "overview");
         EXPECT_EQ(missing[0].detail, "pylon_overview_provider: not running");
         EXPECT_EQ(missing[1].capability, "payload");
-        EXPECT_EQ(missing[1].detail, "charger_gripper: inactive");
+        EXPECT_EQ(missing[1].detail.rfind("charger_gripper: inactive (get_state answer ", 0), 0U) << missing[1].detail;
+    }
+    rclcpp::shutdown();
+}
+
+namespace
+{
+
+// Polls like the executor's status timer until `done` holds or `timeout`.
+template<typename Done>
+bool PollUntil(const mission::CapabilityMonitor::SharedPtr & monitor, Done done, std::chrono::seconds timeout)
+{
+    const auto deadline = Clock::now() + timeout;
+    while (Clock::now() < deadline) {
+        monitor->Poll();
+        if (done()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return false;
+}
+
+}  // namespace
+
+// The field case of 2026-12-08: the camera wrapper left ACTIVE on its own,
+// later came back. No transition event is involved: every state the gate
+// uses is a get_state answer, so a node that changes state without the
+// executor seeing an event (activated before the executor started,
+// deactivated by its own process monitor, restarted by supervision) is seen
+// within one poll period, in both directions.
+TEST(MissionCapabilitiesTest, TheGateFollowsStateChangesTheExecutorNeverSawAnEventFor)
+{
+    iii_drone_test::IsolatedInit();
+    {
+        auto camera = std::make_shared<rclcpp_lifecycle::LifecycleNode>("cable_camera_manager", "/managed_nodes");
+        auto executor_node = std::make_shared<rclcpp::Node>("capability_gate_follow_test");
+        // Activated before the executor watches it: no event will ever reach it.
+        camera->configure();
+        camera->activate();
+
+        auto monitor = mission::CapabilityMonitor::Create(
+            *executor_node,
+            mission::ParseCapabilityLifecycleNodes({"perception=/managed_nodes/cable_camera_manager"})
+        );
+        mission::CapabilityGate::Process().SetMonitor(monitor);
+
+        rclcpp::executors::MultiThreadedExecutor executor;
+        executor.add_node(camera->get_node_base_interface());
+        executor.add_node(executor_node);
+        std::thread spinner([&executor]() { executor.spin(); });
+
+        const auto refusal = []() {
+            return mission::CapabilityGate::Process().RefusalFor("powerline-approach-experimental", {"perception"});
+        };
+
+        // The startup query finds it active: the selection is accepted.
+        EXPECT_TRUE(PollUntil(monitor, [&]() { return refusal().empty(); }, std::chrono::seconds(10)));
+
+        // It deactivates on its own (the wrapper's process monitor): refused,
+        // with the state, where it came from and its age.
+        camera->deactivate();
+        EXPECT_TRUE(PollUntil(monitor, [&]() { return !refusal().empty(); }, std::chrono::seconds(10)));
+        const auto reason = refusal();
+        EXPECT_NE(
+            reason.find("needs perception, which is not active (cable_camera_manager: inactive (get_state answer "),
+            std::string::npos
+        ) << reason;
+
+        // Supervision restarts it (cleanup, configure, activate): accepted again.
+        camera->cleanup();
+        camera->configure();
+        camera->activate();
+        EXPECT_TRUE(PollUntil(monitor, [&]() { return refusal().empty(); }, std::chrono::seconds(10)));
+
+        executor.cancel();
+        spinner.join();
+        mission::CapabilityGate::Process().Clear();
+    }
+    rclcpp::shutdown();
+}
+
+// A capability node whose get_state never answers (a wedged process) counts
+// as not active, with the reason; and the monitor asks each node at most once
+// per poll period with at most one request in flight, however often Poll()
+// runs, so its cost is bounded by the number of watched nodes.
+TEST(MissionCapabilitiesTest, AnUnansweredQueryIsNotActiveAndPollingIsRateBounded)
+{
+    using GetState = lifecycle_msgs::srv::GetState;
+    iii_drone_test::IsolatedInit();
+    {
+        auto wedged = std::make_shared<rclcpp::Node>("cable_camera_manager", "/managed_nodes");
+        std::atomic<int> wedged_requests{0};
+        // Deferred response: the request is taken and never answered.
+        auto wedged_service = wedged->create_service<GetState>(
+            "/managed_nodes/cable_camera_manager/get_state",
+            [&wedged_requests](std::shared_ptr<rmw_request_id_t>, std::shared_ptr<GetState::Request>) {
+                ++wedged_requests;
+            }
+        );
+
+        auto answering = std::make_shared<rclcpp::Node>("mmwave", "/sensor/mmwave");
+        std::atomic<int> answered_requests{0};
+        auto answering_service = answering->create_service<GetState>(
+            "/sensor/mmwave/mmwave/get_state",
+            [&answered_requests](const std::shared_ptr<GetState::Request>, std::shared_ptr<GetState::Response> response) {
+                ++answered_requests;
+                response->current_state.id = State::PRIMARY_STATE_ACTIVE;
+                response->current_state.label = "active";
+            }
+        );
+
+        auto executor_node = std::make_shared<rclcpp::Node>("capability_rate_test");
+        auto monitor = mission::CapabilityMonitor::Create(
+            *executor_node,
+            mission::ParseCapabilityLifecycleNodes({
+                "perception=/managed_nodes/cable_camera_manager",
+                "perception=/sensor/mmwave/mmwave",
+            })
+        );
+
+        rclcpp::executors::MultiThreadedExecutor executor;
+        executor.add_node(wedged);
+        executor.add_node(answering);
+        executor.add_node(executor_node);
+        std::thread spinner([&executor]() { executor.spin(); });
+
+        // Wait for discovery before counting.
+        const auto discovered = Clock::now() + std::chrono::seconds(10);
+        while (answered_requests.load() == 0 && Clock::now() < discovered) {
+            monitor->Poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        ASSERT_GT(answered_requests.load(), 0);
+
+        // Poll at 20 Hz (ten times the executor's status timer) for a window.
+        const int answered_before = answered_requests.load();
+        const int wedged_before = wedged_requests.load();
+        const auto window = std::chrono::milliseconds(
+            std::chrono::duration_cast<std::chrono::milliseconds>(mission::CapabilityMonitor::kAnswerTimeout).count() +
+            1500);
+        const auto window_end = Clock::now() + window;
+        while (Clock::now() < window_end) {
+            monitor->Poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        const auto missing = monitor->Missing({"perception"});
+        executor.cancel();
+        spinner.join();
+
+        const double window_s = std::chrono::duration<double>(window).count();
+        const double period_s = std::chrono::duration<double>(mission::CapabilityMonitor::kPollPeriod).count();
+        // One request per poll period, plus one for the phase.
+        EXPECT_LE(answered_requests.load() - answered_before, static_cast<int>(window_s / period_s) + 1);
+        // The wedged node holds its one request until the answer timeout:
+        // it is asked again at most once more in the window.
+        EXPECT_LE(wedged_requests.load() - wedged_before, 2);
+
+        ASSERT_EQ(missing.size(), 1U);
+        EXPECT_EQ(missing[0].detail, "cable_camera_manager: no answer to get_state");
     }
     rclcpp::shutdown();
 }

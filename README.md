@@ -239,9 +239,10 @@ node that needs an undeclared capability (`NODE_CAPABILITIES` in
 
 Supervision runs the providing entities as optional and passes the executor
 their lifecycle nodes (`capability_lifecycle_nodes`). The executor polls their
-lifecycle states every 2 s without blocking (`CapabilityMonitor`,
-`src/mission/capabilities.cpp`) and refuses a mission whose capability is not
-active: at selection (`select_mission_catalog_entry`), in the mode executor's
+lifecycle states with get_state every 2 s without blocking (`CapabilityMonitor`,
+`src/mission/capabilities.cpp`; no transition events, so a state change it
+never saw an event for is seen within one poll) and refuses a mission whose
+capability is not active, with each node's last answer and its age: at selection (`select_mission_catalog_entry`), in the mode executor's
 activation (before arming), in the RC switch's Mission mode (it keeps holding)
 and when any mode starts its tree (it holds and switches PX4 to Hold).
 `MissionModeStatus` carries `required_capabilities`, `missing_capabilities` and

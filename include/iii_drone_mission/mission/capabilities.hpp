@@ -68,7 +68,9 @@ struct MissingCapability
  * The capabilities of `required` that are not active at `now`: a capability is
  * active while every node providing it answered ACTIVE within `max_age`. A
  * capability that no node of the profile provides (payload in HIL, where the
- * workstation simulates it) counts as active.
+ * workstation simulates it) counts as active. Each detail names the node, what
+ * its last get_state answer said and how old that answer is, or why there is
+ * no usable answer (not running, no answer, none within `max_age`).
  */
 std::vector<MissingCapability> MissingCapabilities(
     const std::vector<std::string> & required,
@@ -88,7 +90,10 @@ std::string CapabilityRefusalReason(
 /**
  * Watches the lifecycle state of the capability nodes with non-blocking
  * get_state requests. Poll() from a periodic callback; it requests each node
- * at most every kPollPeriod and never waits.
+ * at most every kPollPeriod, keeps at most one request per node in flight and
+ * never waits. The state is always a get_state answer, never a cached
+ * transition event, so a node that changes state on its own (a wrapper whose
+ * process died) is seen within one poll period.
  */
 class CapabilityMonitor : public std::enable_shared_from_this<CapabilityMonitor>
 {

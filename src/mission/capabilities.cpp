@@ -3,6 +3,7 @@
 #include <lifecycle_msgs/msg/state.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -45,6 +46,19 @@ std::map<std::string, std::vector<std::string>> ParseCapabilityLifecycleNodes(
     return providers;
 }
 
+namespace
+{
+
+std::string FormatSeconds(std::chrono::steady_clock::duration age)
+{
+    const double seconds = std::max(0.0, std::chrono::duration<double>(age).count());
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f s", seconds);
+    return text;
+}
+
+}  // namespace
+
 std::vector<MissingCapability> MissingCapabilities(
     const std::vector<std::string> & required,
     const std::map<std::string, std::vector<std::string>> & providers,
@@ -70,9 +84,12 @@ std::vector<MissingCapability> MissingCapabilities(
             } else if (!observed->second.answered) {
                 problem = "not checked yet";
             } else if (now - observed->second.answered_at > max_age) {
-                problem = "no recent answer";
+                problem = "no get_state answer for " + FormatSeconds(now - observed->second.answered_at);
             } else if (observed->second.state_id != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
-                problem = observed->second.label.empty() ? "not active" : observed->second.label;
+                // Where the state came from and how old it is: the operator
+                // compares it with `iii system status` (2026-12-08).
+                problem = (observed->second.label.empty() ? std::string("not active") : observed->second.label) +
+                    " (get_state answer " + FormatSeconds(now - observed->second.answered_at) + " ago)";
             }
             if (!problem.empty()) {
                 const auto name_start = node.find_last_of('/');
