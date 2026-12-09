@@ -63,3 +63,59 @@ TEST(CableAxisYawSettler, TreatsOppositeCableDirectionsAsSameAxis) {
     ASSERT_TRUE(settled_yaw);
     EXPECT_NEAR(std::abs(*settled_yaw), M_PI_2, 0.02);
 }
+
+// ---------------------------------------------------------------------------
+// GetGripperAlignmentYaw's corridor and camera checks (2026-12-08 15-30-16Z:
+// an 83 deg turn from a cable direction that had wandered off the corridor).
+
+#include <iii_drone_core/utils/math.hpp>
+#include <iii_drone_mission/behavior/powerline_geometry.hpp>
+#include <iii_drone_mission/mission/camera_direction_state.hpp>
+
+namespace {
+constexpr double kCorridorDeg = M_PI / 180.0;
+}  // namespace
+
+TEST(GripperAlignmentCorridorTest, LineAxisYawFromWorldOrientation)
+{
+  using iii_drone::behavior::powerline_geometry::CableAxisWorldYaw;
+  const auto q = iii_drone::math::eulToQuat(iii_drone::types::euler_angles_t(0, 0, 75.85 * kCorridorDeg));
+  const auto yaw = CableAxisWorldYaw(q);
+  ASSERT_TRUE(yaw.has_value());
+  EXPECT_NEAR(*yaw, 75.85 * kCorridorDeg, 1e-5);
+
+  iii_drone::types::quaternion_t bad = q;
+  bad(1) = std::nanf("");
+  EXPECT_FALSE(CableAxisWorldYaw(bad).has_value());
+}
+
+TEST(GripperAlignmentCorridorTest, AcceptsOnlyAxesNearTheCorridor)
+{
+  using iii_drone::behavior::powerline_geometry::CableAxisWithinCorridor;
+  const double corridor = 75.85 * kCorridorDeg;
+  const double tolerance = 0.35;
+  EXPECT_TRUE(CableAxisWithinCorridor(corridor + 10.0 * kCorridorDeg, corridor, tolerance));
+  // The other direction of the same axis.
+  EXPECT_TRUE(CableAxisWithinCorridor(corridor - M_PI + 5.0 * kCorridorDeg, corridor, tolerance));
+  // 15:33:09: the fused direction was about 83 deg off.
+  EXPECT_FALSE(CableAxisWithinCorridor(corridor + 83.0 * kCorridorDeg, corridor, tolerance));
+  EXPECT_FALSE(CableAxisWithinCorridor(std::nan(""), corridor, tolerance));
+}
+
+TEST(GripperAlignmentCorridorTest, CameraDirectionStateHoldsOnlyOnFreshUnavailable)
+{
+  iii_drone::mission::CameraDirectionState state;
+  const auto t0 = iii_drone::mission::CameraDirectionState::Clock::now();
+  EXPECT_FALSE(state.Unavailable(t0).has_value());
+
+  state.Report("unavailable: no camera line detected in the last 3.0 s", t0);
+  ASSERT_TRUE(state.Unavailable(t0 + std::chrono::seconds(1)).has_value());
+  EXPECT_FALSE(state.Unavailable(t0 + std::chrono::seconds(4)).has_value());
+
+  state.NoteHold("camera direction unavailable", t0);
+  ASSERT_TRUE(state.CurrentHold(t0 + std::chrono::seconds(2)).has_value());
+  EXPECT_FALSE(state.CurrentHold(t0 + std::chrono::seconds(6)).has_value());
+
+  state.Report("available", t0 + std::chrono::seconds(1));
+  EXPECT_FALSE(state.Unavailable(t0 + std::chrono::seconds(1)).has_value());
+}

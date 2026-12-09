@@ -55,6 +55,7 @@ PortsList PowerlineWaypointProviderActionNode::providedPorts() {
         OutputPort<int>("return_outside_boundary_index"),
         OutputPort<float>("waypoint_target_yaw"),
         OutputPort<float>("cable_facing_yaw"),
+        OutputPort<double>("corridor_axis_yaw", "World yaw of the corridor axis (pylon span, else the stored overview direction)."),
         OutputPort<int>("powerline_overview_required_line_id")
     };
 
@@ -767,6 +768,9 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
     // references. Align with the cable axis only at the final sensing position.
     setOutput("waypoint_target_yaw", static_cast<float>(start_state.yaw()));
     setOutput("cable_facing_yaw", static_cast<float>(waypoint_target_yaw));
+    setOutput("corridor_axis_yaw", std::atan2(
+        static_cast<double>(corridor_axes.direction[1]),
+        static_cast<double>(corridor_axes.direction[0])));
     setOutput("powerline_overview_required_line_id", powerline_overview_required_line_id);
     RCLCPP_INFO(
         node_->get_logger(),

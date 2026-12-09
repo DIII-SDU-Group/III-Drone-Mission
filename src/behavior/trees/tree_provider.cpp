@@ -41,6 +41,7 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
     configurator.DeclareParameter("/behavior/horizontal_clearance_m", double_t);
     configurator.DeclareParameter("/behavior/under_cable_clearance_m", double_t);
     configurator.DeclareParameter("/behavior/inside_powerline_xy_distance_threshold_m", double_t);
+    configurator.DeclareParameter("/behavior/gripper_alignment_corridor_tolerance_rad", double_t);
     configurator.DeclareParameter("/tf/drone_frame_id", string_t);
     configurator.DeclareParameter("/tf/cable_gripper_frame_id", string_t);
     configurator.DeclareParameter("/tf/world_frame_id", string_t);
@@ -107,6 +108,9 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
         ConfigurationEntry("/inspection_demo/battery_check_retry_interval_s", double_t),
         ConfigurationEntry("/inspection_demo/battery_voltage_threshold_v", double_t),
         ConfigurationEntry("/inspection_demo/battery_voltage_debounce_s", double_t),
+    });
+    configurator.CreateConfiguration("get_gripper_alignment_yaw_condition_node", {
+        ConfigurationEntry("/behavior/gripper_alignment_corridor_tolerance_rad", double_t),
     });
     configurator.CreateConfiguration("cable_charging_monitor_action_node", {
         ConfigurationEntry("/mission/bypass_battery_checks", bool_t),

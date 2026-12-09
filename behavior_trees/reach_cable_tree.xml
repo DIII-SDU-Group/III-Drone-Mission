@@ -128,6 +128,7 @@
                 return_outside_boundary_index="{@return_outside_boundary_index}"
                 waypoint_target_yaw="{waypoint_target_yaw}"
                 cable_facing_yaw="{cable_facing_yaw}"
+                corridor_axis_yaw="{@corridor_axis_yaw}"
                 powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
             />
 
@@ -290,6 +291,7 @@
                                                     settling_max_yaw_deviation_rad="0.08"
                                                     settling_min_samples="6"
                                                     target_yaw="{target_alignment_yaw}"
+                                                    corridor_axis_yaw="{@corridor_axis_yaw}"
                                                 />
                                             </Decorator>
                                         </RetryUntilSuccessful>
