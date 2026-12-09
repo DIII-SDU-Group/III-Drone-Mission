@@ -692,6 +692,49 @@ TEST_F(TreeSafety, LeaveCableNeverArmsWithoutALatchedGripper)
     EXPECT_EQ(script.ticks["gripper_command_open"], 0);
 }
 
+// D6 (arming audit): after a gripper-node restart on the cable III's arming
+// authority held arming, and PX4 may still refuse the arm for about 3 s. The
+// arm is retried within a bounded window (8 attempts, 1 s apart), each attempt
+// checking the latch again; a refusal that outlasts it stays perched.
+TEST_F(TreeSafety, LeaveCableRetriesARefusedArmWithinItsWindow)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["arm_on_cable"] = [](int count) {
+        return count <= 3 ? BT::NodeStatus::FAILURE : BT::NodeStatus::SUCCESS;
+    };
+    auto tree = ProductionTree(factory, script, "leave_cable", "LeaveCable");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(script.ticks["arm_on_cable"], 4);
+    EXPECT_EQ(script.ticks["verify_gripper_latched_at_arm_attempt"], 4);
+    EXPECT_EQ(script.ticks["cable_takeoff"], 1);
+}
+
+TEST_F(TreeSafety, LeaveCableStaysPerchedWhenTheArmIsRefusedThroughoutTheWindow)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["arm_on_cable"] = Fails;
+    auto tree = ProductionTree(factory, script, "leave_cable", "LeaveCable");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["arm_on_cable"], 8);
+    EXPECT_EQ(script.ticks["gripper_command_open"], 0);
+    EXPECT_EQ(script.ticks["pre_release_push"], 0);
+    EXPECT_TRUE(script.disarm_forced.empty());
+}
+
+TEST_F(TreeSafety, LeaveCableNeverArmsAnAttemptWhoseLatchIsLost)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    // Latched before the first attempt, then lost: no attempt arms.
+    script.outcome["verify_gripper_latched_at_arm_attempt"] = Fails;
+    auto tree = ProductionTree(factory, script, "leave_cable", "LeaveCable");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["arm_on_cable"], 0);
+    EXPECT_EQ(script.ticks["gripper_command_open"], 0);
+}
+
 // Failed push / closed gate: the gripper stays closed, PX4 Land on the
 // cable, at most a non-forced disarm with the gripper latched.
 TEST_F(TreeSafety, LeaveCableFailedPushStaysClosedAndLandsOnTheCable)

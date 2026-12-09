@@ -32,13 +32,28 @@
                 </Decorator>
             </RetryUntilSuccessful>
 
-            <RetryUntilSuccessful name="arm_on_cable_retry" num_attempts="5">
+            <!-- PX4 may refuse this arm for a few seconds although nothing
+                 is wrong: III's arming authority held arming while the
+                 charger/gripper node restarted on the cable (a lifecycle
+                 command), and PX4 keeps its last answer until it asks the
+                 authority again, every 3 s (arming audit D6). So the arm is
+                 retried once a second for a bounded window of about 8 s, two
+                 of PX4's arming-check periods and margin; each attempt
+                 checks the latch again. A refusal that outlasts it stays
+                 perched: the tree fails before anything opens. -->
+            <RetryUntilSuccessful name="arm_on_cable_retry" num_attempts="8">
                 <Delay name="delay_arm_on_cable" delay_msec="1000">
-                    <Action 
-                        ID="ModeExecutorAction" 
-                        name="arm_on_cable" 
-                        action_request_type="3"
-                    />
+                    <Sequence name="arm_on_cable_attempt">
+                        <Condition
+                            ID="VerifyGripperClosed"
+                            name="verify_gripper_latched_at_arm_attempt"
+                        />
+                        <Action 
+                            ID="ModeExecutorAction" 
+                            name="arm_on_cable" 
+                            action_request_type="3"
+                        />
+                    </Sequence>
                 </Delay>
             </RetryUntilSuccessful>
 
