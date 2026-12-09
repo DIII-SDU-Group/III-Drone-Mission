@@ -65,11 +65,21 @@ MissionExecutor::MissionExecutor(
         sub_opts
     );
 
-    // Tree provider
+    // Tree provider. Its node ignores global arguments (the executor's remaps
+    // would rename it), so it gets the executor's managed parameter overrides
+    // (the profile parameter file's values) explicitly.
+    std::vector<rclcpp::Parameter> managed_parameter_overrides;
+    for (const auto & [name, value] :
+         node->get_node_parameters_interface()->get_parameter_overrides()) {
+        if (!name.empty() && name.front() == '/') {
+            managed_parameter_overrides.emplace_back(name, value);
+        }
+    }
     tree_provider_ = std::make_shared<iii_drone::behavior::TreeProvider>(
         tf_buffer_,
         mission_specification_,
-        runtime_intent_buffer_
+        runtime_intent_buffer_,
+        managed_parameter_overrides
     );
 
     executor_.add_node(tree_provider_);
