@@ -4,10 +4,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -152,6 +154,14 @@ private:
 class OverviewProviderNodeTest : public ::testing::Test {
 protected:
     void SetUp() override {
+        // The providers look for a pre-v3 overview under $CONFIG_BASE_DIR/overviews.
+        // A private, empty root per test: never the workspace's living
+        // configuration, which the devcontainer shell exports.
+        if (const char * previous = std::getenv("CONFIG_BASE_DIR"); previous != nullptr) {
+            previous_config_base_ = previous;
+        }
+        config_base_ = freshDirectory("config_base");
+        ::setenv("CONFIG_BASE_DIR", config_base_.c_str(), 1);
         iii_drone_test::IsolatedInit();
         client_node_ = std::make_shared<rclcpp::Node>("overview_provider_test_client");
         px4_ = std::make_unique<FakePx4>(client_node_);
@@ -162,6 +172,11 @@ protected:
         px4_.reset();
         client_node_.reset();
         rclcpp::shutdown();
+        if (previous_config_base_.has_value()) {
+            ::setenv("CONFIG_BASE_DIR", previous_config_base_->c_str(), 1);
+        } else {
+            ::unsetenv("CONFIG_BASE_DIR");
+        }
     }
 
     rclcpp::NodeOptions options(const std::string & profile, const std::filesystem::path & file) {
@@ -218,6 +233,8 @@ protected:
         return future.get();
     }
 
+    std::filesystem::path config_base_;
+    std::optional<std::string> previous_config_base_;
     rclcpp::Node::SharedPtr client_node_;
     std::unique_ptr<FakePx4> px4_;
     std::shared_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
@@ -581,4 +598,22 @@ TEST_F(OverviewProviderNodeTest, RealProfilePylonCaptureNeedsRtkAndRefusesTypedC
     EXPECT_FLOAT_EQ(captured->capture.gnss_eph, 0.014F);
     EXPECT_EQ(captured->capture.profile, "real");
     EXPECT_TRUE(std::filesystem::exists(file));
+}
+
+TEST_F(OverviewProviderNodeTest, PreV3OverviewIsLookedForOnlyInTheConfiguredRoot) {
+    // The fixture's private root holds the configuration; a pre-v3 pylon file
+    // there is reported, and its path is the private one.
+    ASSERT_EQ(og::overviewRootDirectory(), config_base_ / "overviews");
+    const auto legacy = og::legacyOverviewFile("pylon_overview.yaml");
+    std::filesystem::create_directories(legacy.parent_path());
+    std::ofstream(legacy) << "pylons: []\n";
+
+    const auto directory = freshDirectory("pylons_legacy");
+    auto provider = start<PylonOverviewProviderNode>("sim", directory / "pylon_overview.yaml");
+    std::this_thread::sleep_for(300ms);
+    auto overview = call<GetPylons>(kGetPylons);
+    ASSERT_TRUE(overview);
+    EXPECT_FALSE(overview->valid);
+    EXPECT_NE(overview->message.find("pre-v3 format at " + legacy.string()), std::string::npos)
+        << overview->message;
 }
