@@ -175,6 +175,9 @@ void ArmingAuthority::onHold(
     } else {
         response->accepted = false;
         response->message = "unknown op " + std::to_string(request->op) + " (OP_HOLD 0, OP_RELEASE 1)";
+        RCLCPP_WARN(
+            node_->get_logger(), "Arming authority: refused a request of '%s' with unknown op %u",
+            request->owner.c_str(), static_cast<unsigned>(request->op));
     }
     response->px4_registered = px4Registered();
     publishStatus();

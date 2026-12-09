@@ -242,7 +242,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
             if (px4_frame_.onLocalPosition(*msg, std::chrono::steady_clock::now())) {
                 std::string reason;
                 const auto origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
-                RCLCPP_WARN(
+                RCLCPP_WARN(  // log: edge (the PX4 origin changed)
                     get_logger(),
                     "PylonOverviewProviderNode: PX4 origin is now %s; stored endpoints are projected into it on every read",
                     origin.has_value() ? origin->describe().c_str() : reason.c_str()
@@ -348,7 +348,11 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
     const rclcpp_lifecycle::State & state
 )
 {
-    RCLCPP_FATAL(get_logger(), "PylonOverviewProviderNode::on_error(): Lifecycle transition failed.");
+    // ERROR, not FATAL: the process lives on (FATAL is for a process end).
+    RCLCPP_ERROR(
+        get_logger(),
+        "PylonOverviewProviderNode: lifecycle error from state %s; see the preceding error",
+        state.label().c_str());
     return rclcpp_lifecycle::LifecycleNode::on_error(state);
 }
 
@@ -435,6 +439,7 @@ bool PylonOverviewProviderNode::commitLocked(
     return true;
 }
 
+// log: per-request
 void PylonOverviewProviderNode::storePylonOverviewCallback(
     const std::shared_ptr<rmw_request_id_t> request_header,
     const std::shared_ptr<iii_drone_interfaces::srv::StorePylonOverview::Request> request,
@@ -511,6 +516,7 @@ void PylonOverviewProviderNode::storePylonOverviewCallback(
     );
 }
 
+// log: per-request
 void PylonOverviewProviderNode::captureCurrentPylonCallback(
     const std::shared_ptr<rmw_request_id_t> request_header,
     const std::shared_ptr<iii_drone_interfaces::srv::CaptureCurrentPylon::Request> request,
@@ -653,6 +659,7 @@ void PylonOverviewProviderNode::getPylonOverviewCallback(
     response->captures = projected.captures;
 }
 
+// log: per-request
 void PylonOverviewProviderNode::clearPylonOverviewCallback(
     const std::shared_ptr<rmw_request_id_t> request_header,
     const std::shared_ptr<iii_drone_interfaces::srv::ClearPylonOverview::Request> request,

@@ -96,7 +96,7 @@ NodeStatus WaitForPX4AirborneActionNode::onRunning() {
     if (airborne) {
         if (!airborne_since_) airborne_since_ = now;
         if ((now - *airborne_since_).seconds() >= hold_s_) {
-            RCLCPP_INFO(
+            RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
                 node_->get_logger(),
                 "WaitForPX4AirborneActionNode::onRunning(): %s: PX4 airborne with thrust %.3f for %.2f s.",
                 name().c_str(), -setpoint->message.thrust[2], (now - *airborne_since_).seconds()
@@ -126,9 +126,9 @@ NodeStatus WaitForPX4AirborneActionNode::onRunning() {
             );
         }
         if (probe_) {
-            RCLCPP_INFO(node_->get_logger(), "WaitForPX4AirborneActionNode::onRunning(): %s", report);
+            RCLCPP_INFO(node_->get_logger(), "WaitForPX4AirborneActionNode::onRunning(): %s", report);  // log: once-per-goal (returns FAILURE)
         } else {
-            RCLCPP_ERROR(node_->get_logger(), "WaitForPX4AirborneActionNode::onRunning(): %s", report);
+            RCLCPP_ERROR(node_->get_logger(), "WaitForPX4AirborneActionNode::onRunning(): %s", report);  // log: once-per-goal (returns FAILURE)
         }
         return NodeStatus::FAILURE;
     }

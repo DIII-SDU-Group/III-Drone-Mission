@@ -142,12 +142,29 @@ CapabilityMonitor::CapabilityMonitor(
             watched_.emplace(node, std::move(watched));
         }
     }
+    for (auto & [node, watched] : watched_) {
+        watched.capabilities = capabilitiesOf(node);
+    }
+}
+
+std::string CapabilityMonitor::capabilitiesOf(const std::string & node) const
+{
+    std::string names;
+    for (const auto & [capability, nodes] : providers_) {
+        if (std::find(nodes.begin(), nodes.end(), node) != nodes.end()) {
+            names += (names.empty() ? "" : ",") + capability;
+        }
+    }
+    return names.empty() ? "?" : names;
 }
 
 void CapabilityMonitor::Poll()
 {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!first_poll_) {
+        first_poll_ = now;
+    }
     for (auto & [node, watched] : watched_) {
         auto & observation = observations_[node];
         if (watched.pending) {
@@ -156,16 +173,44 @@ void CapabilityMonitor::Poll()
             }
             watched.client->remove_pending_request(watched.pending_id);
             watched.pending = false;
+            if (observation.problem != "no answer to get_state") {  // log: edge problem
+                RCLCPP_WARN(
+                    logger_, "capability %s: %s did not answer get_state within %lld s",
+                    watched.capabilities.c_str(), node.c_str(),
+                    static_cast<long long>(kAnswerTimeout.count()));
+            }
             observation.answered = false;
             observation.problem = "no answer to get_state";
         }
         if (!watched.client->service_is_ready()) {
-            if (observation.problem.empty() || observation.answered) {
-                RCLCPP_WARN(logger_, "Capability node %s has no lifecycle service (not running)", node.c_str());
+            if (!watched.seen) {
+                // Discovery may not have found it yet (field: 5-7 such lines
+                // at every start): DEBUG, then once INFO after the grace.
+                if (!watched.unseen_reported && now - *first_poll_ >= kStartGrace) {
+                    watched.unseen_reported = true;
+                    RCLCPP_INFO(  // log: edge unseen_reported
+                        logger_, "capability %s: %s has not started (no lifecycle service after %lld s)",
+                        watched.capabilities.c_str(), node.c_str(),
+                        static_cast<long long>(kStartGrace.count()));
+                } else if (observation.problem.empty()) {
+                    RCLCPP_DEBUG(logger_, "capability %s: %s has no lifecycle service yet",
+                        watched.capabilities.c_str(), node.c_str());
+                }
+            } else if (observation.problem != "not running") {
+                RCLCPP_WARN(  // log: edge problem
+                    logger_, "capability %s: %s is not running (no lifecycle service)",
+                    watched.capabilities.c_str(), node.c_str());
             }
             observation.answered = false;
             observation.problem = "not running";
             continue;
+        }
+        if (!watched.seen) {
+            watched.seen = true;
+            if (watched.unseen_reported) {
+                RCLCPP_INFO(  // log: edge seen
+                    logger_, "capability %s: %s started", watched.capabilities.c_str(), node.c_str());
+            }
         }
         if (observation.answered && now - observation.answered_at < kPollPeriod) {
             continue;
@@ -182,7 +227,8 @@ void CapabilityMonitor::Poll()
                 }
                 try {
                     self->onAnswer(name, answer.get()->current_state);
-                } catch (const std::exception &) {
+                } catch (const std::exception & error) {
+                    self->onAnswerFailed(name, error.what());
                 }
             }
         );
@@ -208,9 +254,24 @@ void CapabilityMonitor::onAnswer(const std::string & node, const lifecycle_msgs:
         watched->second.pending = false;
     }
     const bool active = state.id == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE;
+    const std::string capabilities = watched != watched_.end() ? watched->second.capabilities : "?";
+    // A normal operator stop takes every capability node out of ACTIVE: INFO.
+    // A mission that needs a missing capability is refused with a WARN.
     if (was_active && !active) {
-        RCLCPP_WARN(logger_, "Capability node %s left ACTIVE (now %s)", node.c_str(), state.label.c_str());
+        RCLCPP_INFO(  // log: edge was_active
+            logger_, "capability %s: %s left ACTIVE (now %s)",
+            capabilities.c_str(), node.c_str(), state.label.c_str());
+    } else if (active && !was_active) {
+        RCLCPP_INFO(  // log: edge was_active
+            logger_, "capability %s: %s is ACTIVE", capabilities.c_str(), node.c_str());
     }
+}
+
+void CapabilityMonitor::onAnswerFailed(const std::string & node, const std::string & what)
+{
+    RCLCPP_WARN_THROTTLE(
+        logger_, steady_clock_, 10000,
+        "capability monitor: get_state answer of %s failed: %s", node.c_str(), what.c_str());
 }
 
 std::vector<MissingCapability> CapabilityMonitor::Missing(const std::vector<std::string> & required) const

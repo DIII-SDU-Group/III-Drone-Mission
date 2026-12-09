@@ -137,6 +137,9 @@ namespace powerline_overview_provider_node {
 
         // The stored overview (WGS84) and how it got here. Guarded by overview_mutex_.
         mutable std::mutex overview_mutex_;
+        // The getter's last "no overview" reason (logged when it changes).
+        std::mutex get_reason_mutex_;
+        std::string last_get_reason_;
         std::optional<overview_gnss::StoredPowerlineOverview> stored_;
         std::string overview_source_ = "none";
         bool persistence_file_present_ = false;

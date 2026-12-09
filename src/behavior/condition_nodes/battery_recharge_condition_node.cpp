@@ -198,7 +198,7 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
         return NodeStatus::FAILURE;
     }
 
-    RCLCPP_INFO(
+    RCLCPP_INFO(  // log: once-per-goal (the recharge starts)
         node_->get_logger(),
         "ShouldRechargeBatteryLowConditionNode::tick(): Battery low %.2f V below %.2f V for %.2f s",
         voltage->message.data,
@@ -209,7 +209,7 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
         // The recharge it was armed for starts now; the inspection resumes
         // on the real voltage.
         injector.Spend(iii_drone::mission::FaultKind::BatteryVoltageLow);
-        RCLCPP_WARN(node_->get_logger(), "FAULT INJECTION battery_voltage_low: recharge triggered, fault spent");
+        RCLCPP_WARN(node_->get_logger(), "FAULT INJECTION battery_voltage_low: recharge triggered, fault spent");  // log: once (the injected fault is spent)
     }
     return NodeStatus::SUCCESS;
 }

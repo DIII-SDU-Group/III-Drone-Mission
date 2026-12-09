@@ -102,6 +102,7 @@ BT::PortsList OffsetFromOriginActionNode::providedPorts()
     };
 }
 
+// log: once-per-goal
 BT::NodeStatus OffsetFromOriginActionNode::tick()
 {
     const auto origin = getInput<point_t>("origin");
@@ -139,6 +140,7 @@ BT::PortsList OffsetPathFromOriginActionNode::providedPorts()
     };
 }
 
+// log: once-per-goal
 BT::NodeStatus OffsetPathFromOriginActionNode::tick()
 {
     const auto origin = getInput<point_t>("origin");

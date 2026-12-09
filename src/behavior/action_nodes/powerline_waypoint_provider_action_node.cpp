@@ -105,6 +105,7 @@ double PowerlineWaypointProviderActionNode::minimumWaypointZ() const {
     return ground_altitude_estimate + minimum_target_altitude + mission_waypoint_margin;
 }
 
+// log: once-per-goal (a SyncActionNode: one route per execution)
 NodeStatus PowerlineWaypointProviderActionNode::tick() {
 
     // Get the stored powerline.
@@ -638,7 +639,7 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
         }
         for (size_t i = 0; i < queue->size(); ++i) {
             const auto & point = queue->at(i);
-            RCLCPP_INFO(
+            RCLCPP_DEBUG(
                 node_->get_logger(),
                 "PowerlineWaypointProviderActionNode::tick(): %s[%lu]=[%.3f, %.3f, %.3f]",
                 label,

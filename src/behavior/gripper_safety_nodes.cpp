@@ -68,7 +68,7 @@ NodeStatus VerifyGripperCommandedConditionNode::tick() {
     } else if (command_name == "open") {
         command = GripperCommandState::COMMAND_OPEN;
     } else {
-        RCLCPP_ERROR(
+        RCLCPP_ERROR(  // log: once-per-goal (returns FAILURE)
             node_->get_logger(),
             "VerifyGripperCommandedConditionNode::tick(): %s: command must be close or open, got '%s'",
             name().c_str(), command_name.c_str());
@@ -78,7 +78,7 @@ NodeStatus VerifyGripperCommandedConditionNode::tick() {
     const rclcpp::Time now = node_->get_clock()->now();
     const std::string reason = refusal(now, command);
     if (reason.empty()) {
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
             node_->get_logger(),
             "VerifyGripperCommandedConditionNode::tick(): %s: the charger/gripper node commands %s.",
             name().c_str(), CommandName(command));
@@ -86,7 +86,7 @@ NodeStatus VerifyGripperCommandedConditionNode::tick() {
         return NodeStatus::SUCCESS;
     }
     if (LogDue(last_failure_log_, now)) {
-        RCLCPP_WARN(
+        RCLCPP_WARN(  // log: once-per-goal (returns FAILURE)
             node_->get_logger(),
             "VerifyGripperCommandedConditionNode::tick(): %s: gripper %s not verified: %s",
             name().c_str(), CommandName(command), reason.c_str());
@@ -160,7 +160,7 @@ NodeStatus CableReleaseGateActionNode::onRunning() {
     if (refusal.empty()) {
         if (!ready_since_) ready_since_ = now;
         if ((now - *ready_since_).seconds() >= hold_s_) {
-            RCLCPP_INFO(
+            RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
                 node_->get_logger(),
                 "CableReleaseGateActionNode::onRunning(): %s: release permitted: PX4 armed and airborne for "
                 "%.2f s, thrust %.3f >= %.3f (%.2f x hover %.3f), %.1f s since takeoff.",
@@ -175,7 +175,7 @@ NodeStatus CableReleaseGateActionNode::onRunning() {
     }
 
     if ((now - start_time_).seconds() > timeout_s_) {
-        RCLCPP_ERROR(
+        RCLCPP_ERROR(  // log: once-per-goal (returns FAILURE)
             node_->get_logger(),
             "CableReleaseGateActionNode::onRunning(): %s: the gripper may not open: release conditions not "
             "held within %.1f s: %s",
@@ -237,7 +237,7 @@ NodeStatus GuardCableReleaseDecorator::tick() {
     getInput("takeoff_state", takeoff_state);
     if (!released_ && TakeoffAccepted(takeoff_state)) {
         released_ = true;
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: edge released_
             node_->get_logger(),
             "GuardCableReleaseDecorator::tick(): %s: CableTakeoff accepted (%s): the release guard ends.",
             name().c_str(), takeoff_state.c_str());
@@ -256,7 +256,7 @@ NodeStatus GuardCableReleaseDecorator::tick() {
             // Fault injection (fault-* missions only): as if PX4's thrust
             // dropped after the gripper opened.
             violation = "FAULT INJECTION release_thrust_drop: PX4 thrust reported below the release fraction";
-            RCLCPP_WARN(node_->get_logger(), "%s: %s", name().c_str(), violation.c_str());
+            RCLCPP_WARN(node_->get_logger(), "%s: %s", name().c_str(), violation.c_str());  // log: once (the injected fault is spent)
             hold_ms = 0;
         } else {
             violation = ReleaseGuardViolation(px4_.snapshot(), now, fraction);
@@ -267,7 +267,7 @@ NodeStatus GuardCableReleaseDecorator::tick() {
         } else {
             if (!violation_since_) violation_since_ = now;
             if ((now - *violation_since_).seconds() * 1000.0 >= hold_ms) {
-                RCLCPP_ERROR(
+                RCLCPP_ERROR(  // log: once-per-goal (halts the take-off)
                     node_->get_logger(),
                     "GuardCableReleaseDecorator::tick(): %s: the gripper is open and CableTakeoff is not accepted, "
                     "but the vehicle is no longer safely in flight: %s. Halting the take-off; the tree re-closes "
@@ -288,7 +288,7 @@ NodeStatus GuardCableReleaseDecorator::tick() {
     getInput("takeoff_state", takeoff_state);
     if (!released_ && TakeoffAccepted(takeoff_state)) {
         released_ = true;
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: edge released_
             node_->get_logger(),
             "GuardCableReleaseDecorator::tick(): %s: CableTakeoff accepted (%s): the release guard ends.",
             name().c_str(), takeoff_state.c_str());
@@ -331,7 +331,7 @@ NodeStatus GripperUnlatchedInFlightConditionNode::tick() {
     getInput("min_open_s", min_open_s);
     getInput("hover_thrust_fraction", fraction);
     if (!(min_open_s >= 2.0 * kBoardPeriodS) || !(fraction >= kReleaseHoverThrustFraction)) {
-        RCLCPP_ERROR(
+        RCLCPP_ERROR(  // log: once-per-goal (returns FAILURE)
             node_->get_logger(),
             "GripperUnlatchedInFlightConditionNode::tick(): %s: need min_open_s >= %.1f and "
             "hover_thrust_fraction >= %.2f, got %.2f and %.2f",
@@ -348,7 +348,7 @@ NodeStatus GripperUnlatchedInFlightConditionNode::tick() {
         reason = InFlightWithThrustRefusal(px4_.snapshot(), now, fraction);
     }
     if (reason.empty()) {
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
             node_->get_logger(),
             "GripperUnlatchedInFlightConditionNode::tick(): %s: gripper not latched (%s) and the vehicle is in "
             "flight with thrust.",
@@ -356,7 +356,7 @@ NodeStatus GripperUnlatchedInFlightConditionNode::tick() {
         return NodeStatus::SUCCESS;
     }
     if (LogDue(last_failure_log_, now)) {
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: throttled by LogDue
             node_->get_logger(),
             "GripperUnlatchedInFlightConditionNode::tick(): %s: the gripper may not be disarmed (opened): %s",
             name().c_str(), reason.c_str());

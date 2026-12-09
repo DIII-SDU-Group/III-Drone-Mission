@@ -8,6 +8,7 @@
 // Std:
 
 #include <chrono>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -190,6 +191,14 @@ namespace behavior {
         iii_drone::utils::Atomic<bool> started_ = false;
         uint64_t execution_generation_ = 0;
         std::vector<BT::TreeNode::StatusChangeSubscriber> status_subscribers_;
+
+        // Leaf failures of the running tree: the last one (for the finish
+        // line) and when each node UID was last logged (one line per 2 s).
+        std::mutex leaf_failure_mutex_;
+        std::map<uint16_t, std::chrono::steady_clock::time_point> leaf_failure_logged_;
+        std::string last_failed_leaf_;
+
+        void onLeafStatus(const BT::TreeNode & node, BT::NodeStatus new_status);
 
         void execute();
 

@@ -38,6 +38,7 @@ PortsList TargetProvider::providedPorts() {
 
 }
 
+// log: once-per-goal (one target per maneuver)
 NodeStatus TargetProvider::tick() {
 
     target_provider_mode_t mode;
@@ -45,10 +46,10 @@ NodeStatus TargetProvider::tick() {
 
     switch(mode) {
         case TARGET_PROVIDER_MODE_FLY_TO_CABLE:
-            RCLCPP_INFO(node_->get_logger(), "TargetProvider::tick(): Providing fly to object target");
+            RCLCPP_DEBUG(node_->get_logger(), "TargetProvider::tick(): Providing fly to object target");
             break;
         case TARGET_PROVIDER_MODE_HOVER_BY_CABLE:
-            RCLCPP_INFO(node_->get_logger(), "TargetProvider::tick(): Providing hover by object target");
+            RCLCPP_DEBUG(node_->get_logger(), "TargetProvider::tick(): Providing hover by object target");
             break;
         default:
             RCLCPP_ERROR(node_->get_logger(), "TargetProvider::tick(): Invalid mode %d", mode);

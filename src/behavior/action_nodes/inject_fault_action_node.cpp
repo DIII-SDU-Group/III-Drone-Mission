@@ -44,6 +44,7 @@ rclcpp::Logger InjectFaultActionNode::logger() const {
     return node_ ? node_->get_logger() : rclcpp::get_logger("fault_injection");
 }
 
+// log: once-per-goal
 NodeStatus InjectFaultActionNode::tick() {
     std::string fault_name;
     std::string mode;

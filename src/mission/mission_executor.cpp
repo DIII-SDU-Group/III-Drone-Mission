@@ -210,8 +210,9 @@ void MissionExecutor::Start(
     RCLCPP_DEBUG(node_->get_logger(), "MissionExecutor::Start(): Registering mode executor.");
 
     if (!generic_mode_executor_->doRegister()) {
-        RCLCPP_FATAL(node_->get_logger(), "MissionExecutor::Start(): Mode executor registration failed.");
-        throw std::runtime_error("MissionExecutor::Start(): Mode executor registration failed.");
+        RCLCPP_ERROR(node_->get_logger(), "MissionExecutor::Start(): PX4 did not register the mode executor: "
+            "is PX4 running and its uXRCE-DDS link up? The mission cannot start");
+        throw std::runtime_error("MissionExecutor::Start(): PX4 did not register the mode executor (is the PX4 link up?)");
     }
 
     RCLCPP_DEBUG(node_->get_logger(), "MissionExecutor::Start(): Registering modes.");

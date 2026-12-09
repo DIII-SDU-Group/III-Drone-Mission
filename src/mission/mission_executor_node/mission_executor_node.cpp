@@ -604,7 +604,11 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
 rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn MissionExecutorNode::on_error(
     const rclcpp_lifecycle::State & state
 ) {
-    RCLCPP_FATAL(get_logger(), "MissionExecutorNode::on_error(): Lifecycle transition failed.");
+    // ERROR, not FATAL: the process lives on (FATAL is for a process end).
+    RCLCPP_ERROR(
+        get_logger(),
+        "MissionExecutorNode: lifecycle error from state %s; see the preceding error",
+        state.label().c_str());
     cleanup();
     publishMissionModeStatus();
 
@@ -620,6 +624,7 @@ void MissionExecutorNode::getMissionCatalogService(
     if (mission_catalog_ == nullptr) {
         response->success = false;
         response->message = "installed mission catalog is not initialized";
+        RCLCPP_WARN(get_logger(), "MissionExecutorNode: mission catalog listing failed: %s", response->message.c_str());
         return;
     }
     try {
@@ -632,6 +637,7 @@ void MissionExecutorNode::getMissionCatalogService(
     } catch (const std::exception & exception) {
         response->success = false;
         response->message = exception.what();
+        RCLCPP_WARN(get_logger(), "MissionExecutorNode: mission catalog listing failed: %s", response->message.c_str());
     }
 }
 
@@ -703,11 +709,7 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
         rememberSelectionRefusal(message);
         publish_active_identity();
         publishMissionModeStatus();
-        RCLCPP_WARN(
-            get_logger(),
-            "MissionExecutorNode::selectMissionCatalogEntryService(): %s",
-            message.c_str()
-        );
+        RCLCPP_WARN(get_logger(), "MissionExecutorNode: mission selection refused: %s", message.c_str());
     };
 
     if (get_current_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
@@ -807,7 +809,8 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
     std::vector<std::string> warnings;
     if (selected_entry->experimental()) {
         warnings.push_back(selected_entry->experimental_warning);
-        RCLCPP_WARN(
+        // The operator chose it; the warning is in the response: INFO here.
+        RCLCPP_INFO(
             get_logger(),
             "EXPERIMENTAL mission catalog entry selected: %s: %s",
             selected_entry->id.c_str(),
@@ -848,11 +851,7 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
     response->warning = warning;
     publish_active_identity();
     publishMissionModeStatus();
-    RCLCPP_INFO(
-        get_logger(),
-        "MissionExecutorNode::selectMissionCatalogEntryService(): %s",
-        response->message.c_str()
-    );
+    RCLCPP_INFO(get_logger(), "MissionExecutorNode: mission selected: %s", response->message.c_str());
 }
 
 void MissionExecutorNode::cleanup() {
