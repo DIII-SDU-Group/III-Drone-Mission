@@ -44,6 +44,11 @@
 
 #include <iii_drone_mission/mission/mission_executor.hpp>
 #include <iii_drone_mission/mission/capabilities.hpp>
+#include <iii_drone_mission/mission/mission_selection.hpp>
+#include <iii_drone_mission/arming/arming_hold_client.hpp>
+
+#include <px4_msgs/msg/vehicle_land_detected.hpp>
+#include <px4_msgs/msg/vehicle_status.hpp>
 
 #include <iii_drone_mission/px4/modes/maneuver_mode.hpp>
 
@@ -118,6 +123,29 @@ namespace mission {
         std::string active_catalog_id_;
         bool temporary_override_ = false;
         uint64_t lifecycle_activation_generation_ = 0;
+
+        // The persisted mission selection (mission_selection.hpp): where it
+        // came from, why it fell back or was not stored, and the last refusal.
+        std::unique_ptr<MissionSelectionStore> selection_store_;
+        std::string selection_source_ = "default";
+        std::string selection_note_;
+        bool selection_persisted_ = true;
+        std::string last_selection_refusal_;
+        rclcpp::Time last_selection_refusal_stamp_{0, 0, RCL_SYSTEM_TIME};
+        void restoreStoredSelection();
+        void rememberSelectionRefusal(const std::string & refusal);
+
+        // Selection holds arming at III's arming authority while it is
+        // applied, and is refused while PX4 reports the vehicle armed or in
+        // the air (docs/arming-hold-audit, D3).
+        static constexpr const char * kSelectionHoldOwner = "mission_executor/mission_selection";
+        std::unique_ptr<iii_drone::arming::ArmingHoldClient> arming_hold_client_;
+        rclcpp::CallbackGroup::SharedPtr selection_vehicle_cb_group_;
+        rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr selection_vehicle_status_sub_;
+        rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr selection_land_detected_sub_;
+        mutable std::mutex selection_vehicle_mutex_;
+        SelectionVehicleEvidence selection_vehicle_;
+        rclcpp::Clock selection_steady_clock_{RCL_STEADY_TIME};
 
         void getMissionCatalogService(
             const std::shared_ptr<iii_drone_interfaces::srv::GetMissionCatalog::Request> request,

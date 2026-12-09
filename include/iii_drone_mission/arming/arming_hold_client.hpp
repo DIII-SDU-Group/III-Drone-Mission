@@ -1,0 +1,148 @@
+#pragma once
+
+/*****************************************************************************/
+// Includes
+/*****************************************************************************/
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <rclcpp/rclcpp.hpp>
+
+#include <iii_drone_interfaces/srv/set_arming_hold.hpp>
+
+/*****************************************************************************/
+// Classes:
+/*****************************************************************************/
+
+namespace iii_drone {
+namespace arming {
+
+    /**
+     * @brief A C++ owner's holds at III's arming authority
+     * (docs/runtime-launch-and-node-graph.md, "Arming authority").
+     *
+     * The same pattern as the system daemon's and the Runtime API's Python
+     * clients: Hold() places a hold with a ttl (default 10 s) and the client
+     * refreshes it every 3 s on its own thread until Release(); a dead owner
+     * therefore blocks arming for at most the ttl. The client runs its own
+     * node on its own single-threaded executor, never on the owner's
+     * executor, so a service callback of the owner may hold and wait for the
+     * authority's answer.
+     *
+     * Holds are best effort: when the authority does not answer (III not
+     * booted, a restart) Hold() says so after reply_timeout and the hold is
+     * sent again at every refresh until it is released.
+     */
+    class ArmingHoldClient final {
+
+    public:
+        static constexpr const char * kHoldService = "/arming_authority/hold";
+
+        struct Options {
+            std::string hold_service = kHoldService;
+            // The ttl asked for; the authority cuts it to its maximum.
+            double ttl_s = 10.0;
+            std::chrono::milliseconds refresh{3000};
+            // How long Hold() waits for the authority's answer.
+            std::chrono::milliseconds reply_timeout{1500};
+            std::chrono::milliseconds poll{50};
+        };
+
+        /**
+         * @brief The authority's answer to a hold (accepted false: refused, or no answer).
+         */
+        struct Placement {
+            bool accepted = false;
+            bool answered = false;
+            std::string message;
+            double ttl_s = 0.0;
+            bool px4_registered = false;
+        };
+
+        ArmingHoldClient(const std::string & node_name, const std::string & node_namespace);
+        ArmingHoldClient(const std::string & node_name, const std::string & node_namespace, Options options);
+        ~ArmingHoldClient();
+
+        ArmingHoldClient(const ArmingHoldClient &) = delete;
+        ArmingHoldClient & operator=(const ArmingHoldClient &) = delete;
+
+        /**
+         * @brief Hold arming for owner with reason; refreshed until Release(owner).
+         *
+         * Waits at most reply_timeout for the authority's answer.
+         */
+        Placement Hold(const std::string & owner, const std::string & reason);
+
+        /**
+         * @brief Releases the owner's hold (sent at once; never waits).
+         */
+        void Release(const std::string & owner);
+
+        /**
+         * @brief The owners this client holds for.
+         */
+        std::vector<std::string> Held() const;
+
+        /**
+         * @brief Holds for its lifetime (RAII); released when it goes out of scope.
+         */
+        class Scoped final {
+        public:
+            Scoped(ArmingHoldClient & client, const std::string & owner, const std::string & reason)
+                : client_(client), owner_(owner), placement_(client.Hold(owner, reason)) {}
+            ~Scoped() { client_.Release(owner_); }
+            Scoped(const Scoped &) = delete;
+            Scoped & operator=(const Scoped &) = delete;
+            const Placement & placement() const { return placement_; }
+        private:
+            ArmingHoldClient & client_;
+            std::string owner_;
+            Placement placement_;
+        };
+
+    private:
+        using SetArmingHold = iii_drone_interfaces::srv::SetArmingHold;
+        using Clock = std::chrono::steady_clock;
+
+        struct Wanted {
+            std::string reason;
+            Clock::time_point sent_at{};
+            bool sent = false;
+        };
+
+        // One answer Hold() waits for.
+        struct Waiter {
+            std::mutex mutex;
+            std::condition_variable done;
+            bool ready = false;
+            Placement placement;
+        };
+
+        void run();
+        void sendHold(const std::string & owner, const std::string & reason, std::shared_ptr<Waiter> waiter);
+        void sendRelease(const std::string & owner);
+
+        Options options_;
+        rclcpp::Node::SharedPtr node_;
+        rclcpp::Client<SetArmingHold>::SharedPtr client_;
+        rclcpp::executors::SingleThreadedExecutor::SharedPtr executor_;
+
+        mutable std::mutex mutex_;
+        std::map<std::string, Wanted> wanted_;
+        std::vector<std::string> releases_;
+
+        std::atomic<bool> running_{false};
+        std::thread thread_;
+
+    };
+
+} // namespace arming
+} // namespace iii_drone

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
 
 #include <lifecycle_msgs/msg/state.hpp>
@@ -233,6 +234,38 @@ MissionExecutorNode::MissionExecutorNode(
         CapabilityGate::Process().SetMonitor(capability_monitor_);
     }
 
+    // Mission selection refuses while PX4 reports the vehicle armed or in the
+    // air, and holds arming while it is applied (selectMissionCatalogEntryService).
+    selection_vehicle_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    {
+        rclcpp::SubscriptionOptions options;
+        options.callback_group = selection_vehicle_cb_group_;
+        selection_vehicle_status_sub_ = create_subscription<px4_msgs::msg::VehicleStatus>(
+            "/fmu/out/vehicle_status_v1",
+            rclcpp::QoS(1).best_effort(),
+            [this](px4_msgs::msg::VehicleStatus::ConstSharedPtr message) {
+                std::lock_guard<std::mutex> lock(selection_vehicle_mutex_);
+                selection_vehicle_.status = *message;
+                selection_vehicle_.status_received = selection_steady_clock_.now();
+            },
+            options
+        );
+        selection_land_detected_sub_ = create_subscription<px4_msgs::msg::VehicleLandDetected>(
+            "/fmu/out/vehicle_land_detected",
+            rclcpp::QoS(1).best_effort(),
+            [this](px4_msgs::msg::VehicleLandDetected::ConstSharedPtr message) {
+                std::lock_guard<std::mutex> lock(selection_vehicle_mutex_);
+                selection_vehicle_.land = *message;
+                selection_vehicle_.land_received = selection_steady_clock_.now();
+            },
+            options
+        );
+    }
+    arming_hold_client_ = std::make_unique<iii_drone::arming::ArmingHoldClient>(
+        "mission_selection_arming_hold",
+        "/mission/mission_executor"
+    );
+
     get_mission_catalog_service_ = create_service<iii_drone_interfaces::srv::GetMissionCatalog>(
         "get_mission_catalog",
         std::bind(&MissionExecutorNode::getMissionCatalogService, this, std::placeholders::_1, std::placeholders::_2)
@@ -329,8 +362,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
         mission_catalog_ = MissionCatalog::LoadInstalled();
         const auto & default_entry = mission_catalog_->defaultEntry(active_profile_);
         default_catalog_id_ = default_entry.id;
-        active_catalog_id_ = default_entry.id;
-        temporary_override_ = false;
+        restoreStoredSelection();
     } catch (const std::exception & exception) {
         mission_status_degraded_reason_ = exception.what();
         RCLCPP_ERROR(get_logger(), "Mission catalog initialization failed: %s", exception.what());
@@ -345,7 +377,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
     }
 
     // Mission Executor
-    try {
+    auto configure_executor = [this]() {
         auto mission_specification = std::make_shared<MissionSpecification>(
             mission_catalog_,
             mission_catalog_->entryForProfile(active_catalog_id_, active_profile_),
@@ -364,6 +396,29 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
             configurator_,
             get_reference_cb_group_
         );
+    };
+    try {
+        try {
+            configure_executor();
+        } catch (const std::exception & exception) {
+            if (selection_source_ != "restored") throw;
+            // The stored selection is installed unchanged but does not
+            // configure: the profile default runs, and the store is cleared.
+            mission_executor_.reset();
+            selection_source_ = "fallback";
+            selection_note_ = "the stored mission selection " + active_catalog_id_ +
+                " could not be configured (" + exception.what() + "); the profile default runs";
+            active_catalog_id_ = default_catalog_id_;
+            temporary_override_ = false;
+            try {
+                if (selection_store_) selection_store_->Clear();
+            } catch (const std::exception & clear_failure) {
+                selection_persisted_ = false;
+                selection_note_ += std::string("; the stored selection could not be removed: ") + clear_failure.what();
+            }
+            RCLCPP_WARN(get_logger(), "Mission selection: %s", selection_note_.c_str());
+            configure_executor();
+        }
         startOdometryIngress();
     } catch (const std::exception & exception) {
         mission_executor_.reset();
@@ -578,6 +633,50 @@ void MissionExecutorNode::getMissionCatalogService(
     }
 }
 
+void MissionExecutorNode::restoreStoredSelection()
+{
+    // Called from on_configure with the catalog loaded and the default known.
+    selection_store_ = std::make_unique<MissionSelectionStore>(MissionSelectionStore::DefaultDirectory());
+    selection_note_.clear();
+    selection_persisted_ = true;
+    if (selection_store_->directory().empty()) {
+        selection_persisted_ = false;
+        selection_note_ = "no mission state directory (III_MISSION_STATE_DIR or HOME): a selection is not kept across restarts";
+        RCLCPP_WARN(get_logger(), "Mission selection: %s", selection_note_.c_str());
+    }
+    const auto stored = selection_store_->Load();
+    const auto restore = ResolveStoredSelection(stored, *mission_catalog_, active_profile_);
+    active_catalog_id_ = restore.catalog_id;
+    selection_source_ = restore.source;
+    temporary_override_ = active_catalog_id_ != default_catalog_id_;
+    if (restore.source == "restored") {
+        RCLCPP_INFO(
+            get_logger(),
+            "Mission selection: restored %s from %s",
+            active_catalog_id_.c_str(), selection_store_->path().c_str()
+        );
+    } else if (restore.source == "fallback") {
+        selection_note_ = restore.note;
+        // The stale record is removed: the vehicle runs the profile default
+        // from now on, and never flips back to an old selection later.
+        try {
+            selection_store_->Clear();
+        } catch (const std::exception & exception) {
+            selection_persisted_ = false;
+            selection_note_ += std::string("; the stored selection could not be removed: ") + exception.what();
+        }
+        RCLCPP_WARN(get_logger(), "Mission selection: %s", selection_note_.c_str());
+    } else {
+        RCLCPP_INFO(get_logger(), "Mission selection: the profile default %s", active_catalog_id_.c_str());
+    }
+}
+
+void MissionExecutorNode::rememberSelectionRefusal(const std::string & refusal)
+{
+    last_selection_refusal_ = refusal;
+    last_selection_refusal_stamp_ = get_clock()->now();
+}
+
 void MissionExecutorNode::selectMissionCatalogEntryService(
     const std::shared_ptr<iii_drone_interfaces::srv::SelectMissionCatalogEntry::Request> request,
     std::shared_ptr<iii_drone_interfaces::srv::SelectMissionCatalogEntry::Response> response
@@ -594,18 +693,28 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
             response->active_behavior_tree_asset_ids = specification->behavior_tree_asset_ids();
         }
     };
+    // Every refusal is reported in the response, logged, and kept in the
+    // mission status (last_selection_refusal) for every operator to see.
+    auto refuse = [this, &response, &publish_active_identity](const std::string & message) {
+        response->success = false;
+        response->message = message;
+        rememberSelectionRefusal(message);
+        publish_active_identity();
+        publishMissionModeStatus();
+        RCLCPP_WARN(
+            get_logger(),
+            "MissionExecutorNode::selectMissionCatalogEntryService(): %s",
+            message.c_str()
+        );
+    };
 
     if (get_current_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
-        response->success = false;
-        response->message = "mission catalog selection rejected because the mission executor is not active";
-        publish_active_identity();
+        refuse("mission catalog selection rejected because the mission executor is not active");
         return;
     }
 
     if (mission_executor_ == nullptr || configurator_ == nullptr || mission_catalog_ == nullptr) {
-        response->success = false;
-        response->message = "mission catalog selection rejected because the mission runtime is not initialized";
-        publish_active_identity();
+        refuse("mission catalog selection rejected because the mission runtime is not initialized");
         return;
     }
 
@@ -615,9 +724,36 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
         (request->use_default && !Trim(request->catalog_id).empty()) ||
         requested_id.find_first_of("/\\~$") != std::string::npos
     ) {
-        response->success = false;
-        response->message = "mission selection accepts exactly one catalog ID or use_default; filesystem paths are forbidden";
-        publish_active_identity();
+        refuse("mission selection accepts exactly one catalog ID or use_default; filesystem paths are forbidden");
+        return;
+    }
+
+    // Arming is held from here until the selection is applied and stored, so
+    // RC or QGC cannot arm a half-changed mission; the vehicle check follows
+    // the hold. Best effort: without an answer from the authority the
+    // selection proceeds, says so, and the vehicle check still refuses.
+    std::optional<iii_drone::arming::ArmingHoldClient::Scoped> arming_hold;
+    std::string hold_warning;
+    if (arming_hold_client_ != nullptr) {
+        arming_hold.emplace(
+            *arming_hold_client_,
+            kSelectionHoldOwner,
+            "mission selection being applied: " + requested_id
+        );
+        if (!arming_hold->placement().accepted) {
+            hold_warning = "arming was not held while the selection was applied: " + arming_hold->placement().message;
+            RCLCPP_WARN(get_logger(), "Mission selection: %s", hold_warning.c_str());
+        }
+    }
+
+    SelectionVehicleEvidence vehicle;
+    {
+        std::lock_guard<std::mutex> lock(selection_vehicle_mutex_);
+        vehicle = selection_vehicle_;
+    }
+    if (const auto refusal = SelectionVehicleRefusal(vehicle, selection_steady_clock_.now(), active_profile_);
+        !refusal.empty()) {
+        refuse("mission selection refused: " + refusal);
         return;
     }
 
@@ -631,9 +767,7 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
             this
         );
     } catch (const std::exception & exception) {
-        response->success = false;
-        response->message = exception.what();
-        publish_active_identity();
+        refuse(exception.what());
         return;
     }
 
@@ -642,14 +776,7 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
     const std::string capability_refusal =
         CapabilityGate::Process().RefusalFor(requested_id, replacement->required_capabilities());
     if (!capability_refusal.empty()) {
-        response->success = false;
-        response->message = capability_refusal;
-        publish_active_identity();
-        RCLCPP_WARN(
-            get_logger(),
-            "MissionExecutorNode::selectMissionCatalogEntryService(): %s",
-            capability_refusal.c_str()
-        );
+        refuse(capability_refusal);
         return;
     }
 
@@ -660,40 +787,67 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
         get_reference_cb_group_,
         message
     );
-
-    response->success = success;
-    response->message = message;
-    if (success) {
-        active_catalog_id_ = requested_id;
-        temporary_override_ = requested_id != default_catalog_id_;
-        mission_status_degraded_reason_.clear();
-        if (selected_entry->experimental()) {
-            response->warning = selected_entry->experimental_warning;
-            RCLCPP_WARN(
-                get_logger(),
-                "EXPERIMENTAL mission catalog entry selected: %s: %s",
-                selected_entry->id.c_str(),
-                selected_entry->experimental_warning.c_str()
-            );
-        }
+    if (!success) {
+        refuse(message);
+        return;
     }
-    publish_active_identity();
-    publishMissionModeStatus();
 
-    if (success) {
-        RCLCPP_INFO(
-            get_logger(),
-            "MissionExecutorNode::selectMissionCatalogEntryService(): %s",
-            response->message.c_str()
-        );
-    } else {
+    active_catalog_id_ = requested_id;
+    temporary_override_ = requested_id != default_catalog_id_;
+    mission_status_degraded_reason_.clear();
+    last_selection_refusal_.clear();
+    std::vector<std::string> warnings;
+    if (selected_entry->experimental()) {
+        warnings.push_back(selected_entry->experimental_warning);
         RCLCPP_WARN(
             get_logger(),
-            "MissionExecutorNode::selectMissionCatalogEntryService(): %s",
-            response->message.c_str()
+            "EXPERIMENTAL mission catalog entry selected: %s: %s",
+            selected_entry->id.c_str(),
+            selected_entry->experimental_warning.c_str()
         );
     }
 
+    // The selection is drone state: stored on the vehicle so it survives
+    // every restart; --default removes it (the profile default from then on).
+    selection_source_ = request->use_default ? "default" : "selected";
+    selection_note_.clear();
+    selection_persisted_ = true;
+    try {
+        if (selection_store_ == nullptr || selection_store_->directory().empty()) {
+            throw std::runtime_error("no mission state directory (III_MISSION_STATE_DIR or HOME)");
+        }
+        if (request->use_default) {
+            selection_store_->Clear();
+        } else {
+            selection_store_->Save(StoredMissionSelection{
+                requested_id, selected_entry->entry_hash, active_profile_, UtcNowIso8601()
+            });
+        }
+    } catch (const std::exception & exception) {
+        selection_persisted_ = false;
+        selection_note_ = std::string("the selection is applied but not stored (") + exception.what() +
+            "): it does not survive a restart of the mission executor";
+        warnings.push_back(selection_note_);
+        RCLCPP_ERROR(get_logger(), "Mission selection: %s", selection_note_.c_str());
+    }
+    if (!hold_warning.empty()) {
+        warnings.push_back(hold_warning);
+    }
+    std::string warning;
+    for (const auto & item : warnings) {
+        warning += (warning.empty() ? "" : "; ") + item;
+    }
+
+    response->success = true;
+    response->message = message + (request->use_default ? " (the profile default; the stored selection is cleared)" : "");
+    response->warning = warning;
+    publish_active_identity();
+    publishMissionModeStatus();
+    RCLCPP_INFO(
+        get_logger(),
+        "MissionExecutorNode::selectMissionCatalogEntryService(): %s",
+        response->message.c_str()
+    );
 }
 
 void MissionExecutorNode::cleanup() {
@@ -773,6 +927,12 @@ void MissionExecutorNode::publishMissionModeStatus() {
         ? ConfigurationProfile(get_parameter(kRuntimeProfileParameter).as_string())
         : active_profile_;
     msg.temporary_override = temporary_override_;
+    msg.selection_source = selection_source_;
+    msg.selection_note = selection_note_;
+    msg.selection_persisted = selection_persisted_;
+    msg.selection_store = selection_store_ != nullptr ? selection_store_->path().string() : "";
+    msg.last_selection_refusal = last_selection_refusal_;
+    msg.last_selection_refusal_stamp = last_selection_refusal_stamp_;
     msg.catalog_ready = mission_catalog_ != nullptr;
     msg.catalog_error = mission_status_degraded_reason_;
     msg.required_modes = requiredMissionModes();

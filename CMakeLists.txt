@@ -135,6 +135,7 @@ set(III_DRONE_MISSION_HDRS
 
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/mission_specification.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/mission_catalog.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/mission_selection.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/profile_restrictions.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/capabilities.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/mission/fault_injector.hpp"
@@ -205,6 +206,7 @@ set(III_DRONE_MISSION_SRCS
 
   "${PROJECT_SOURCE_DIR}/src/mission/mission_specification.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/mission_catalog.cpp"
+  "${PROJECT_SOURCE_DIR}/src/mission/mission_selection.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/profile_restrictions.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/capabilities.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/fault_injector.cpp"
@@ -465,6 +467,7 @@ set(III_ARMING_AUTHORITY_DEPENDENCIES rclcpp px4_msgs px4_ros2_cpp iii_drone_int
 add_library(iii_drone_arming_authority_lib SHARED
   "${PROJECT_SOURCE_DIR}/src/arming/arming_hold_registry.cpp"
   "${PROJECT_SOURCE_DIR}/src/arming/arming_authority.cpp"
+  "${PROJECT_SOURCE_DIR}/src/arming/arming_hold_client.cpp"
 )
 target_include_directories(iii_drone_arming_authority_lib PUBLIC
   "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
@@ -482,6 +485,9 @@ add_executable(arming_authority "${PROJECT_SOURCE_DIR}/src/arming/arming_authori
 target_link_libraries(arming_authority iii_drone_arming_authority_lib)
 ament_target_dependencies(arming_authority ${III_ARMING_AUTHORITY_DEPENDENCIES})
 install(TARGETS arming_authority DESTINATION lib/${PROJECT_NAME})
+# Mission selection holds arming through the authority's client
+# (arming_hold_client.hpp) while it is applied.
+target_link_libraries(mission_executor iii_drone_arming_authority_lib)
 
 ############
 # Install ##
@@ -639,6 +645,14 @@ if(BUILD_TESTING)
     test/arming_authority_test.cpp
     TIMEOUT 120
   )
+  iii_drone_mission_add_isolated_gtest(iii_drone_arming_hold_client_test
+    test/arming_hold_client_test.cpp
+    TIMEOUT 120
+  )
+  iii_drone_mission_add_isolated_gtest(iii_drone_mission_selection_test
+    test/mission_selection_test.cpp
+    TIMEOUT 120
+  )
 
   iii_drone_mission_add_isolated_gtest(iii_drone_fault_injection_test
     test/fault_injection_test.cpp
@@ -792,12 +806,17 @@ if(BUILD_TESTING)
     ament_target_dependencies(iii_drone_mission_switch_mode_test ${dependencies})
   endif()
 
-  foreach(arming_test iii_drone_arming_hold_registry_test iii_drone_arming_authority_test)
+  foreach(arming_test iii_drone_arming_hold_registry_test iii_drone_arming_authority_test iii_drone_arming_hold_client_test)
     if(TARGET ${arming_test})
       target_link_libraries(${arming_test} iii_drone_arming_authority_lib)
       ament_target_dependencies(${arming_test} ${III_ARMING_AUTHORITY_DEPENDENCIES})
     endif()
   endforeach()
+  if(TARGET iii_drone_mission_selection_test)
+    target_include_directories(iii_drone_mission_selection_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_mission_selection_test iii_drone_mission_lib iii_drone_arming_authority_lib)
+    ament_target_dependencies(iii_drone_mission_selection_test ${dependencies})
+  endif()
   if(TARGET iii_drone_fault_injection_test)
     target_include_directories(iii_drone_fault_injection_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_fault_injection_test iii_drone_mission_lib)

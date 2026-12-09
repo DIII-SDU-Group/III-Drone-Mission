@@ -167,6 +167,15 @@ blending. FlyToPosition still rejects targets below
   only while armed. The PX4 takeoff goes to 3 m above the ground's GNSS
   altitude.
 
+The selection is drone state: the executor stores it in
+`<state dir>/selection.json` (`III_MISSION_STATE_DIR`, else
+`~/.local/state/iii/mission`) and restores it at every start while the entry
+is installed with the same entry hash; otherwise the profile default runs and
+the status says why. Selection holds arming at the arming authority
+(`mission_executor/mission_selection`) and is refused while PX4 reports the
+vehicle armed or in the air. See docs/mission-and-behavior-layer.md, "Mission
+selection".
+
 ## Power-Line Approach Without Contact
 
 `powerline-approach-experimental` (real, sim, hil, experimental; needs
