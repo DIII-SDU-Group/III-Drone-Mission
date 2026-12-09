@@ -123,6 +123,30 @@ namespace behavior {
         bool finished() const;
         bool success() const;
 
+        /**
+         * An execution was asked to stop and its worker has not finished
+         * tearing the tree down yet (halting nodes, cancelling goals).
+         */
+        bool stopping() const;
+
+        /**
+         * A new mission run: the tree's own blackboard starts empty, so no
+         * entry an earlier run wrote (for example inspection progress or a
+         * stored target) is read by the next execution. Executions inside one
+         * run keep it (a mode that runs again in the same run resumes its own
+         * progress). A tree already created keeps the blackboard it was
+         * created with.
+         */
+        void ResetLocalBlackboard();
+
+        /** The blackboard the next execution's tree is created with. */
+        BT::Blackboard::Ptr local_blackboard() const;
+
+        /** stopping() from the execution flags. */
+        static bool ExecutionStopping(bool started, bool running, bool finished) {
+            return started && !running && !finished;
+        }
+
         const BT::BehaviorTreeFactory & factory() const;
 
         typedef std::shared_ptr<TreeExecutor> SharedPtr;
@@ -150,6 +174,9 @@ namespace behavior {
 
         BT::Blackboard::Ptr global_blackboard_;
         BT::Blackboard::Ptr local_blackboard_;
+        // Guards local_blackboard_ (the worker reads it when it creates its
+        // tree; a new run replaces it).
+        mutable std::mutex local_blackboard_mutex_;
 
         std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer_;
 
@@ -160,6 +187,7 @@ namespace behavior {
         iii_drone::utils::Atomic<bool> finished_ = false;
         iii_drone::utils::Atomic<bool> success_ = false;
         iii_drone::utils::Atomic<bool> stop_requested_ = false;
+        iii_drone::utils::Atomic<bool> started_ = false;
         uint64_t execution_generation_ = 0;
         std::vector<BT::TreeNode::StatusChangeSubscriber> status_subscribers_;
 

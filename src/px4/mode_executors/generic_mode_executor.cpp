@@ -173,9 +173,18 @@ void GenericModeExecutor::onActivate() {
 
     RCLCPP_INFO(node_.get_logger(), "GenericModeExecutor::onActivate(): Activating mode executor %s", mode_executor_name_.c_str());
 
+    // Nothing an earlier run scheduled acts on this one: a pending arming
+    // retry or a deferred completion of an earlier run is dropped.
+    if (activation_arming_retry_timer_) {
+        activation_arming_retry_timer_->cancel();
+    }
+    if (deferred_deactivation_timer_) {
+        deferred_deactivation_timer_->cancel();
+    }
+
     // A new mission run: clears any earlier Mission Exit latch and reopens
     // the tree dispatch gate before any mode of this run can start.
-    MissionControl::Process().BeginRun();
+    active_run_ = MissionControl::Process().BeginRun();
     stick_takeover_detector_.Rebaseline();
     is_active_ = true;
     triggered_position_control_ = false;
@@ -262,10 +271,13 @@ void GenericModeExecutor::onActivate() {
 
 void GenericModeExecutor::armForActivation(int attempts_left) {
 
-    arm(
-        [this, attempts_left](px4_ros2::Result result) {
+    const uint64_t run = active_run_.Load();
 
-            if (!is_active_) return;
+    arm(
+        [this, attempts_left, run](px4_ros2::Result result) {
+
+            // An arming result of an earlier run never schedules this one.
+            if (!is_active_ || active_run_.Load() != run) return;
 
             if (result == px4_ros2::Result::Success) {
 
@@ -292,9 +304,9 @@ void GenericModeExecutor::armForActivation(int attempts_left) {
 
                 activation_arming_retry_timer_ = node_.create_wall_timer(
                     kActivationArmingRetryPeriod,
-                    [this, attempts_left]() {
+                    [this, attempts_left, run]() {
                         activation_arming_retry_timer_->cancel();
-                        if (is_active_) armForActivation(attempts_left - 1);
+                        if (is_active_ && active_run_.Load() == run) armForActivation(attempts_left - 1);
                     }
                 );
 

@@ -81,6 +81,16 @@ namespace behavior {
 
         TreeExecutor::SharedPtr GetTreeExecutor(const std::string& name) const;
         void ClearGlobalBlackboard(const std::string & reason);
+        /**
+         * A new mission run (or a standalone mode start) begins from the
+         * beginning: the global blackboard and every tree's own blackboard are
+         * emptied, so nothing an earlier run wrote is read again. Armed fault
+         * injections and pending runtime intents are not touched (they are the
+         * operator's input for this run, cleared when a run ends).
+         */
+        void BeginFreshRun();
+        /** A tree of an earlier execution is still being torn down. */
+        bool AnyTreeStopping() const;
         // Expires the runtime intents of the previous mode activation that no
         // tree applied (see RuntimeIntentBuffer).
         void BeginModeActivation(const std::string & mode_key);

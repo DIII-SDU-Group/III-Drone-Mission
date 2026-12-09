@@ -18,6 +18,7 @@ using iii_drone::mission::MissionControl;
 using iii_drone::mission::MissionExitDecision;
 using iii_drone::mission::MissionExitReason;
 using iii_drone::mission::ModeCompletionHandling;
+using iii_drone::mission::ModeStartAdmission;
 using iii_drone::mission::VehicleControlSample;
 using Status = px4_msgs::msg::VehicleStatus;
 using SteadyClock = std::chrono::steady_clock;
@@ -65,14 +66,14 @@ TEST(MissionExit, LatchIsRunScopedFirstObserverWinsAndClosesDispatch) {
     EXPECT_TRUE(control.ExitInProgress());
 
     // A stale activation inside the exited run cannot start a tree.
-    EXPECT_FALSE(control.AdmitModeStart());
+    EXPECT_EQ(control.AdmitModeStart(), ModeStartAdmission::Refused);
     EXPECT_TRUE(control.DispatchClosed());
 
     control.EndRun();
     EXPECT_FALSE(control.ExitInProgress());
     EXPECT_TRUE(control.ExitLatched());
     // A standalone mode start after the exited run reopens dispatch.
-    EXPECT_TRUE(control.AdmitModeStart());
+    EXPECT_EQ(control.AdmitModeStart(), ModeStartAdmission::FreshRun);
     EXPECT_FALSE(control.DispatchClosed());
 
     // The next executor run starts clean.

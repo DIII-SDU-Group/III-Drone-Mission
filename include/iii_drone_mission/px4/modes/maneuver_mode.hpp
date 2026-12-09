@@ -35,6 +35,8 @@
 #include <iii_drone_mission/px4/modes/pending_activation_callback.hpp>
 
 #include <iii_drone_mission/px4/modes/completion_report.hpp>
+#include <iii_drone_mission/px4/modes/mode_start_plan.hpp>
+#include <iii_drone_mission/mission/mission_exit.hpp>
 
 #include <iii_drone_mission/behavior/trees/tree_executor.hpp>
 
@@ -81,7 +83,8 @@ namespace px4 {
 
         void Register(
             iii_drone::behavior::TreeExecutor::SharedPtr tree_executor,
-            iii_drone::control::maneuver::ManeuverReferenceClient::SharedPtr maneuver_reference_client
+            iii_drone::control::maneuver::ManeuverReferenceClient::SharedPtr maneuver_reference_client,
+            FreshRunHooks fresh_run_hooks = {}
         );
         void Unregister(bool force = false);
 
@@ -168,6 +171,20 @@ namespace px4 {
 
         PendingActivationCallback on_next_activate_callback_;
 
+        FreshRunHooks fresh_run_hooks_;
+
+        // MissionControl run whose activation started the current tree (0
+        // for a standalone start): only that run may resume it.
+        utils::Atomic<uint64_t> tree_run_ = 0;
+
+        // A start holding position until earlier trees have stopped
+        // (px4_mode callback group only).
+        utils::Atomic<bool> start_pending_ = false;
+        bool start_wait_logged_ = false;
+        iii_drone::mission::ModeStartAdmission pending_start_admission_ =
+            iii_drone::mission::ModeStartAdmission::Refused;
+        std::chrono::steady_clock::time_point start_deadline_{};
+
         rclcpp::Client<iii_drone_interfaces::srv::RegisterOffboardMode>::SharedPtr register_offboard_mode_client_;
 
         rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr vehicle_command_publisher_;
@@ -202,6 +219,19 @@ namespace px4 {
         void publishHoldCommand();
 
         void startExecutionIfReady();
+
+        // Once no earlier tree is stopping: a fresh run empties the earlier
+        // runs' blackboards, has Core release every owner of earlier runs
+        // and starts the tree; a run successor adopts its predecessor's live
+        // terminal hold and starts the tree. Called on activation and on
+        // every setpoint tick while it waits.
+        void continuePendingStart();
+
+        // Start this activation's tree (admission already decided).
+        void startTree();
+
+        // The mode cannot start: hold, report a mode failure.
+        void failModeStart(const std::string & reason, bool hover_from_measured_state);
 
         void publishStatus(const char * trigger = "state_change");
 

@@ -93,9 +93,24 @@ void ModeProvider::Register() {
 
         auto mode = it->second;
 
+        FreshRunHooks hooks;
+        // Weak: the hooks never keep the tree provider of an older mission
+        // catalog selection alive.
+        std::weak_ptr<iii_drone::behavior::TreeProvider> tree_provider = tree_provider_;
+        hooks.earlier_tree_stopping = [tree_provider]() {
+            const auto provider = tree_provider.lock();
+            return provider != nullptr && provider->AnyTreeStopping();
+        };
+        hooks.begin_fresh_run = [tree_provider]() {
+            if (const auto provider = tree_provider.lock()) {
+                provider->BeginFreshRun();
+            }
+        };
+
         mode->Register(
             tree_provider_->GetTreeExecutor(it->first),
-            maneuver_reference_client_
+            maneuver_reference_client_,
+            std::move(hooks)
         );
 
     }

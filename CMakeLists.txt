@@ -595,6 +595,9 @@ if(BUILD_TESTING)
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_exit_test
     test/mission_exit_test.cpp
   )
+  iii_drone_mission_add_isolated_gtest(iii_drone_mission_reactivation_test
+    test/mission_reactivation_test.cpp
+  )
   iii_drone_mission_add_isolated_gtest(iii_drone_literal_waypoints_test
     test/literal_waypoints_test.cpp
   )
@@ -724,6 +727,11 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_mission_exit_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_mission_exit_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_mission_exit_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_mission_reactivation_test)
+    target_include_directories(iii_drone_mission_reactivation_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_mission_reactivation_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_mission_reactivation_test ${dependencies})
   endif()
   if(TARGET iii_drone_custom_operation_identity_test)
     target_include_directories(iii_drone_custom_operation_identity_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})

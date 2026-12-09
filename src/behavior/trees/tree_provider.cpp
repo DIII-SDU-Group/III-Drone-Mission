@@ -305,6 +305,36 @@ void TreeProvider::ClearGlobalBlackboard(const std::string & reason) {
     clearFaultInjection(reason);
 }
 
+void TreeProvider::BeginFreshRun() {
+    std::size_t cleared = 0;
+    if (global_blackboard_) {
+        const auto keys = global_blackboard_->getKeys();
+        cleared = keys.size();
+        for (const auto & key : keys) {
+            global_blackboard_->unset(std::string(key));
+        }
+    }
+    for (const auto & entry : tree_executors_) {
+        entry.second->ResetLocalBlackboard();
+    }
+    RCLCPP_INFO(
+        get_logger(),
+        "TreeProvider::BeginFreshRun(): New mission run starts from the beginning: %zu global "
+        "blackboard entr%s of an earlier run cleared, every tree blackboard emptied.",
+        cleared,
+        cleared == 1 ? "y" : "ies"
+    );
+}
+
+bool TreeProvider::AnyTreeStopping() const {
+    for (const auto & entry : tree_executors_) {
+        if (entry.second->stopping()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void TreeProvider::clearFaultInjection(const std::string & reason) {
     const std::size_t cleared = FaultInjector::Instance().ClearAll();
     if (cleared > 0) {

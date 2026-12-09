@@ -57,6 +57,7 @@ void TreeExecutor::FinalizeInitialization() {
 
     registerNodes();
 
+    std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
     local_blackboard_ = BT::Blackboard::create(global_blackboard_);
 
 }
@@ -67,7 +68,10 @@ void TreeExecutor::Deinitialize() {
 
     StopExecution(true, "TREE_DEINITIALIZE");
 
-    local_blackboard_.reset();
+    {
+        std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
+        local_blackboard_.reset();
+    }
 
     unregisterNodes();
 
@@ -97,6 +101,7 @@ void TreeExecutor::StartExecution() {
     finished_ = false;
     success_ = false;
     stop_requested_ = false;
+    started_ = true;
     if (maneuver_reference_client_) maneuver_reference_client_->ResetTerminalRetentionFailure();
     ++execution_generation_;
 
@@ -171,6 +176,20 @@ bool TreeExecutor::success() const {
     return success_;
 }
 
+bool TreeExecutor::stopping() const {
+    return ExecutionStopping(started_, running_, finished_);
+}
+
+void TreeExecutor::ResetLocalBlackboard() {
+    std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
+    local_blackboard_ = BT::Blackboard::create(global_blackboard_);
+}
+
+BT::Blackboard::Ptr TreeExecutor::local_blackboard() const {
+    std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
+    return local_blackboard_;
+}
+
 const BT::BehaviorTreeFactory & TreeExecutor::factory() const {
     return factory_;
 }
@@ -194,7 +213,12 @@ void TreeExecutor::execute() {
 
         RCLCPP_DEBUG(node_->get_logger(), "TreeExecutor::execute(): Creating tree for %s.", tree_name_.c_str());
 
-        tree_ = factory_.createTreeFromFile(tree_xml_file_, local_blackboard_);
+        BT::Blackboard::Ptr blackboard;
+        {
+            std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
+            blackboard = local_blackboard_;
+        }
+        tree_ = factory_.createTreeFromFile(tree_xml_file_, blackboard);
 
         status_subscribers_.clear();
         if (tree_name_ == "reach_cable" && tree_.rootNode() != nullptr) {

@@ -61,6 +61,27 @@ namespace mission {
         std::chrono::steady_clock::time_point receipt{};
     };
 
+    /**
+     * How a mission mode may start its tree (MissionControl::AdmitModeStart).
+     *
+     * A new run, and a standalone mode start, begin from the beginning: they
+     * never resume or adopt anything an earlier run left behind (a retained
+     * Core terminal hold, a stopping tree, blackboard entries, a pending
+     * executor-action callback). Only a successor mode that the executor
+     * schedules inside the same run may take over its predecessor's live
+     * terminal hold.
+     */
+    enum class ModeStartAdmission : uint8_t {
+        // A Mission Exit of the active run is in progress: a stale activation.
+        Refused = 0,
+        // The first mode start of a run, or a standalone mode start.
+        FreshRun,
+        // A later mode start of the same run (the executor's next mode).
+        RunSuccessor
+    };
+
+    const char * modeStartAdmissionLabel(ModeStartAdmission admission);
+
     struct MissionExitDecision {
         MissionExitReason reason = MissionExitReason::None;
         uint8_t px4_nav_state = 0;
@@ -96,6 +117,9 @@ namespace mission {
         void EndRun();
 
         bool RunActive() const;
+
+        /** The active run's number (BeginRun()'s result), 0 without a run. */
+        uint64_t ActiveRun() const;
 
         /**
          * Latch Mission Exit for the active run and close the dispatch gate.
@@ -181,9 +205,11 @@ namespace mission {
          * A mission mode is about to start its tree. Refused while a Mission
          * Exit of the active run is in progress (a stale activation processed
          * after PX4 already left); otherwise allowed, reopening the gate for a
-         * standalone mode start after an exited run.
+         * standalone mode start after an exited run. The first start of a run
+         * and every standalone start is a FreshRun; later starts of the same
+         * run are RunSuccessor.
          */
-        bool AdmitModeStart();
+        ModeStartAdmission AdmitModeStart();
 
         /** Tests only: restore the initial state. */
         void ResetForTest();
@@ -196,6 +222,7 @@ namespace mission {
         uint64_t run_ = 0;
         bool run_active_ = false;
         bool exit_latched_ = false;
+        uint64_t run_mode_starts_ = 0;
         std::chrono::steady_clock::time_point run_started_{};
         std::optional<MissionExitRecord> last_exit_;
 

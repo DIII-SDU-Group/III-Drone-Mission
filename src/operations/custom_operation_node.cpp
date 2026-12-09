@@ -432,6 +432,13 @@ public:
         runShutdownStep("retire stale operation", [this]() {
             abortCurrentOperation("CustomOperation mode activated while a prior operation was still owned");
         });
+        // A new activation starts fresh: hover at the measured state (never a
+        // degraded or stopped hold of an earlier activation) and have Core
+        // retire every owner this process minted before (asynchronous; the
+        // next operation's requests are outside that scope).
+        maneuver_reference_client_->ResetForFreshRun();
+        maneuver_reference_client_->ReleaseConsumerControl(
+            iii_drone_interfaces::srv::ReleaseConsumerControl::Request::REASON_OTHER, 0);
         maneuver_reference_client_->SetReferenceModeHover(true);
         {
             std::lock_guard<std::mutex> lock(operation_mutex_);

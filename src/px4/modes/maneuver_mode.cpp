@@ -169,7 +169,8 @@ ManeuverMode::~ManeuverMode() {
 
 void ManeuverMode::Register(
     TreeExecutor::SharedPtr tree_executor,
-    ManeuverReferenceClient::SharedPtr maneuver_reference_client
+    ManeuverReferenceClient::SharedPtr maneuver_reference_client,
+    FreshRunHooks fresh_run_hooks
 ) {
 
     RCLCPP_INFO(node().get_logger(), "ManeuverMode::Register(): Registering mode %s", mode_name_.c_str());
@@ -182,6 +183,8 @@ void ManeuverMode::Register(
     maneuver_reference_client_ = maneuver_reference_client;
 
     tree_executor_ = tree_executor;
+
+    fresh_run_hooks_ = std::move(fresh_run_hooks);
 
     if (!is_owned_mode_) {
         if (!doRegister()) {
@@ -212,6 +215,9 @@ void ManeuverMode::Unregister(bool force) {
     maneuver_reference_client_.reset();
 
     tree_executor_.reset();
+
+    fresh_run_hooks_ = {};
+    start_pending_ = false;
 
     RCLCPP_DEBUG(node().get_logger(), "ManeuverMode::Unregister(): Sending deregister request for mode %s", mode_name_.c_str());
 
@@ -355,6 +361,8 @@ void ManeuverMode::onActivate() {
     RCLCPP_DEBUG(node().get_logger(), "ManeuverMode::onActivate(): Activating mode %s", mode_name_.c_str());
 
     active_ = true;
+    // A new activation decides its own start.
+    start_pending_ = false;
     {
         std::lock_guard<std::mutex> lock(completion_mutex_);
         completion_report_.Reset();
@@ -382,125 +390,250 @@ void ManeuverMode::startExecutionIfReady() {
 
     }
 
-    if (!tree_executor_->running()) {
+    if (start_pending_) {
+        // This activation's start already waits for an earlier tree.
+        return;
+    }
 
-        // Race R4: px4_ros2 may process a stale activation of this mode after
-        // PX4 already left the mission (Mission Exit latched by the monitor).
-        // Such a start is refused; a standalone start after an exited run
-        // reopens the Mission dispatch gate.
-        if (!iii_drone::mission::MissionControl::Process().AdmitModeStart()) {
-            RCLCPP_INFO(
-                node().get_logger(),
-                "ManeuverMode::startExecutionIfReady(): Mission Exit in progress; not starting mode %s",
-                mode_name_.c_str()
-            );
-            // No setpoints and no stale completion report from this refused
-            // activation; px4_ros2 deactivates the mode on the newer sample.
-            stop_controls_ = true;
-            tree_completion_reported_ = true;
+    auto & mission_control = iii_drone::mission::MissionControl::Process();
+
+    if (tree_executor_->running()) {
+
+        if (ResumesRunningTree(tree_run_.Load(), mission_control.ActiveRun())) {
+            // An executor action of this run (land, takeoff, ...) hands
+            // control back to the mode whose tree requested it.
+            RCLCPP_INFO(node().get_logger(), "ManeuverMode::startExecutionIfReady(): Resuming mode %s", mode_name_.c_str());
             return;
         }
 
-        RCLCPP_INFO(node().get_logger(), "ManeuverMode::startExecutionIfReady(): Starting mode %s", mode_name_.c_str());
+        // A tree an earlier run left running is never resumed: this
+        // activation starts from the beginning once it has stopped.
+        RCLCPP_WARN(
+            node().get_logger(),
+            "ManeuverMode::startExecutionIfReady(): Stopping the tree an earlier run left running in mode %s; "
+            "this activation starts the mode from the beginning.",
+            mode_name_.c_str()
+        );
+        tree_executor_->StopExecution(false, "EARLIER_RUN_TREE");
 
-        try {
-            if (!offboard_mode_registered_) {
-                throw std::runtime_error(
-                    "ManeuverMode::startExecutionIfReady(): Mode has no confirmed maneuver-controller offboard registration"
+    }
+
+    // Race R4: px4_ros2 may process a stale activation of this mode after
+    // PX4 already left the mission (Mission Exit latched by the monitor).
+    // Such a start is refused; a standalone start after an exited run
+    // reopens the Mission dispatch gate.
+    const auto admission = mission_control.AdmitModeStart();
+    if (admission == iii_drone::mission::ModeStartAdmission::Refused) {
+        RCLCPP_INFO(
+            node().get_logger(),
+            "ManeuverMode::startExecutionIfReady(): Mission Exit in progress; not starting mode %s",
+            mode_name_.c_str()
+        );
+        // No setpoints and no stale completion report from this refused
+        // activation; px4_ros2 deactivates the mode on the newer sample.
+        stop_controls_ = true;
+        tree_completion_reported_ = true;
+        return;
+    }
+
+    RCLCPP_INFO(
+        node().get_logger(),
+        "ManeuverMode::startExecutionIfReady(): Starting mode %s (%s)",
+        mode_name_.c_str(),
+        iii_drone::mission::modeStartAdmissionLabel(admission)
+    );
+
+    try {
+        if (!offboard_mode_registered_) {
+            throw std::runtime_error(
+                "ManeuverMode::startExecutionIfReady(): Mode has no confirmed maneuver-controller offboard registration"
+            );
+        }
+        // Every start of the selected mission ends here (III Mission on
+        // the RC switch, a GUI start, a QGC mode selection): refuse it
+        // while a capability it needs (payload, perception, overview) is
+        // not active. The vehicle holds and PX4 switches to Hold.
+        const std::string capability_refusal =
+            iii_drone::mission::CapabilityGate::Process().ActiveMissionRefusal();
+        if (!capability_refusal.empty()) {
+            throw std::runtime_error(capability_refusal);
+        }
+    } catch (const std::exception & exception) {
+        failModeStart(exception.what(), true);
+        return;
+    }
+
+    reference_control_owner_ = maneuver_reference_client_->AcquireReferenceControl();
+    tree_run_ = mission_control.ActiveRun();
+
+    if (admission == iii_drone::mission::ModeStartAdmission::FreshRun) {
+        // A new run (or a standalone start) starts from the beginning:
+        // nothing of an earlier run is resumed or adopted, however that run
+        // ended.
+        on_next_activate_callback_.Cancel();
+        stay_alive_on_next_deactivate_ = false;
+        // Hold the measured position, never a command an earlier run left
+        // (a degraded terminal or failed object stop), while waiting below.
+        maneuver_reference_client_->ResetForFreshRun();
+    }
+
+    // The setpoint loop retries a waiting start and publishes its hold.
+    setSetpointUpdateRate(1./dt_);
+
+    pending_start_admission_ = admission;
+    start_pending_ = true;
+    start_wait_logged_ = false;
+    start_deadline_ = std::chrono::steady_clock::now() + kEarlierTreeStopTimeout;
+    // Hold the measured position (AcquireReferenceControl) while an earlier
+    // tree stops; no completion of an earlier execution is reported.
+    tree_completion_reported_ = true;
+    emergency_reference_hold_active_ = false;
+    stop_controls_ = false;
+    continuePendingStart();
+
+}
+
+void ManeuverMode::continuePendingStart() {
+
+    if (!start_pending_ || !active_ || !tree_executor_ || !maneuver_reference_client_) {
+        return;
+    }
+
+    if (iii_drone::mission::MissionControl::Process().ExitInProgress()) {
+        // PX4 left the mission while this start waited.
+        start_pending_ = false;
+        stop_controls_ = true;
+        return;
+    }
+
+    const bool earlier_tree_stopping = fresh_run_hooks_.earlier_tree_stopping
+        ? fresh_run_hooks_.earlier_tree_stopping()
+        : tree_executor_->stopping();
+
+    switch (NextPendingStartStep(earlier_tree_stopping, std::chrono::steady_clock::now(), start_deadline_)) {
+        case PendingStartStep::Wait:
+            if (!start_wait_logged_) {
+                start_wait_logged_ = true;
+                RCLCPP_INFO(
+                    node().get_logger(),
+                    "ManeuverMode::continuePendingStart(): Mode %s holds position until an earlier behavior tree has stopped",
+                    mode_name_.c_str()
                 );
             }
-            // Every start of the selected mission ends here (III Mission on
-            // the RC switch, a GUI start, a QGC mode selection): refuse it
-            // while a capability it needs (payload, perception, overview) is
-            // not active. The vehicle holds and PX4 switches to Hold.
-            const std::string capability_refusal =
-                iii_drone::mission::CapabilityGate::Process().ActiveMissionRefusal();
-            if (!capability_refusal.empty()) {
-                throw std::runtime_error(capability_refusal);
-            }
-        } catch (const std::exception & exception) {
-            RCLCPP_ERROR(
-                node().get_logger(),
-                "ManeuverMode::startExecutionIfReady(): Cannot start mode %s: %s. "
-                "Holding current reference and reporting mode failure.",
-                mode_name_.c_str(),
-                exception.what()
-            );
-            emergency_reference_hold_active_ = true;
-            tree_completion_reported_ = true;
-            stop_controls_ = false;
-            maneuver_reference_client_->SetReferenceModeHover(true);
-            publishHoldCommand();
-            publishStatus();
-            ReportCompletion(px4_ros2::Result::ModeFailureOther);
             return;
-        }
+        case PendingStartStep::Fail:
+            start_pending_ = false;
+            failModeStart("an earlier behavior tree did not stop within 5 s", true);
+            return;
+        case PendingStartStep::Proceed:
+        default:
+            break;
+    }
 
-        reference_control_owner_ = maneuver_reference_client_->AcquireReferenceControl();
+    start_pending_ = false;
 
-        // A predecessor mode may have completed while Core still owns a live
-        // terminal correction. Claim that exact acknowledged generation before
-        // this mode can publish its first setpoint or start a BT goal.
+    if (pending_start_admission_ == iii_drone::mission::ModeStartAdmission::RunSuccessor) {
+
+        // The executor's next mode of this run: its predecessor may have
+        // completed while Core still owns a live terminal correction. Claim
+        // that exact acknowledged generation before this mode can publish its
+        // first setpoint or start a BT goal.
         const auto terminal_adoption =
             maneuver_reference_client_->TryAdoptTerminalHold(250);
         if (terminal_adoption == ManeuverReferenceClient::TerminalHoldAdoption::Failed) {
-            RCLCPP_ERROR(node().get_logger(),
-                "ManeuverMode::startExecutionIfReady(): terminal hold ownership transfer failed for %s",
-                mode_name_.c_str());
-            emergency_reference_hold_active_ = true;
-            tree_completion_reported_ = true;
-            stop_controls_ = false;
-            publishHoldCommand();
-            publishStatus();
-            ReportCompletion(px4_ros2::Result::ModeFailureOther);
+            failModeStart("terminal hold ownership transfer from the predecessor mode failed", false);
             return;
         }
 
-        setSetpointUpdateRate(1./dt_);
+        startTree();
+        return;
 
-        tree_completion_reported_ = false;
-        emergency_reference_hold_active_ = false;
+    }
 
-        try {
-            tree_executor_->StartExecution();
-            publishStatus();
+    if (fresh_run_hooks_.begin_fresh_run) {
+        fresh_run_hooks_.begin_fresh_run();
+    }
 
-            stop_controls_ = false;
-        } catch (const std::exception & exception) {
-            RCLCPP_ERROR(
-                node().get_logger(),
-                "ManeuverMode::startExecutionIfReady(): Failed to start behavior tree for mode %s: %s. "
-                "Holding current reference and reporting mode failure without terminating mission_executor.",
-                mode_name_.c_str(),
-                exception.what()
-            );
-            emergency_reference_hold_active_ = true;
-            tree_completion_reported_ = true;
-            stop_controls_ = false;
-            maneuver_reference_client_->SetReferenceModeHover(true);
-            publishHoldCommand();
-            publishStatus();
-            ReportCompletion(px4_ros2::Result::ModeFailureOther);
-        } catch (...) {
-            RCLCPP_ERROR(
-                node().get_logger(),
-                "ManeuverMode::startExecutionIfReady(): Failed to start behavior tree for mode %s with unknown exception. "
-                "Holding current reference and reporting mode failure without terminating mission_executor.",
-                mode_name_.c_str()
-            );
-            emergency_reference_hold_active_ = true;
-            tree_completion_reported_ = true;
-            stop_controls_ = false;
-            maneuver_reference_client_->SetReferenceModeHover(true);
-            publishHoldCommand();
-            publishStatus();
-            ReportCompletion(px4_ros2::Result::ModeFailureOther);
-        }
-    
-    } else {
+    // Core ends every owner of earlier runs (a retained terminal hold, an
+    // object session, a retained callback, a queued or executing goal);
+    // locally the client drops every hold and hovers at the measured state.
+    const auto release = maneuver_reference_client_->BeginFreshRun(250);
+    if (release != ManeuverReferenceClient::FreshRunStart::Clean) {
+        failModeStart(
+            release == ManeuverReferenceClient::FreshRunStart::CoreRefused
+                ? "Core refused to release the maneuver owners of earlier runs"
+                : "Core did not confirm releasing the maneuver owners of earlier runs (maneuver controller unavailable)",
+            true
+        );
+        return;
+    }
 
-        RCLCPP_INFO(node().get_logger(), "ManeuverMode::startExecutionIfReady(): Resuming mode %s", mode_name_.c_str());
+    startTree();
 
+}
+
+void ManeuverMode::failModeStart(const std::string & reason, bool hover_from_measured_state) {
+
+    RCLCPP_ERROR(
+        node().get_logger(),
+        "ManeuverMode::startExecutionIfReady(): Cannot start mode %s: %s. "
+        "Holding current reference and reporting mode failure.",
+        mode_name_.c_str(),
+        reason.c_str()
+    );
+    emergency_reference_hold_active_ = true;
+    tree_completion_reported_ = true;
+    stop_controls_ = false;
+    if (hover_from_measured_state) {
+        maneuver_reference_client_->SetReferenceModeHover(true);
+    }
+    publishHoldCommand();
+    publishStatus();
+    ReportCompletion(px4_ros2::Result::ModeFailureOther);
+
+}
+
+void ManeuverMode::startTree() {
+
+    setSetpointUpdateRate(1./dt_);
+
+    tree_completion_reported_ = false;
+    emergency_reference_hold_active_ = false;
+
+    try {
+        tree_executor_->StartExecution();
+        publishStatus();
+
+        stop_controls_ = false;
+    } catch (const std::exception & exception) {
+        RCLCPP_ERROR(
+            node().get_logger(),
+            "ManeuverMode::startExecutionIfReady(): Failed to start behavior tree for mode %s: %s. "
+            "Holding current reference and reporting mode failure without terminating mission_executor.",
+            mode_name_.c_str(),
+            exception.what()
+        );
+        emergency_reference_hold_active_ = true;
+        tree_completion_reported_ = true;
+        stop_controls_ = false;
+        maneuver_reference_client_->SetReferenceModeHover(true);
+        publishHoldCommand();
+        publishStatus();
+        ReportCompletion(px4_ros2::Result::ModeFailureOther);
+    } catch (...) {
+        RCLCPP_ERROR(
+            node().get_logger(),
+            "ManeuverMode::startExecutionIfReady(): Failed to start behavior tree for mode %s with unknown exception. "
+            "Holding current reference and reporting mode failure without terminating mission_executor.",
+            mode_name_.c_str()
+        );
+        emergency_reference_hold_active_ = true;
+        tree_completion_reported_ = true;
+        stop_controls_ = false;
+        maneuver_reference_client_->SetReferenceModeHover(true);
+        publishHoldCommand();
+        publishStatus();
+        ReportCompletion(px4_ros2::Result::ModeFailureOther);
     }
 
 }
@@ -508,6 +641,8 @@ void ManeuverMode::startExecutionIfReady() {
 void ManeuverMode::onDeactivate() { 
 
     active_ = false;
+    // A start still waiting for an earlier tree ends with this activation.
+    start_pending_ = false;
     emergency_reference_hold_active_ = false;
     AcknowledgeCompletion();
     publishStatus();
@@ -581,6 +716,7 @@ void ManeuverMode::PrepareForMissionExit() {
 
     RCLCPP_INFO(node().get_logger(), "ManeuverMode::PrepareForMissionExit(): Mode %s stops setpoints for Mission Exit", mode_name_.c_str());
 
+    start_pending_ = false;
     stop_controls_ = true;
     tree_completion_reported_ = true;
     emergency_reference_hold_active_ = false;
@@ -675,6 +811,7 @@ void ManeuverMode::StopExecution(const char * diagnostic_reason) {
 
     on_next_activate_callback_.Cancel();
 
+    start_pending_ = false;
     active_ = false;
     emergency_reference_hold_active_ = false;
     publishStatus();
@@ -692,6 +829,10 @@ void ManeuverMode::updateSetpoint(float dt) {
     entry.text("callback_group_type", "MutuallyExclusive");
     entry.decimal("dt_s", dt);
     entry.commit();
+
+    // A start waiting for an earlier tree to stop holds the measured
+    // position below and retries here.
+    continuePendingStart();
 
     if (!stop_controls_) {
 

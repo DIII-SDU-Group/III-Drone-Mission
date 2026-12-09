@@ -125,6 +125,9 @@ namespace px4 {
         ModeProvider::SharedPtr mode_provider_;
 
         utils::Atomic<bool> is_active_ = false;
+
+        // MissionControl run of the current activation.
+        utils::Atomic<uint64_t> active_run_ = 0;
         utils::Atomic<bool> triggered_position_control_ = false;
 
         // The previous vehicle status as the re-selection check saw it

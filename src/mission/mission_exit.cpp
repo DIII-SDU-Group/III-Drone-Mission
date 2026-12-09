@@ -43,6 +43,7 @@ uint64_t MissionControl::BeginRun(std::chrono::steady_clock::time_point now) {
         run = ++run_;
         run_active_ = true;
         exit_latched_ = false;
+        run_mode_starts_ = 0;
         run_started_ = now;
         observed_handover_.reset();
         observed_handover_run_ = 0;
@@ -60,6 +61,11 @@ void MissionControl::EndRun() {
 bool MissionControl::RunActive() const {
     std::lock_guard<std::mutex> lock(state_mutex_);
     return run_active_;
+}
+
+uint64_t MissionControl::ActiveRun() const {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return run_active_ ? run_ : 0;
 }
 
 std::optional<MissionExitRecord> MissionControl::LatchExit(
@@ -218,15 +224,28 @@ std::optional<uint8_t> MissionControl::TakePlMapperExitCommand() {
     return Command::PL_MAPPER_CMD_STOP;
 }
 
-bool MissionControl::AdmitModeStart() {
+ModeStartAdmission MissionControl::AdmitModeStart() {
+    ModeStartAdmission admission = ModeStartAdmission::FreshRun;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         if (run_active_ && exit_latched_) {
-            return false;
+            return ModeStartAdmission::Refused;
+        }
+        if (run_active_ && run_mode_starts_++ > 0) {
+            admission = ModeStartAdmission::RunSuccessor;
         }
     }
     OpenDispatch();
-    return true;
+    return admission;
+}
+
+const char * iii_drone::mission::modeStartAdmissionLabel(ModeStartAdmission admission) {
+    switch (admission) {
+        case ModeStartAdmission::Refused: return "refused";
+        case ModeStartAdmission::FreshRun: return "fresh run";
+        case ModeStartAdmission::RunSuccessor: return "run successor";
+    }
+    return "refused";
 }
 
 void MissionControl::ResetForTest() {
@@ -235,6 +254,7 @@ void MissionControl::ResetForTest() {
         run_ = 0;
         run_active_ = false;
         exit_latched_ = false;
+        run_mode_starts_ = 0;
         run_started_ = {};
         last_exit_.reset();
         last_sample_timestamp_us_ = 0;
