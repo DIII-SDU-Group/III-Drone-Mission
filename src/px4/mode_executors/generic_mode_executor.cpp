@@ -106,6 +106,15 @@ GenericModeExecutor::GenericModeExecutor(
 
     );
 
+    // The board's gripper frames for a Land on the cable (canLand and the
+    // guard that aborts a running Land on the cable when the latch is lost).
+    gripper_board_ = std::make_unique<iii_drone::behavior::gripper_safety::GripperBoardStatusSubscription>(
+        node_, "/payload/charger_gripper/gripper_status");
+    cable_land_guard_timer_ = node_.create_wall_timer(
+        std::chrono::milliseconds(100),
+        [this]() { cableLandGuardTick(); }
+    );
+
     // PX4's land detector for disarm decisions (canDisarm).
     land_detected_ = std::make_unique<iii_drone::behavior::LatestMessageSubscription<px4_msgs::msg::VehicleLandDetected>>(
         node_,
@@ -814,6 +823,17 @@ int GenericModeExecutor::missionDoneSelectModeId() {
 
         mission_done_select_mode_id = px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_LAND;
 
+        // Never Land at the cable without the checks of a Land on the cable:
+        // a mission that ends there (a failure, an abort) ends in Hold.
+        if (IsLandOnCable(cableLandEvidence())) {
+            RCLCPP_WARN(
+                node_.get_logger(),
+                "GenericModeExecutor::missionDoneSelectModeId(): mission_done_select_mode is land, but the "
+                "aircraft is at the cable: selecting Hold instead."
+            );
+            mission_done_select_mode_id = px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_LOITER;
+        }
+
     } else if (mission_done_select_mode == "position") {
 
         mission_done_select_mode_id = px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_POSCTL;
@@ -887,6 +907,20 @@ bool GenericModeExecutor::scheduleActionIfAny(schedule_t & previous_schedule_cur
             schedule_current_ = schedule_land;
 
             deferFailsafesForHandoff(px4_ros2::ModeBase::kModeIDLand, "landing handoff");
+
+            {
+                // A Land on the cable is watched: a lost latch aborts it.
+                const auto evidence = cableLandEvidence();
+                cable_land_guard_armed_ = IsLandOnCable(evidence);
+                if (cable_land_guard_armed_) {
+                    RCLCPP_INFO(
+                        node_.get_logger(),
+                        "GenericModeExecutor::scheduleActionIfAny(): Landing on the cable (%s); a latch loss "
+                        "aborts it into Hold.",
+                        evidence.board_description.c_str()
+                    );
+                }
+            }
 
             // PX4 flies the landing: retire the hold Core still streams for
             // this consumer, or Core reports it as a lost consumer.
@@ -1767,7 +1801,98 @@ bool GenericModeExecutor::canLand() {
 
     }
 
+    // A Land on the cable needs a confirmed, held latch (2026-12-08: PX4
+    // Land after one CLOSED frame took the aircraft down to the ground).
+    const std::string cable_refusal = CableLandRefusal(cableLandEvidence());
+    if (!cable_refusal.empty()) {
+
+        RCLCPP_ERROR(
+            node_.get_logger(),
+            "GenericModeExecutor::canLand(): Landing rejected: %s.",
+            cable_refusal.c_str()
+        );
+
+        return false;
+
+    }
+
     return true;
+
+}
+
+CableLandEvidence GenericModeExecutor::cableLandEvidence() {
+
+    CableLandEvidence evidence;
+    const auto entry = current_mode_entry_.Load();
+    evidence.cable_mode = IsCableModeEntry(entry.key, entry.behavior_tree_xml_file);
+
+    const auto now = std::chrono::steady_clock::now();
+    if (!combined_drone_awareness_adapter_history_.empty() &&
+        std::chrono::duration<double>(now - combined_drone_awareness_received_at_.Load()).count() <=
+            kDisarmAwarenessMaxAgeS) {
+        const auto awareness = combined_drone_awareness_adapter_history_[0];
+        evidence.core_location = awareness.drone_location();
+        evidence.core_latched = awareness.gripper_latched();
+    }
+
+    if (gripper_board_) {
+        const auto board = gripper_board_->history();
+        const auto ros_now = node_.get_clock()->now();
+        evidence.board_closed_frame = board.ClosedFrameFresh(ros_now);
+        evidence.board_latch_held = board.Latched(ros_now);
+        evidence.board_description = board.Describe(ros_now);
+    } else {
+        evidence.board_description = "no gripper status subscription";
+    }
+
+    return evidence;
+
+}
+
+void GenericModeExecutor::cableLandGuardTick() {
+
+    if (!cable_land_guard_armed_) return;
+
+    if (!is_active_ || schedule_current_ != schedule_land) {
+        cable_land_guard_armed_ = false;
+        return;
+    }
+    if (!isArmed()) {
+        // Disarmed on the cable by PX4's land detector: the Land is over.
+        cable_land_guard_armed_ = false;
+        return;
+    }
+
+    const std::string reason = CableLandAbortReason(cableLandEvidence());
+    if (reason.empty()) return;
+
+    cable_land_guard_armed_ = false;
+
+    RCLCPP_ERROR(
+        node_.get_logger(),
+        "GenericModeExecutor::cableLandGuardTick(): LATCH LOST during the landing on the cable: %s. "
+        "Aborting PX4 Land: Hold, and ending the mission.",
+        reason.c_str()
+    );
+
+    // Hold first (the Land is cancelled with it), then end the run.
+    scheduleMode(
+        px4_ros2::ModeBase::kModeIDLoiter,
+        [this](px4_ros2::Result result) {
+            if (result != px4_ros2::Result::Success && result != px4_ros2::Result::Deactivated) {
+                RCLCPP_ERROR(
+                    node_.get_logger(),
+                    "GenericModeExecutor::cableLandGuardTick(): Hold after the latch loss: %s",
+                    px4_ros2::resultToString(result)
+                );
+            }
+        }
+    );
+
+    iii_drone::mission::MissionExitDecision decision;
+    decision.reason = iii_drone::mission::MissionExitReason::CableLatchLost;
+    decision.px4_nav_state = px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_LOITER;
+    triggerMissionExit(decision);
 
 }
 

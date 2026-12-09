@@ -12,6 +12,7 @@
 // with every III node a scripted stand-in except the decision nodes under
 // test.
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -34,12 +35,15 @@
 #include <iii_drone_mission/behavior/action_nodes/gripper_command_action_node.hpp>
 #include <iii_drone_mission/behavior/behavior_node_registry.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/maneuver_action_status_nodes.hpp>
+#include <iii_drone_mission/behavior/condition_nodes/verify_gripper_closed_condition_node.hpp>
+#include <iii_drone_interfaces/msg/gripper_status.hpp>
 #include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <iii_drone_mission/behavior/gripper_safety_nodes.hpp>
 #include <iii_drone_mission/mission/fault_injector.hpp>
 #include <iii_drone_mission/mission/mission_catalog.hpp>
 #include <iii_drone_mission/mission/mission_specification.hpp>
 #include <iii_drone_mission/px4/mode_executors/disarm_policy.hpp>
+#include <iii_drone_mission/px4/mode_executors/cable_land_policy.hpp>
 #include "ros_test_isolation.hpp"
 
 using namespace std::chrono_literals;
@@ -106,16 +110,65 @@ safety::Px4FlightEvidence Flying()
 // Evidence rules
 /*****************************************************************************/
 
-// R2: latched is a fresh CLOSED frame from the 1 Hz board.
-TEST(GripperBoardHistory, LatchedOnlyOnAFreshClosedFrame)
+// R2: latched is a confirmed run of fresh CLOSED frames from the 1 Hz board
+// (2026-12-08: one CLOSED frame was taken as a latch and PX4 Land followed).
+TEST(GripperBoardHistory, LatchedOnlyOnAConfirmedRunOfFreshClosedFrames)
 {
-    safety::GripperBoardHistory history;
+    safety::LatchCriteria criteria;
+    criteria.min_frames = 3;
+    criteria.min_span_s = 2.0;
+    safety::GripperBoardHistory history(criteria);
     EXPECT_FALSE(history.Latched(T(10.0)));
     history.OnFrame(true, T(10.0));
-    EXPECT_TRUE(history.Latched(T(12.5)));
-    EXPECT_FALSE(history.Latched(T(12.6)));
-    history.OnFrame(false, T(13.0));
-    EXPECT_FALSE(history.Latched(T(13.0)));
+    EXPECT_FALSE(history.Latched(T(10.0))) << "one frame";
+    history.OnFrame(true, T(11.0));
+    EXPECT_FALSE(history.Latched(T(11.0))) << "two frames over 1 s";
+    history.OnFrame(true, T(12.0));
+    EXPECT_TRUE(history.Latched(T(12.0)));
+    EXPECT_TRUE(history.LatchHeld(T(14.5)));
+    EXPECT_FALSE(history.Latched(T(14.6))) << "stale";
+    EXPECT_TRUE(history.LostAfterConfirmation(T(14.6)));
+    history.OnFrame(false, T(15.0));
+    EXPECT_FALSE(history.Latched(T(15.0)));
+    for (double t = 16.0; t <= 20.0; t += 1.0) history.OnFrame(true, T(t));
+    EXPECT_TRUE(history.Latched(T(20.0))) << "a new confirmed run";
+    EXPECT_FALSE(history.LatchHeld(T(20.0))) << "but a confirmed latch was lost before: never held";
+}
+
+// The 15:23 flicker (CLOSED, OPEN, CLOSED, OPEN) and the 15:27 run (three
+// CLOSED frames over 2 s, then OPEN) are no latch with the defaults.
+TEST(GripperBoardHistory, TheTwentySixteenTwelveEightFalseLatchesAreNoLatch)
+{
+    safety::GripperBoardHistory run1{safety::LatchCriteria{}};
+    const bool pattern1[] = {false, false, false, true, false, true, false, false};
+    for (int i = 0; i < 8; ++i) {
+        run1.OnFrame(pattern1[i], T(10.0 + i));
+        EXPECT_FALSE(run1.Latched(T(10.0 + i))) << i;
+    }
+    safety::GripperBoardHistory run2{safety::LatchCriteria{}};
+    const bool pattern2[] = {false, true, true, true, false, false};
+    for (int i = 0; i < 6; ++i) {
+        run2.OnFrame(pattern2[i], T(10.0 + i));
+        EXPECT_FALSE(run2.Latched(T(10.0 + i))) << i;
+    }
+}
+
+// With require_charging a CLOSED run needs the charger's power on a plateau.
+TEST(GripperBoardHistory, ChargingPlateauIsRequiredWhenConfigured)
+{
+    safety::LatchCriteria criteria;
+    criteria.min_frames = 2;
+    criteria.min_span_s = 1.5;
+    criteria.require_charging = true;
+    safety::GripperBoardHistory history(criteria);
+    const double power[] = {0.0, 15.6, 31.5, 47.0, 47.2};
+    for (int i = 0; i < 5; ++i) {
+        const double t = 10.0 + i;
+        history.OnChargingPower(power[i], T(t - 0.002));
+        history.OnChargerStatus(i == 0 ? safety::kChargerDisabled : safety::kChargerCharging, T(t - 0.001));
+        history.OnFrame(true, T(t));
+        EXPECT_EQ(history.Latched(T(t)), i == 4) << i;
+    }
 }
 
 // A gripper that just latched is never opened: OPEN for two board periods,
@@ -422,7 +475,8 @@ BT::Tree ProductionTree(
     const std::string & mode_key,
     const std::string & tree_id,
     const rclcpp::Node::SharedPtr & guard_node = nullptr,
-    const rclcpp::Node::SharedPtr & gripper_node = nullptr)
+    const rclcpp::Node::SharedPtr & gripper_node = nullptr,
+    const rclcpp::Node::SharedPtr & verify_node = nullptr)
 {
     RegisterInstantBuiltins(factory);
     for (const auto & manifest : iii_drone::behavior::CustomBehaviorNodeManifests()) {
@@ -434,6 +488,12 @@ BT::Tree ProductionTree(
                 "RetryUntilSuccessfulOnAborted");
         } else if (id == "GuardCableRelease" && guard_node) {
             factory.registerNodeType<iii_drone::behavior::GuardCableReleaseDecorator>("GuardCableRelease", guard_node);
+        } else if (id == "VerifyGripperClosed" && verify_node) {
+            BT::RosNodeParams params;
+            params.nh = verify_node;
+            params.default_port_value = "/payload/charger_gripper/gripper_status";
+            factory.registerNodeType<iii_drone::behavior::VerifyGripperClosedConditionNode>(
+                "VerifyGripperClosed", params);
         } else if (id == "VerifyGripperCommanded" && gripper_node) {
             factory.registerNodeType<iii_drone::behavior::VerifyGripperCommandedConditionNode>(
                 "VerifyGripperCommanded", gripper_node);
@@ -545,6 +605,104 @@ TEST_F(TreeSafety, ReachCableNotLatchedNeverLandsOrDisarmsOnTheCable)
     EXPECT_EQ(script.ticks["disarm_on_cable"], 0);
 }
 
+/*****************************************************************************/
+// Replay of the 2026-12-08 15:23 false cable landing: the board flickers
+// CLOSED/OPEN at 1 Hz while Core (as it did then) reports the CableLanding
+// succeeded. The real VerifyGripperClosed node reads the replayed frames;
+// no Land may be commanded. A genuine latch (CLOSED throughout) lands.
+/*****************************************************************************/
+
+namespace {
+
+class BoardReplay
+{
+public:
+    BoardReplay(const rclcpp::Node::SharedPtr & node, std::vector<bool> pattern)
+    : publisher_(node->create_publisher<iii_drone_interfaces::msg::GripperStatus>(
+          "/payload/charger_gripper/gripper_status", rclcpp::QoS(rclcpp::KeepLast(1)).best_effort())),
+      thread_([this, pattern]() {
+          for (std::size_t i = 0; !stop_; ++i) {
+              iii_drone_interfaces::msg::GripperStatus status;
+              status.gripper_status = pattern[i % pattern.size()]
+                  ? iii_drone_interfaces::msg::GripperStatus::GRIPPER_STATUS_CLOSED
+                  : iii_drone_interfaces::msg::GripperStatus::GRIPPER_STATUS_OPEN;
+              publisher_->publish(status);
+              for (int k = 0; k < 10 && !stop_; ++k) std::this_thread::sleep_for(100ms);  // 1 Hz
+          }
+      }) {}
+    ~BoardReplay()
+    {
+        stop_ = true;
+        thread_.join();
+    }
+
+private:
+    rclcpp::Publisher<iii_drone_interfaces::msg::GripperStatus>::SharedPtr publisher_;
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
+
+/** Ticks the tree in real time (the Delays stay real) while the node spins. */
+BT::NodeStatus TickWithSpin(BT::Tree & tree, const rclcpp::Node::SharedPtr & node)
+{
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(node);
+    std::atomic<bool> stop{false};
+    std::thread spinner([&]() {
+        while (!stop) executor.spin_some(20ms);
+    });
+    // The tree runs at test speed (instant Delays): let the node receive
+    // five seconds of frames first, as it does during a real landing.
+    std::this_thread::sleep_for(5s);
+    const auto status = tree.tickWhileRunning(10ms);
+    stop = true;
+    spinner.join();
+    return status;
+}
+
+}  // namespace
+
+TEST_F(TreeSafety, ReplayOfTheFifteenTwentyThreeFlickerCommandsNoLand)
+{
+    safety::SetProcessLatchCriteria(safety::LatchCriteria{});  // 4 frames over 2.5 s
+    auto node = std::make_shared<rclcpp::Node>("replay_fifteen_twenty_three");
+    // 15:27:07.58 CLOSED, 08.58 OPEN, 09.58 CLOSED, 10.58 OPEN, repeated.
+    BoardReplay replay(node, {true, false, true, false});
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore", nullptr, nullptr, node);
+    EXPECT_EQ(TickWithSpin(tree, node), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["cable_landing"], 1);
+    EXPECT_EQ(script.ticks["land"], 0);
+    EXPECT_EQ(script.ticks["disarm_on_cable"], 0);
+}
+
+TEST_F(TreeSafety, ReplayOfTheFifteenTwentySevenRunCommandsNoLand)
+{
+    safety::SetProcessLatchCriteria(safety::LatchCriteria{});
+    auto node = std::make_shared<rclcpp::Node>("replay_fifteen_twenty_seven");
+    // 15:30:05.18 .. 07.18 three CLOSED frames, then OPEN.
+    BoardReplay replay(node, {true, true, true, false, false, false});
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore", nullptr, nullptr, node);
+    EXPECT_EQ(TickWithSpin(tree, node), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["land"], 0);
+}
+
+TEST_F(TreeSafety, ReplayOfAGenuineLatchLands)
+{
+    safety::SetProcessLatchCriteria(safety::LatchCriteria{});
+    auto node = std::make_shared<rclcpp::Node>("replay_genuine_latch");
+    BoardReplay replay(node, {true});
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore", nullptr, nullptr, node);
+    // The tree ends successfully (PX4's own disarm is scripted as success).
+    EXPECT_EQ(TickWithSpin(tree, node), BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(script.ticks["land"], 1);
+}
+
 // R2: the gripper let go under PX4 Land (the vehicle came down to the
 // ground): the mission never disarms; PX4 does, on the ground, and Reach
 // Cable fails instead of handing over to Cable Charging.
@@ -570,7 +728,6 @@ TEST_F(TreeSafety, ReachCableWithoutAVerifiedCloseSendsNoLanding)
     NodeScript script;
     script.outcome["verify_gripper_close_commanded"] = Fails;
     // No contact: the board keeps reporting OPEN.
-    script.outcome["verify_gripper_closed_after_landing_failure"] = Fails;
     auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
     EXPECT_EQ(script.ticks["cable_landing"], 0);
@@ -586,7 +743,6 @@ TEST_F(TreeSafety, ReachCableFailedLandingKeepsAPossiblyLatchedGripperArmed)
     BT::BehaviorTreeFactory factory;
     NodeScript script;
     script.outcome["cable_landing"] = Fails;
-    script.outcome["verify_gripper_closed_after_landing_failure"] = Fails;
     script.outcome["gripper_unlatched_in_flight_after_failed_landing"] = Fails;
     auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
@@ -608,7 +764,6 @@ TEST_F(TreeSafety, ReachCableCloseNotSentIsCaughtBeforeTheLanding)
         rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local());
     BT::BehaviorTreeFactory factory;
     NodeScript script;
-    script.outcome["verify_gripper_closed_after_landing_failure"] = Fails;  // no contact
     auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore", nullptr, node);
 
     auto & injector = FaultInjector::Instance();
@@ -784,7 +939,7 @@ TEST_F(TreeSafety, LeaveCableTakeoffNeverAcceptedRecloses)
     script.outcome["cable_takeoff"] = Fails;
     auto tree = ProductionTree(factory, script, "leave_cable", "LeaveCable");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
-    EXPECT_EQ(script.ticks["cable_takeoff"], 8);
+    EXPECT_EQ(script.ticks["cable_takeoff"], 12);
     EXPECT_EQ(script.ticks["gripper_command_reclose_after_release"], 1);
     EXPECT_TRUE(script.disarm_forced.empty());
 }
@@ -920,4 +1075,57 @@ TEST_F(TreeSafety, GuardEndsOnceTheTakeoffIsAccepted)
     EXPECT_FALSE(iii_drone::behavior::GuardCableReleaseDecorator::TakeoffAccepted("GOAL_REJECTED_BY_SERVER"));
     EXPECT_TRUE(iii_drone::behavior::GuardCableReleaseDecorator::TakeoffAccepted("ACCEPTED"));
     EXPECT_TRUE(iii_drone::behavior::GuardCableReleaseDecorator::TakeoffAccepted("SUCCEEDED"));
+}
+
+/*****************************************************************************/
+// The mode executor's Land on the cable (cable_land_policy.hpp)
+/*****************************************************************************/
+
+TEST(CableLandPolicy, ALandAtTheCableNeedsAHeldLatchAndCore)
+{
+    using iii_drone::px4::CableLandEvidence;
+    CableLandEvidence ground;
+    ground.core_location = iii_drone::adapters::DRONE_LOCATION_IN_FLIGHT;
+    ground.core_latched = false;
+    EXPECT_FALSE(iii_drone::px4::IsLandOnCable(ground));
+    EXPECT_EQ(iii_drone::px4::CableLandRefusal(ground), "");
+
+    // 15:27:09.6: Reach Cable, one fresh CLOSED frame, nothing confirmed.
+    CableLandEvidence flicker;
+    flicker.cable_mode = true;
+    flicker.board_closed_frame = true;
+    flicker.core_latched = false;
+    EXPECT_TRUE(iii_drone::px4::IsLandOnCable(flicker));
+    EXPECT_NE(iii_drone::px4::CableLandRefusal(flicker), "");
+
+    CableLandEvidence held = flicker;
+    held.board_latch_held = true;
+    EXPECT_NE(iii_drone::px4::CableLandRefusal(held), "") << "Core does not agree";
+    held.core_latched = true;
+    EXPECT_EQ(iii_drone::px4::CableLandRefusal(held), "");
+    held.core_latched.reset();
+    EXPECT_NE(iii_drone::px4::CableLandRefusal(held), "") << "no recent Core awareness";
+
+    EXPECT_TRUE(iii_drone::px4::IsCableModeEntry("reach_cable", ""));
+    EXPECT_TRUE(iii_drone::px4::IsCableModeEntry("land_1", "behavior_trees/leave_cable_tree.xml"));
+    EXPECT_FALSE(iii_drone::px4::IsCableModeEntry("field_land", "behavior_trees/field_cycle_land_tree.xml"));
+}
+
+TEST(CableLandPolicy, ALatchLossAbortsTheLand)
+{
+    using iii_drone::px4::CableLandEvidence;
+    CableLandEvidence held;
+    held.cable_mode = true;
+    held.board_latch_held = true;
+    held.core_latched = true;
+    EXPECT_EQ(iii_drone::px4::CableLandAbortReason(held), "");
+    CableLandEvidence board_lost = held;
+    board_lost.board_latch_held = false;
+    EXPECT_NE(iii_drone::px4::CableLandAbortReason(board_lost), "");
+    CableLandEvidence core_lost = held;
+    core_lost.core_latched = false;
+    EXPECT_NE(iii_drone::px4::CableLandAbortReason(core_lost), "");
+    CableLandEvidence core_silent = held;
+    core_silent.core_latched.reset();
+    EXPECT_EQ(iii_drone::px4::CableLandAbortReason(core_silent), "") << "only a positive loss aborts";
 }

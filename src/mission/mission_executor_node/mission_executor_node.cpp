@@ -2,6 +2,7 @@
 // Includes
 /*****************************************************************************/
 
+#include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <iii_drone_mission/mission/mission_executor_node/mission_executor_node.hpp>
 #include <iii_drone_mission/mission/camera_direction_state.hpp>
 #include <iii_drone_mission/behavior/action_nodes/phase_waypoint_provider_action_node.hpp>
@@ -130,6 +131,11 @@ void DeclareManagedParameters(LifecycleConfigurator & configurator)
     configurator.DeclareParameter("/control/maneuver_controller/controlled_cancel_settle_time_s", double_t);
     configurator.DeclareParameter("/mission/manual_stick_input_threshold", double_t);
     configurator.DeclareParameter("/mission/mission_done_select_mode", string_t);
+    configurator.DeclareParameter("/control/maneuver_controller/cable_latch_confirm_min_frames", int_t);
+    configurator.DeclareParameter("/control/maneuver_controller/cable_latch_confirm_min_duration_s", double_t);
+    configurator.DeclareParameter("/control/maneuver_controller/cable_latch_require_charging", bool_t);
+    configurator.DeclareParameter("/control/maneuver_controller/cable_latch_min_charging_power_w", double_t);
+    configurator.DeclareParameter("/control/maneuver_controller/cable_latch_charging_plateau_tolerance", double_t);
 
     configurator.CreateConfiguration("maneuver_reference_client", {
         ConfigurationEntry("/mission/use_nans_when_hovering", bool_t),
@@ -162,6 +168,11 @@ void DeclareManagedParameters(LifecycleConfigurator & configurator)
     configurator.CreateConfiguration("mode_executor", {
         ConfigurationEntry("/mission/manual_stick_input_threshold", double_t),
         ConfigurationEntry("/mission/mission_done_select_mode", string_t),
+        ConfigurationEntry("/control/maneuver_controller/cable_latch_confirm_min_frames", int_t),
+        ConfigurationEntry("/control/maneuver_controller/cable_latch_confirm_min_duration_s", double_t),
+        ConfigurationEntry("/control/maneuver_controller/cable_latch_require_charging", bool_t),
+        ConfigurationEntry("/control/maneuver_controller/cable_latch_min_charging_power_w", double_t),
+        ConfigurationEntry("/control/maneuver_controller/cable_latch_charging_plateau_tolerance", double_t),
     });
 }
 
@@ -368,6 +379,30 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
     );
     DeclareManagedParameters(*configurator_);
     configurator_->validate();
+
+    {
+        // What counts as a cable latch: boot-only, the same for every tree
+        // node, the mode executor and custom operations of this process.
+        const auto parameters = configurator_->GetConfiguration("mode_executor");
+        iii_drone::behavior::gripper_safety::LatchCriteria criteria;
+        criteria.min_frames = static_cast<int>(parameters->GetParameter(
+            "/control/maneuver_controller/cable_latch_confirm_min_frames").as_int());
+        criteria.min_span_s = parameters->GetParameter(
+            "/control/maneuver_controller/cable_latch_confirm_min_duration_s").as_double();
+        criteria.require_charging = parameters->GetParameter(
+            "/control/maneuver_controller/cable_latch_require_charging").as_bool();
+        criteria.min_charging_power_w = parameters->GetParameter(
+            "/control/maneuver_controller/cable_latch_min_charging_power_w").as_double();
+        criteria.charging_plateau_tolerance = parameters->GetParameter(
+            "/control/maneuver_controller/cable_latch_charging_plateau_tolerance").as_double();
+        iii_drone::behavior::gripper_safety::SetProcessLatchCriteria(criteria);
+        RCLCPP_INFO(
+            get_logger(),
+            "MissionExecutorNode: a cable latch needs %d consecutive CLOSED frames over %.1f s%s.",
+            criteria.Sanitized().min_frames, criteria.Sanitized().min_span_s,
+            criteria.require_charging ? " and the charger's power on a plateau" : ""
+        );
+    }
     active_profile_ = ConfigurationProfile(get_parameter(kRuntimeProfileParameter).as_string());
 
     try {

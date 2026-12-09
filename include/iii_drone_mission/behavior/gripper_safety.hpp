@@ -12,6 +12,9 @@
 // R4  after the gripper opens the aircraft descends slowly (CableTakeoff);
 // R5  never disarmed with the gripper open.
 //
+// A latch is a confirmed run of CLOSED frames (LatchCriteria; 2026-12-08:
+// one to three CLOSED frames while the gripper only touched the conductor).
+//
 // Everything here is judged by receive time: the board reports its gripper
 // status at 1 Hz without a stamp, PX4 publishes its land detector at least at
 // 1 Hz and its position controller output every control cycle. Missing or
@@ -26,12 +29,15 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <rclcpp/rclcpp.hpp>
 
 #include <iii_drone_interfaces/msg/combined_drone_awareness.hpp>
 #include <iii_drone_interfaces/msg/gripper_command_state.hpp>
 #include <iii_drone_interfaces/msg/gripper_status.hpp>
+#include <iii_drone_interfaces/msg/charger_status.hpp>
+#include <std_msgs/msg/float32.hpp>
 #include <px4_msgs/msg/vehicle_land_detected.hpp>
 #include <px4_msgs/msg/vehicle_local_position_setpoint.hpp>
 #include <px4_msgs/msg/vehicle_status.hpp>
@@ -80,31 +86,126 @@ namespace gripper_safety {
     constexpr double kGravity = 9.80665;
 
     /**
-     * @brief The board's gripper frames as received: the last one, and how
-     * long it has reported OPEN without a CLOSED frame in between.
+     * @brief What counts as a latch (flight review 2026-12-08, S1; the same
+     * rule as Core's GripperEvidence): at least min_frames consecutive fresh
+     * CLOSED frames, no OPEN frame between them and no gap over
+     * kBoardStatusMaxAgeS, whose first and last frames lie at least
+     * min_span_s apart; with require_charging also a fresh CHARGING status
+     * whose last two power samples of the CLOSED run are at least
+     * min_charging_power_w and on a plateau (or a fresh FULLY_CHARGED). The
+     * floors (two frames over 1.5 s) hold whatever is configured.
+     */
+    struct LatchCriteria {
+        static constexpr int kFloorFrames = 2;
+        static constexpr double kFloorSpanS = 1.5;
+
+        int min_frames = 4;
+        double min_span_s = 2.5;
+        bool require_charging = false;
+        double min_charging_power_w = 5.0;
+        double charging_plateau_tolerance = 0.2;
+
+        LatchCriteria Sanitized() const {
+            LatchCriteria criteria = *this;
+            if (criteria.min_frames < kFloorFrames) criteria.min_frames = kFloorFrames;
+            if (!(criteria.min_span_s >= kFloorSpanS)) criteria.min_span_s = kFloorSpanS;
+            if (!(criteria.min_charging_power_w > 0.0)) criteria.min_charging_power_w = 0.0;
+            if (!(criteria.charging_plateau_tolerance >= 0.0)) criteria.charging_plateau_tolerance = 0.0;
+            return criteria;
+        }
+    };
+
+    namespace detail {
+        inline std::mutex & LatchCriteriaMutex() {
+            static std::mutex mutex;
+            return mutex;
+        }
+        inline LatchCriteria & ProcessLatchCriteriaStorage() {
+            static LatchCriteria criteria;
+            return criteria;
+        }
+    }  // namespace detail
+
+    /** The Mission process's latch criteria (set from the boot-only parameters at configure). */
+    inline void SetProcessLatchCriteria(const LatchCriteria & criteria) {
+        std::lock_guard<std::mutex> lock(detail::LatchCriteriaMutex());
+        detail::ProcessLatchCriteriaStorage() = criteria.Sanitized();
+    }
+
+    inline LatchCriteria ProcessLatchCriteria() {
+        std::lock_guard<std::mutex> lock(detail::LatchCriteriaMutex());
+        return detail::ProcessLatchCriteriaStorage();
+    }
+
+    /** ChargerStatus.charger_status values. */
+    constexpr std::uint8_t kChargerDisabled = 0;
+    constexpr std::uint8_t kChargerCharging = 1;
+    constexpr std::uint8_t kChargerFullyCharged = 2;
+
+    /**
+     * @brief The board's gripper frames as received: the last one, the
+     * current run of CLOSED (or OPEN) frames, the charger's evidence, and
+     * whether a confirmed latch has been lost since this history began.
      */
     class GripperBoardHistory {
     public:
+        GripperBoardHistory() : criteria_(ProcessLatchCriteria()) {}
+        explicit GripperBoardHistory(const LatchCriteria & criteria) : criteria_(criteria.Sanitized()) {}
+
         void OnFrame(bool closed, const rclcpp::Time & received_at) {
+            // Latch loss is judged at each frame against the state before it.
+            const bool was_latched = last_received_at_ && LatchedAt(received_at, false);
+            const bool gap = !last_received_at_ || received_at < *last_received_at_ ||
+                (received_at - *last_received_at_).seconds() > kBoardStatusMaxAgeS;
+            if (gap && confirmed_since_start_ && last_closed_) {
+                // The board went silent during a run: a confirmed latch is lost.
+                lost_after_confirmation_ = lost_after_confirmation_ || ever_confirmed_;
+            }
             if (closed) {
+                if (gap || !last_closed_ || !closed_since_) {
+                    closed_since_ = received_at;
+                    closed_frames_ = 0;
+                }
+                ++closed_frames_;
                 open_since_.reset();
                 open_frames_ = 0;
             } else {
-                // A new open window after a CLOSED frame, or after a gap in
-                // which a CLOSED frame may have been missed.
-                const bool gap = last_received_at_ &&
-                    (received_at - *last_received_at_).seconds() > kBoardStatusMaxAgeS;
+                if (was_latched || ever_confirmed_) lost_after_confirmation_ = true;
                 if (!open_since_ || !last_received_at_ || last_closed_ || gap) {
                     open_since_ = received_at;
                     open_frames_ = 0;
                 }
                 ++open_frames_;
+                closed_since_.reset();
+                closed_frames_ = 0;
             }
             last_closed_ = closed;
             last_received_at_ = received_at;
+            ++frames_;
+            if (!closed || closed_frames_ == 1) run_confirmed_ = false;
+            // A run is confirmed once, at a frame; the charger's evidence is
+            // needed only for that (its power varies once the aircraft arms).
+            if (closed && !run_confirmed_ && RunMeetsCriteria()) run_confirmed_ = true;
+            if (run_confirmed_) {
+                ever_confirmed_ = true;
+                confirmed_since_start_ = true;
+            }
+        }
+
+        void OnChargerStatus(std::uint8_t status, const rclcpp::Time & received_at) {
+            charger_status_ = status;
+            charger_received_at_ = received_at;
+        }
+
+        void OnChargingPower(double watts, const rclcpp::Time & received_at) {
+            previous_power_ = last_power_;
+            last_power_ = std::make_pair(watts, received_at);
         }
 
         bool HasFrame() const { return last_received_at_.has_value(); }
+
+        /** Frames received since this history began. */
+        std::uint64_t frames() const { return frames_; }
 
         double AgeS(const rclcpp::Time & now) const {
             return last_received_at_ ? (now - *last_received_at_).seconds() : -1.0;
@@ -114,8 +215,70 @@ namespace gripper_safety {
             return last_received_at_ && (now - *last_received_at_).seconds() <= kBoardStatusMaxAgeS;
         }
 
-        /** A fresh frame reports CLOSED: latched on the conductor. */
-        bool Latched(const rclcpp::Time & now) const { return Fresh(now) && last_closed_; }
+        /** The last frame is fresh and CLOSED (one frame: not a latch). */
+        bool ClosedFrameFresh(const rclcpp::Time & now) const { return Fresh(now) && last_closed_; }
+
+        int ClosedFrames() const { return closed_frames_; }
+
+        double ClosedSpanS() const {
+            return closed_since_ && last_received_at_ && closed_frames_ > 0
+                ? (*last_received_at_ - *closed_since_).seconds() : 0.0;
+        }
+
+        /** Why the charger does not confirm the current CLOSED run; empty when it does. */
+        std::string ChargingRefusal(const rclcpp::Time & now) const {
+            char text[200];
+            if (!charger_received_at_ || (now - *charger_received_at_).seconds() > kBoardStatusMaxAgeS) {
+                return "no fresh charger status";
+            }
+            if (charger_status_ == kChargerFullyCharged) return {};
+            if (charger_status_ != kChargerCharging) {
+                std::snprintf(text, sizeof(text), "the charger reports status %u, not CHARGING",
+                    static_cast<unsigned>(charger_status_));
+                return text;
+            }
+            const auto in_run = [this, &now](const std::optional<std::pair<double, rclcpp::Time>> & sample) {
+                return sample && closed_since_ && sample->second >= *closed_since_ &&
+                    (now - sample->second).seconds() <= kBoardStatusMaxAgeS && std::isfinite(sample->first);
+            };
+            if (!in_run(last_power_) || !in_run(previous_power_)) {
+                return "fewer than two charging power samples since the first CLOSED frame";
+            }
+            const double previous = previous_power_->first;
+            const double last = last_power_->first;
+            if (previous < criteria_.min_charging_power_w || last < criteria_.min_charging_power_w) {
+                std::snprintf(text, sizeof(text), "charging power %.1f W then %.1f W, below %.1f W",
+                    previous, last, criteria_.min_charging_power_w);
+                return text;
+            }
+            if (std::abs(last - previous) > criteria_.charging_plateau_tolerance * std::max(last, previous)) {
+                std::snprintf(text, sizeof(text), "charging power %.1f W then %.1f W is still changing",
+                    previous, last);
+                return text;
+            }
+            return {};
+        }
+
+        /**
+         * @brief Latched: the board's CLOSED is confirmed (LatchCriteria) and
+         * its last frame is fresh. A single frame, an OPEN frame or a stale
+         * status is never a latch.
+         */
+        bool Latched(const rclcpp::Time & now) const { return LatchedAt(now, true); }
+
+        /**
+         * @brief A latch was confirmed and then lost (an OPEN frame, or the
+         * board went silent) since this history began. Once set it stays:
+         * the on-cable phase never lands after a latch loss.
+         */
+        bool LostAfterConfirmation(const rclcpp::Time & now) const {
+            return lost_after_confirmation_ || (ever_confirmed_ && !Fresh(now));
+        }
+
+        /** Latched now and no latch loss since this history began. */
+        bool LatchHeld(const rclcpp::Time & now) const {
+            return Latched(now) && !LostAfterConfirmation(now);
+        }
 
         /**
          * @brief The board has reported OPEN, without a CLOSED frame in
@@ -128,27 +291,65 @@ namespace gripper_safety {
                 (now - *open_since_).seconds() >= min_open_s;
         }
 
+        const LatchCriteria & criteria() const { return criteria_; }
+
         std::string Describe(const rclcpp::Time & now) const {
             if (!last_received_at_) return "no gripper status frame from the board";
-            char text[160];
-            std::snprintf(
-                text, sizeof(text), "board reports %s (frame %.1f s old, %d consecutive OPEN frames over %.1f s)",
-                last_closed_ ? "CLOSED" : "OPEN", AgeS(now), last_closed_ ? 0 : open_frames_,
-                (!last_closed_ && open_since_) ? (now - *open_since_).seconds() : 0.0);
+            char text[512];
+            if (last_closed_) {
+                const std::string charging = criteria_.require_charging
+                    ? (ChargingRefusal(now).empty() ? std::string("; charger confirms")
+                                                    : "; charger: " + ChargingRefusal(now))
+                    : std::string();
+                std::snprintf(
+                    text, sizeof(text),
+                    "board reports CLOSED in %d consecutive frame(s) over %.1f s (a latch needs %d over %.1f s), "
+                    "frame %.1f s old%s%s",
+                    closed_frames_, ClosedSpanS(), criteria_.min_frames, criteria_.min_span_s, AgeS(now),
+                    charging.c_str(), LostAfterConfirmation(now) ? "; a confirmed latch was lost" : "");
+            } else {
+                std::snprintf(
+                    text, sizeof(text), "board reports OPEN (frame %.1f s old, %d consecutive OPEN frames over %.1f s)%s",
+                    AgeS(now), open_frames_, open_since_ ? (now - *open_since_).seconds() : 0.0,
+                    LostAfterConfirmation(now) ? "; a confirmed latch was lost" : "");
+            }
             return text;
         }
 
     private:
+        bool LatchedAt(const rclcpp::Time & now, bool require_fresh) const {
+            if (require_fresh && !Fresh(now)) return false;
+            return last_received_at_ && last_closed_ && run_confirmed_;
+        }
+
+        bool RunMeetsCriteria() const {
+            return last_received_at_ && last_closed_ && closed_frames_ >= criteria_.min_frames &&
+                ClosedSpanS() >= criteria_.min_span_s &&
+                (!criteria_.require_charging || ChargingRefusal(*last_received_at_).empty());
+        }
+
+        LatchCriteria criteria_;
         bool last_closed_ = false;
         std::optional<rclcpp::Time> last_received_at_;
+        std::optional<rclcpp::Time> closed_since_;
+        int closed_frames_ = 0;
         std::optional<rclcpp::Time> open_since_;
         int open_frames_ = 0;
+        std::uint64_t frames_ = 0;
+        bool run_confirmed_ = false;
+        bool ever_confirmed_ = false;
+        bool confirmed_since_start_ = false;
+        bool lost_after_confirmation_ = false;
+        std::uint8_t charger_status_ = kChargerDisabled;
+        std::optional<rclcpp::Time> charger_received_at_;
+        std::optional<std::pair<double, rclcpp::Time>> last_power_;
+        std::optional<std::pair<double, rclcpp::Time>> previous_power_;
     };
 
     /**
-     * @brief Keeps GripperBoardHistory for a behavior-tree node. Like
-     * LatestMessageSubscription, the callback co-owns the state, so a late
-     * delivery during tree teardown lands in live memory.
+     * @brief Keeps GripperBoardHistory for a behavior-tree node (and the mode
+     * executor). Like LatestMessageSubscription, the callbacks co-own the
+     * state, so a late delivery during tree teardown lands in live memory.
      */
     class GripperBoardStatusSubscription {
     public:
@@ -156,15 +357,30 @@ namespace gripper_safety {
         : state_(std::make_shared<State>()) {
             auto state = state_;
             auto clock = node.get_clock();
+            const auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort();
             subscription_ = node.create_subscription<iii_drone_interfaces::msg::GripperStatus>(
-                topic,
-                rclcpp::QoS(rclcpp::KeepLast(1)).best_effort(),
+                topic, qos,
                 [state, clock](iii_drone_interfaces::msg::GripperStatus::ConstSharedPtr message) {
                     const rclcpp::Time received_at = clock->now();
                     std::lock_guard<std::mutex> lock(state->mutex);
                     state->history.OnFrame(
                         message->gripper_status == iii_drone_interfaces::msg::GripperStatus::GRIPPER_STATUS_CLOSED,
                         received_at);
+                });
+            // The charger's status and power come with every board frame
+            // from the same node, next to gripper_status.
+            const auto base = topic.substr(0, topic.find_last_of('/'));
+            charger_subscription_ = node.create_subscription<iii_drone_interfaces::msg::ChargerStatus>(
+                base + "/charger_status", qos,
+                [state, clock](iii_drone_interfaces::msg::ChargerStatus::ConstSharedPtr message) {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    state->history.OnChargerStatus(message->charger_status, clock->now());
+                });
+            power_subscription_ = node.create_subscription<std_msgs::msg::Float32>(
+                base + "/charging_power", qos,
+                [state, clock](std_msgs::msg::Float32::ConstSharedPtr message) {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    state->history.OnChargingPower(message->data, clock->now());
                 });
         }
 
@@ -180,6 +396,8 @@ namespace gripper_safety {
         };
         std::shared_ptr<State> state_;
         rclcpp::Subscription<iii_drone_interfaces::msg::GripperStatus>::SharedPtr subscription_;
+        rclcpp::Subscription<iii_drone_interfaces::msg::ChargerStatus>::SharedPtr charger_subscription_;
+        rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr power_subscription_;
     };
 
     using GripperCommandState = iii_drone_interfaces::msg::GripperCommandState;

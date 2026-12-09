@@ -36,9 +36,14 @@
                 <SubTree ID="SecureGripperAfterFailedLanding"/>
             </Fallback>
 
-            <!-- R2: land (and later disarm) on the cable only with a fresh
-                 latched CLOSED from the board (1 Hz) immediately before. Not
-                 latched: no Land on the cable; the mode fails into Hold. -->
+            <!-- R2: land (and later disarm) on the cable only after
+                 CableLanding succeeded (Core: a confirmed latch and a staged
+                 thrust reduction the conductor carried) and with the latch
+                 confirmed and held since this tree started (no OPEN frame, no
+                 silent board after confirmation). Not held: no Land on the
+                 cable; the mode fails into Hold. The executor refuses a Land
+                 on the cable without a held latch as well, and aborts a
+                 running one into Hold on a latch loss. -->
             <RetryUntilSuccessful name="verify_gripper_latched_before_land_retry" num_attempts="30">
                 <Decorator ID="Delay" name="delay_verify_gripper_latched_before_land" delay_msec="100">
                     <Condition
@@ -383,16 +388,11 @@
                             </Decorator>
                         </Sequence>
 
-                        <!-- The board reports the gripper at 1 Hz: 2.5 s covers two
-                             status periods after a landing that did not report success. -->
-                        <RetryUntilSuccessful name="verify_gripper_closed_after_landing_failure_retry_until_successful" num_attempts="25">
-                            <Decorator ID="Delay" name="delay_verify_gripper_closed_after_landing_failure" delay_msec="100">
-                                <Condition
-                                    ID="VerifyGripperClosed"
-                                    name="verify_gripper_closed_after_landing_failure"
-                                />
-                            </Decorator>
-                        </RetryUntilSuccessful>
+                        <!-- A landing that did not succeed is never taken as a
+                             landing because the board reports CLOSED: only a
+                             CableLanding success (a confirmed latch and a
+                             conductor that carries the aircraft) leads to
+                             Land on the cable (flight review 2026-12-08, S1). -->
                     </Fallback>
 
                 </Decorator>

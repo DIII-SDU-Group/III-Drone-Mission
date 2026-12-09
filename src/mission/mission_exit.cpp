@@ -20,6 +20,8 @@ const char * iii_drone::mission::missionExitReasonLabel(MissionExitReason reason
             return "operator stick override";
         case MissionExitReason::Failsafe:
             return "PX4 failsafe";
+        case MissionExitReason::CableLatchLost:
+            return "cable latch lost during the landing on the cable";
         case MissionExitReason::None:
         default:
             return "none";

@@ -320,7 +320,10 @@ The package test suite currently validates:
   never touching the cable (`fault_missions_test.cpp`); the catalog rules
   (`test_mission_catalog.py`)
 - gripper safety on the cable (docs/mission-and-behavior-layer.md, "Gripper
-  safety on the cable"): latched only on a fresh CLOSED frame, the commanded
+  safety on the cable"): latched only on a confirmed run of CLOSED frames
+  (with the charger's power), a latch loss sticky per node, replays of the
+  2026-12-08 false latches through the real `VerifyGripperClosed`, the
+  executor's Land-on-the-cable policy, the commanded
   CLOSE, the release gate and guard, the executor's disarm matrix, and the
   production Reach Cable and Leave Cable trees with stand-ins (latched landing,
   not latched, gripper lost under Land, failed push, failed or refused

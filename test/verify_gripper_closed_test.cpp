@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <iii_drone_mission/behavior/condition_nodes/verify_gripper_closed_condition_node.hpp>
+#include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <rcutils/logging.h>
 #include "ros_test_isolation.hpp"
 
@@ -68,6 +69,11 @@ protected:
         params.nh = node_;
         params.default_port_value = "/payload/charger_gripper/gripper_status";
         BT::NodeConfig config;
+        // The floor criteria (2 frames over 1.5 s), no charger evidence.
+        iii_drone::behavior::gripper_safety::LatchCriteria criteria;
+        criteria.min_frames = 2;
+        criteria.min_span_s = 1.5;
+        iii_drone::behavior::gripper_safety::SetProcessLatchCriteria(criteria);
         condition_ = std::make_unique<VerifyGripperClosedConditionNode>("verify_gripper_closed", config, params);
     }
 
@@ -78,22 +84,25 @@ protected:
         rclcpp::shutdown();
     }
 
-    // Publishes a board frame until the node has received it (a CLOSED
-    // frame shows as latched; OPEN frames are given 0.5 s).
+    // Publishes a board frame until the node has received it.
     void frame(uint8_t value) {
         GripperStatus message;
         message.gripper_status = value;
+        const auto before = condition_->board_history().frames();
         for (int attempt = 0; attempt < 50; ++attempt) {
             publisher_->publish(message);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             rclcpp::spin_some(node_);
-            if (value == GripperStatus::GRIPPER_STATUS_CLOSED &&
-                condition_->evaluate(now()) == BT::NodeStatus::SUCCESS) {
-                return;
-            }
+            if (condition_->board_history().frames() > before) return;
         }
-        if (value == GripperStatus::GRIPPER_STATUS_CLOSED) {
-            FAIL() << "gripper status frame not received";
+        FAIL() << "gripper status frame not received";
+    }
+
+    // CLOSED frames over 1.6 s: a confirmed latch with the floor criteria.
+    void confirmedLatch() {
+        for (int i = 0; i < 3; ++i) {
+            if (i > 0) std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            frame(GripperStatus::GRIPPER_STATUS_CLOSED);
         }
     }
 
@@ -112,7 +121,6 @@ TEST_F(VerifyGripperClosedTest, MissingFirstSampleFailsQuietly) {
     ScopedLogCapture logs;
     EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
     frame(GripperStatus::GRIPPER_STATUS_CLOSED);
-    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::SUCCESS);
     EXPECT_EQ(logs.count(RCUTILS_LOG_SEVERITY_WARN, "No gripper status"), 0U);
 }
 
@@ -129,13 +137,46 @@ TEST_F(VerifyGripperClosedTest, OpenGripperIsNotClosed) {
     EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
 }
 
+// 2026-12-08: one CLOSED frame was taken as a latch; it never is.
+TEST_F(VerifyGripperClosedTest, OneClosedFrameIsNotALatch) {
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
+}
+
+TEST_F(VerifyGripperClosedTest, AConfirmedRunIsALatch) {
+    confirmedLatch();
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::SUCCESS);
+}
+
+// A flicker (CLOSED, OPEN, CLOSED) is never a latch.
+TEST_F(VerifyGripperClosedTest, AFlickerIsNotALatch) {
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    frame(GripperStatus::GRIPPER_STATUS_OPEN);
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
+}
+
 // R2: a CLOSED frame the board stopped refreshing is unknown, never latched
 // (the board reports at 1 Hz; 2.5 s covers two and a half periods).
 TEST_F(VerifyGripperClosedTest, StaleClosedFrameIsNotLatched) {
-    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    confirmedLatch();
     const rclcpp::Time received = now();
     EXPECT_EQ(condition_->evaluate(received + rclcpp::Duration::from_seconds(2.0)), BT::NodeStatus::SUCCESS);
     EXPECT_EQ(condition_->evaluate(received + rclcpp::Duration::from_seconds(2.6)), BT::NodeStatus::FAILURE);
+}
+
+// An OPEN frame after a confirmed latch is a latch loss, and it stays one:
+// a later confirmed run is not accepted by the same node (no Land or disarm
+// after a loss in the on-cable phase).
+TEST_F(VerifyGripperClosedTest, ALossAfterConfirmationIsSticky) {
+    confirmedLatch();
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::SUCCESS);
+    frame(GripperStatus::GRIPPER_STATUS_OPEN);
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
+    confirmedLatch();
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
 }
 
 // The ROS tick path decides on the fresh frame, not the base class's message.
