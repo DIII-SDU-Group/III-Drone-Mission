@@ -154,7 +154,7 @@ namespace px4 {
 
         void completeActionGoalForMissionExit();
 
-        void sendPlMapperExitCommand(uint8_t command);
+        void sendPlMapperCommand(uint8_t command, const std::string & reason);
 
         std::mutex mission_exit_mutex_;
         rclcpp::CallbackGroup::SharedPtr mission_exit_callback_group_;

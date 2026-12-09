@@ -85,6 +85,7 @@ set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/behavior_node_registry.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/latest_message_subscription.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/powerline_geometry.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/powerline_estimate_gate.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/overview_origin_guard.hpp"
 
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/behavior/action_nodes/maneuver_action_node.hpp"
@@ -545,6 +546,10 @@ if(BUILD_TESTING)
     test/waypoint_corridor_partition_test.cpp
   )
 
+  iii_drone_mission_add_isolated_gtest(iii_drone_top_crossing_clearance_test
+    test/top_crossing_clearance_test.cpp
+  )
+
   iii_drone_mission_add_isolated_gtest(iii_drone_corridor_inspection_route_test
     test/corridor_inspection_route_test.cpp
   )
@@ -660,6 +665,11 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_waypoint_corridor_partition_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_waypoint_corridor_partition_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_waypoint_corridor_partition_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_top_crossing_clearance_test)
+    target_include_directories(iii_drone_top_crossing_clearance_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_top_crossing_clearance_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_top_crossing_clearance_test ${dependencies})
   endif()
 
   if(TARGET iii_drone_corridor_inspection_route_test)

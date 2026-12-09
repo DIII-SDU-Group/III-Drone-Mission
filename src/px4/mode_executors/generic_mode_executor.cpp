@@ -242,6 +242,13 @@ void GenericModeExecutor::onActivate() {
 
     }
 
+    if (MissionStartStopsPlMapper(mission_specification_->required_capabilities())) {
+        sendPlMapperCommand(
+            iii_drone_interfaces::msg::PLMapperCommand::PL_MAPPER_CMD_STOP,
+            "the mission does not use perception"
+        );
+    }
+
     deferFailsafesForHandoff((*current_mode_)->id(), "mission activation");
 
     if (arming == ActivationArming::ScheduleOwnedMode) {
@@ -1984,7 +1991,7 @@ void GenericModeExecutor::triggerMissionExit(const MissionExitDecision & decisio
     };
     steps.stop_side_effects = [this]() {
         if (const auto command = MissionControl::Process().TakePlMapperExitCommand()) {
-            sendPlMapperExitCommand(*command);
+            sendPlMapperCommand(*command, "Mission Exit: stopping the PL mapper the mission started");
         }
     };
     steps.end_run_bookkeeping = [this, decision]() {
@@ -2069,12 +2076,14 @@ void GenericModeExecutor::completeActionGoalForMissionExit() {
 
 }
 
-void GenericModeExecutor::sendPlMapperExitCommand(uint8_t command) {
+void GenericModeExecutor::sendPlMapperCommand(uint8_t command, const std::string & reason) {
 
     if (!pl_mapper_command_client_ || !pl_mapper_command_client_->service_is_ready()) {
-        RCLCPP_WARN(
+        // Profiles without powerline perception have no mapper.
+        RCLCPP_INFO(
             node_.get_logger(),
-            "GenericModeExecutor::sendPlMapperExitCommand(): PL mapper command service unavailable; mapper left as the mission left it"
+            "GenericModeExecutor::sendPlMapperCommand(): PL mapper command service unavailable; not sent (%s)",
+            reason.c_str()
         );
         return;
     }
@@ -2084,16 +2093,18 @@ void GenericModeExecutor::sendPlMapperExitCommand(uint8_t command) {
     auto logger = node_.get_logger();
     pl_mapper_command_client_->async_send_request(
         request,
-        [logger](rclcpp::Client<iii_drone_interfaces::srv::PLMapperCommand>::SharedFuture future) {
+        [logger, reason](rclcpp::Client<iii_drone_interfaces::srv::PLMapperCommand>::SharedFuture future) {
             if (future.get()->pl_mapper_ack !=
                     iii_drone_interfaces::srv::PLMapperCommand::Response::PL_MAPPER_ACK_SUCCESS) {
-                RCLCPP_WARN(logger, "GenericModeExecutor: PL mapper refused the Mission Exit stop command");
+                RCLCPP_WARN(logger, "GenericModeExecutor: PL mapper refused the command (%s)", reason.c_str());
             }
         }
     );
     RCLCPP_INFO(
         node_.get_logger(),
-        "GenericModeExecutor::sendPlMapperExitCommand(): Stopping the PL mapper started by the exited mission"
+        "GenericModeExecutor::sendPlMapperCommand(): PL mapper command %u sent: %s",
+        static_cast<unsigned>(command),
+        reason.c_str()
     );
 
 }

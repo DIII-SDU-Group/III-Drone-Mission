@@ -360,6 +360,34 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
     double highest_z = (*highest_point)[2];
     middle_line_point = *highest_point;
 
+    // Over the top: clear the top conductor's highest point, not the stored
+    // line's height at its capture station (the conductor sags between the
+    // pylons and is higher towards them).
+    const double top_sag_rise = pl_geom::TopConductorSagRise(
+        *highest_point,
+        pylon_a,
+        pylon_b,
+        configuration_->GetParameter("/behavior/top_crossing_sag_ratio").as_double(),
+        configuration_->GetParameter("/behavior/top_crossing_unknown_span_sag_m").as_double()
+    );
+    const double top_crossing_z = pl_geom::TopCrossingAltitude(
+        *highest_point,
+        pylon_a,
+        pylon_b,
+        configuration_->GetParameter("/behavior/top_crossing_sag_ratio").as_double(),
+        configuration_->GetParameter("/behavior/top_crossing_unknown_span_sag_m").as_double(),
+        configuration_->GetParameter("/behavior/top_clearance_m").as_double()
+    );
+    RCLCPP_INFO(
+        node_->get_logger(),
+        "PowerlineWaypointProviderActionNode::tick(): Over-the-top crossing altitude %.3f = top line %.3f + sag rise %.3f (%s) + top clearance %.3f",
+        top_crossing_z,
+        highest_z,
+        top_sag_rise,
+        (pylon_a && pylon_b) ? "pylon span" : "no pylon span: fixed allowance",
+        configuration_->GetParameter("/behavior/top_clearance_m").as_double()
+    );
+
     RCLCPP_DEBUG(
         node_->get_logger(),
         "PowerlineWaypointProviderActionNode::tick(): Found middle line point:\n[%f, %f, %f]",
@@ -774,7 +802,7 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
 
     if (force_above_corridor_route) {
         point_t vertical_escape = start_state_position;
-        vertical_escape[2] = highest_z + configuration_->GetParameter("/behavior/top_clearance_m").as_double();
+        vertical_escape[2] = top_crossing_z;
         shared_queue->push_back(vertical_escape);
     }
 
@@ -887,7 +915,7 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
     }
 
     point_t negative_top_waypoint = *negative_clearance;
-    negative_top_waypoint[2] = highest_z + configuration_->GetParameter("/behavior/top_clearance_m").as_double();
+    negative_top_waypoint[2] = top_crossing_z;
     point_t positive_top_waypoint = *positive_clearance;
     positive_top_waypoint[2] = negative_top_waypoint[2];
 

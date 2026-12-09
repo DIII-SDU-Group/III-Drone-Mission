@@ -10,6 +10,7 @@
 using iii_drone::px4::ActivationArming;
 using iii_drone::px4::DecideActivationArming;
 using iii_drone::px4::ExecutorActivation;
+using iii_drone::px4::MissionStartStopsPlMapper;
 using iii_drone::px4::ReactivateOnOwnedModeReselection;
 using Activation = px4_ros2::ModeExecutorBase::Settings::Activation;
 
@@ -84,4 +85,23 @@ TEST(ExecutorActivation, ReactivatesOnlyOnAGroundReselectionAfterARunEnded) {
     EXPECT_FALSE(ReactivateOnOwnedModeReselection(true, false, true, false, true));
     // Another mode selected.
     EXPECT_FALSE(ReactivateOnOwnedModeReselection(false, false, true, false, false));
+}
+
+// A mission without perception stops a mapper left running; a perception
+// mission starts it itself. The installed field-maneuvers (F6 on 2026-12-08)
+// stops it, the powerline approach does not.
+TEST(ExecutorActivation, OnlyMissionsWithoutPerceptionStopThePlMapperAtStart) {
+    EXPECT_TRUE(MissionStartStopsPlMapper({}));
+    EXPECT_TRUE(MissionStartStopsPlMapper({"payload"}));
+    EXPECT_FALSE(MissionStartStopsPlMapper({"perception"}));
+    EXPECT_FALSE(MissionStartStopsPlMapper({"overview", "payload", "perception"}));
+
+    const auto catalog = iii_drone::mission::MissionCatalog::LoadInstalled();
+    const auto required = [&](const std::string & catalog_id) {
+        return iii_drone::mission::MissionSpecification(catalog, catalog->entry(catalog_id), nullptr)
+            .required_capabilities();
+    };
+    EXPECT_TRUE(MissionStartStopsPlMapper(required("field-maneuvers")));
+    EXPECT_FALSE(MissionStartStopsPlMapper(required("powerline-approach-experimental")));
+    EXPECT_FALSE(MissionStartStopsPlMapper(required("reach-charge-leave-experimental")));
 }

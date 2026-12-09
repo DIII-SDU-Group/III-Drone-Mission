@@ -36,6 +36,8 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
     configurator.DeclareParameter("/behavior/hover_on_cable_target_yaw_rate", double_t);
     configurator.DeclareParameter("/behavior/cable_release_push_acceleration", double_t);
     configurator.DeclareParameter("/behavior/top_clearance_m", double_t);
+    configurator.DeclareParameter("/behavior/top_crossing_sag_ratio", double_t);
+    configurator.DeclareParameter("/behavior/top_crossing_unknown_span_sag_m", double_t);
     configurator.DeclareParameter("/behavior/horizontal_clearance_m", double_t);
     configurator.DeclareParameter("/behavior/under_cable_clearance_m", double_t);
     configurator.DeclareParameter("/behavior/inside_powerline_xy_distance_threshold_m", double_t);
@@ -78,6 +80,8 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
     configurator.CreateConfiguration("powerline_waypoint_provider_action_node", {
         ConfigurationEntry("/behavior/line_min_height_above_drone", double_t),
         ConfigurationEntry("/behavior/top_clearance_m", double_t),
+        ConfigurationEntry("/behavior/top_crossing_sag_ratio", double_t),
+        ConfigurationEntry("/behavior/top_crossing_unknown_span_sag_m", double_t),
         ConfigurationEntry("/behavior/horizontal_clearance_m", double_t),
         ConfigurationEntry("/behavior/inside_powerline_xy_distance_threshold_m", double_t),
         ConfigurationEntry("/behavior/under_cable_clearance_m", double_t),

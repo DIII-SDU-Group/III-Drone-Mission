@@ -1,9 +1,11 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include <px4_ros2/components/mode_executor.hpp>
 
+#include <iii_drone_mission/mission/capabilities.hpp>
 #include <iii_drone_mission/mission/mission_specification.hpp>
 
 namespace iii_drone::px4 {
@@ -38,6 +40,23 @@ enum class ActivationArming {
     ArmFirst,           ///< Disarmed, and the owned mode may run disarmed: arm, then schedule it.
     Refuse,             ///< Disarmed, and the owned mode may not run disarmed: never arm.
 };
+
+/**
+ * Perception runs only while a mission or the operator needs it. A mission
+ * that does not declare the perception capability stops the PL mapper when it
+ * starts: a mapper an operator left running (a look at the lines, a stored
+ * overview) would otherwise run through the whole mission, costing CPU and
+ * publishing lines nothing in the mission uses (F6 on 2026-12-08). A
+ * perception mission starts the mapper itself (PLMapperCommand start).
+ */
+inline bool MissionStartStopsPlMapper(const std::vector<std::string> & required_capabilities) {
+    for (const auto & capability : required_capabilities) {
+        if (capability == iii_drone::mission::kCapabilityPerception) {
+            return false;
+        }
+    }
+    return true;
+}
 
 inline ActivationArming DecideActivationArming(bool armed, bool owned_mode_allows_activation_when_disarmed) {
     if (armed) {

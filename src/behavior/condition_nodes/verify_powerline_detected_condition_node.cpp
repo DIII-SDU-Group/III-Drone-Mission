@@ -2,6 +2,7 @@
 // Includes
 /*****************************************************************************/
 
+#include <iii_drone_mission/behavior/powerline_estimate_gate.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/verify_powerline_detected_condition_node.hpp>
 #include <iii_drone_mission/mission/fault_injector.hpp>
 #include <iii_drone_mission/behavior/powerline_geometry.hpp>
@@ -324,6 +325,20 @@ NodeStatus VerifyPowerlineDetectedConditionNode::onTick(const std::shared_ptr<ii
     );
 
     if (!last_msg) {
+        setOutput("n_lines", 0);
+        return NodeStatus::FAILURE;
+    }
+
+    // Held lines (mapper paused, frozen or stopped) are no detection.
+    if (IsHeldPowerlineEstimate(last_msg->estimate)) {
+        RCLCPP_WARN_THROTTLE(
+            node_ptr_->get_logger(),
+            *node_ptr_->get_clock(),
+            2000,
+            "VerifyPowerlineDetectedConditionNode::onTick(): %s: the PL mapper's lines are %s, not measured; not a detection",
+            name().c_str(),
+            PowerlineEstimateLabel(last_msg->estimate).c_str()
+        );
         setOutput("n_lines", 0);
         return NodeStatus::FAILURE;
     }

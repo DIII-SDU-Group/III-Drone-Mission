@@ -467,3 +467,43 @@ bool iii_drone::behavior::powerline_geometry::PylonSpanMatchesPowerlineDirection
 
     return acuteAngleBetween(span_direction, powerline_direction_no_z) <= max_mismatch_rad;
 }
+
+double iii_drone::behavior::powerline_geometry::TopConductorSagRise(
+    const point_t & top_point,
+    const std::optional<point_t> & pylon_a,
+    const std::optional<point_t> & pylon_b,
+    double sag_ratio,
+    double unknown_span_sag_m
+) {
+    const double unknown = std::max(0.0, unknown_span_sag_m);
+    if (!pylon_a || !pylon_b || !std::isfinite(sag_ratio)) {
+        return unknown;
+    }
+    vector_t span_vector = *pylon_b - *pylon_a;
+    span_vector[2] = 0.0;
+    const double span = span_vector.norm();
+    if (!std::isfinite(span) || span < 1e-3) {
+        return unknown;
+    }
+    const double sag = std::max(0.0, sag_ratio) * span;
+    vector_t from_a = top_point - *pylon_a;
+    from_a[2] = 0.0;
+    const double station = from_a.dot(span_vector) / span;
+    if (!std::isfinite(station) || station < 0.0 || station > span) {
+        return std::max(sag, unknown);
+    }
+    return sag;
+}
+
+double iii_drone::behavior::powerline_geometry::TopCrossingAltitude(
+    const point_t & top_point,
+    const std::optional<point_t> & pylon_a,
+    const std::optional<point_t> & pylon_b,
+    double sag_ratio,
+    double unknown_span_sag_m,
+    double top_clearance_m
+) {
+    return top_point[2]
+        + TopConductorSagRise(top_point, pylon_a, pylon_b, sag_ratio, unknown_span_sag_m)
+        + top_clearance_m;
+}

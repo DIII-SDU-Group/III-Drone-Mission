@@ -174,6 +174,34 @@ namespace powerline_geometry {
         double horizontal_clearance_m
     );
 
+    // How far the top conductor may rise above its stored overview height.
+    // The overview stores each conductor as a straight line at the height
+    // measured at one station of the span, but the conductor sags between
+    // the pylons, and the attachments need not be level: anywhere in the
+    // span it may be up to its sag above the stored height. With both pylons
+    // known (pylon_a, pylon_b, horizontal positions) that is
+    // sag_ratio * span; without them, or for a stored line outside the span
+    // (another span), unknown_span_sag_m (at least).
+    double TopConductorSagRise(
+        const iii_drone::types::point_t & top_point,
+        const std::optional<iii_drone::types::point_t> & pylon_a,
+        const std::optional<iii_drone::types::point_t> & pylon_b,
+        double sag_ratio,
+        double unknown_span_sag_m
+    );
+
+    // The altitude of an over-the-top crossing: top_clearance_m above the
+    // highest point of the top conductor's span (TopConductorSagRise above
+    // the stored top line).
+    double TopCrossingAltitude(
+        const iii_drone::types::point_t & top_point,
+        const std::optional<iii_drone::types::point_t> & pylon_a,
+        const std::optional<iii_drone::types::point_t> & pylon_b,
+        double sag_ratio,
+        double unknown_span_sag_m,
+        double top_clearance_m
+    );
+
     bool PylonSpanMatchesPowerlineDirection(
         const iii_drone::types::point_t & pylon_a,
         const iii_drone::types::point_t & pylon_b,

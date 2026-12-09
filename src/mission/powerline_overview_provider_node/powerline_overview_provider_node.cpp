@@ -2,6 +2,7 @@
 // Includes
 /*****************************************************************************/
 
+#include <iii_drone_mission/behavior/powerline_estimate_gate.hpp>
 #include <iii_drone_mission/mission/powerline_overview_provider_node/powerline_overview_provider_node.hpp>
 #include <iii_drone_mission/mission/profile_restrictions.hpp>
 
@@ -662,6 +663,17 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
             continue;
         }
         latest_evaluated_stamp_ns = latest_stamp_ns;
+
+        // Only measured lines are an overview: a sample published while the
+        // mapper was still paused, frozen or stopped holds old lines.
+        if (iii_drone::behavior::IsHeldPowerlineEstimate(latest_pl.estimate)) {
+            stable_sample_count = 0;
+            previous_stable_candidate.reset();
+            last_wait_reason = "the PL mapper's lines are " +
+                iii_drone::behavior::PowerlineEstimateLabel(latest_pl.estimate) + ", not measured";
+            rate.sleep();
+            continue;
+        }
 
         if (latest_pl.lines.size() >= overview_gnss::kMinimumPowerlineOverviewLines) {
 
