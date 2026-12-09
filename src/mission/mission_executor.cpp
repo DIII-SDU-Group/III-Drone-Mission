@@ -210,19 +210,8 @@ void MissionExecutor::Start(
 
     registerMissionSwitchMode();
 
-    // Not fatal: PX4 allows few external registrations, and without the
-    // check the system daemon only refuses to download PX4 logs.
-    px4_log_download_arming_check_ = std::make_unique<iii_drone::px4::Px4LogDownloadArmingCheck>(
-        *mode_provider_->mode_node()
-    );
-    if (!px4_log_download_arming_check_->Register()) {
-        RCLCPP_ERROR(
-            node_->get_logger(),
-            "MissionExecutor::Start(): The PX4 log download arming check is missing; the system daemon will "
-            "refuse PX4 log downloads."
-        );
-        px4_log_download_arming_check_.reset();
-    }
+    // Arming is not gated here: III's arming authority (a boot service)
+    // owns the one PX4 arming check, so a mission restart never drops it.
 
     executor_.add_node(mode_provider_->mode_node());
 
@@ -343,11 +332,6 @@ void MissionExecutor::Stop() {
     }
 
     // Each unregistration reaches PX4 on its own (PaceUnregistration).
-    if (px4_log_download_arming_check_ != nullptr) {
-        px4_log_download_arming_check_.reset();
-        iii_drone::px4::PaceUnregistration();
-    }
-
     // Unregister it first: PX4 accepts one replacement of its Mission mode,
     // and the next selected mission registers its own.
     if (mission_switch_mode_ != nullptr) {

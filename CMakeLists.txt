@@ -74,7 +74,6 @@ set(III_DRONE_MISSION_INCLUDE_DIRS
 set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/maneuver_mode.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/mission_switch_mode.hpp"
-  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/px4_log_download_arming_check.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/pending_activation_callback.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/mode_provider.hpp"
 
@@ -148,7 +147,6 @@ set(III_DRONE_MISSION_HDRS
 set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/px4/modes/maneuver_mode.cpp"
   "${PROJECT_SOURCE_DIR}/src/px4/modes/mission_switch_mode.cpp"
-  "${PROJECT_SOURCE_DIR}/src/px4/px4_log_download_arming_check.cpp"
   "${PROJECT_SOURCE_DIR}/src/px4/modes/mode_provider.cpp"
 
   "${PROJECT_SOURCE_DIR}/src/px4/mode_executors/generic_mode_executor.cpp"
@@ -459,6 +457,31 @@ custom_cpp_target(custom_operation
   "${PROJECT_SOURCE_DIR}/src/operations/custom_operation_node.cpp"
 )
 
+# III's arming authority (docs/runtime-launch-and-node-graph.md): its own
+# small library and executable, so the boot-time process carries no behavior
+# trees and its sources stay out of the mission catalog's build contract.
+set(III_ARMING_AUTHORITY_DEPENDENCIES rclcpp px4_msgs px4_ros2_cpp iii_drone_interfaces)
+add_library(iii_drone_arming_authority_lib SHARED
+  "${PROJECT_SOURCE_DIR}/src/arming/arming_hold_registry.cpp"
+  "${PROJECT_SOURCE_DIR}/src/arming/arming_authority.cpp"
+)
+target_include_directories(iii_drone_arming_authority_lib PUBLIC
+  "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:include>"
+)
+ament_target_dependencies(iii_drone_arming_authority_lib ${III_ARMING_AUTHORITY_DEPENDENCIES})
+install(TARGETS iii_drone_arming_authority_lib
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
+)
+ament_export_libraries(iii_drone_arming_authority_lib)
+
+add_executable(arming_authority "${PROJECT_SOURCE_DIR}/src/arming/arming_authority_node.cpp")
+target_link_libraries(arming_authority iii_drone_arming_authority_lib)
+ament_target_dependencies(arming_authority ${III_ARMING_AUTHORITY_DEPENDENCIES})
+install(TARGETS arming_authority DESTINATION lib/${PROJECT_NAME})
+
 ############
 # Install ##
 ############
@@ -497,6 +520,11 @@ if(BUILD_TESTING)
 
   ament_add_pytest_test(iii_drone_corridor_waypoint_trees_test
     test/test_corridor_waypoint_trees.py
+    PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
+  )
+
+  ament_add_pytest_test(iii_drone_arming_authority_isolation_test
+    test/test_arming_authority_isolation.py
     PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
   )
 
@@ -596,8 +624,12 @@ if(BUILD_TESTING)
     test/mission_switch_mode_test.cpp
   )
 
-  iii_drone_mission_add_isolated_gtest(iii_drone_px4_log_download_lock_test
-    test/px4_log_download_lock_test.cpp
+  iii_drone_mission_add_isolated_gtest(iii_drone_arming_hold_registry_test
+    test/arming_hold_registry_test.cpp
+  )
+  iii_drone_mission_add_isolated_gtest(iii_drone_arming_authority_test
+    test/arming_authority_test.cpp
+    TIMEOUT 120
   )
 
   iii_drone_mission_add_isolated_gtest(iii_drone_fault_injection_test
@@ -742,11 +774,12 @@ if(BUILD_TESTING)
     ament_target_dependencies(iii_drone_mission_switch_mode_test ${dependencies})
   endif()
 
-  if(TARGET iii_drone_px4_log_download_lock_test)
-    target_include_directories(iii_drone_px4_log_download_lock_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
-    target_link_libraries(iii_drone_px4_log_download_lock_test iii_drone_mission_lib)
-    ament_target_dependencies(iii_drone_px4_log_download_lock_test ${dependencies})
-  endif()
+  foreach(arming_test iii_drone_arming_hold_registry_test iii_drone_arming_authority_test)
+    if(TARGET ${arming_test})
+      target_link_libraries(${arming_test} iii_drone_arming_authority_lib)
+      ament_target_dependencies(${arming_test} ${III_ARMING_AUTHORITY_DEPENDENCIES})
+    endif()
+  endforeach()
   if(TARGET iii_drone_fault_injection_test)
     target_include_directories(iii_drone_fault_injection_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_fault_injection_test iii_drone_mission_lib)

@@ -48,7 +48,6 @@
 #include <iii_drone_mission/px4/modes/mode_provider.hpp>
 #include <iii_drone_mission/px4/mode_executors/generic_mode_executor.hpp>
 #include <iii_drone_mission/px4/modes/mission_switch_mode.hpp>
-#include <iii_drone_mission/px4/px4_log_download_arming_check.hpp>
 
 /*****************************************************************************/
 // PX4:
@@ -164,7 +163,6 @@ namespace mission {
         std::shared_ptr<iii_drone::px4::MissionSwitchMode> mission_switch_mode_;
 
         // Refuses arming while the system daemon downloads a PX4 log.
-        std::unique_ptr<iii_drone::px4::Px4LogDownloadArmingCheck> px4_log_download_arming_check_;
 
         rclcpp::Executor & executor_;
 
