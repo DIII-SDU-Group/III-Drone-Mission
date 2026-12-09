@@ -112,15 +112,18 @@ TEST_F(ArmingHoldClientTest, ScopedHoldIsReleasedAtTheEndOfItsScope) {
     startAuthority();
     ArmingHoldClient client("hold_client_test", "/test", fastOptions());
     ASSERT_TRUE(eventually([&]() {
-        ArmingHoldClient::Scoped probe(client, "test/probe", "probe");
+        ArmingHoldClient::Scoped probe(client, "test/probe", "probe", 10s);
         return probe.placement().accepted;
     }));
+    std::string owner;
     {
-        ArmingHoldClient::Scoped hold(client, kOwner, "mission selection being applied");
+        ArmingHoldClient::Scoped hold(client, kOwner, "mission selection being applied", 10s);
         ASSERT_TRUE(hold.placement().accepted) << hold.placement().message;
-        EXPECT_TRUE(held(kOwner));
+        owner = hold.owner();
+        EXPECT_EQ(owner.rfind(std::string(kOwner) + "/", 0), 0u) << owner;
+        EXPECT_TRUE(held(owner));
     }
-    EXPECT_TRUE(eventually([&]() { return !held(kOwner); }));
+    EXPECT_TRUE(eventually([&]() { return !held(owner); }));
 }
 
 TEST_F(ArmingHoldClientTest, NoAuthorityIsReportedAndTheHoldIsSentOnceItIsBack) {
@@ -142,6 +145,69 @@ TEST_F(ArmingHoldClientTest, NoAuthorityIsReportedAndTheHoldIsSentOnceItIsBack) 
     EXPECT_TRUE(eventually([&]() { return held(kOwner); }, 8000ms));
     client.Release(kOwner);
     EXPECT_TRUE(eventually([&]() { return !held(kOwner); }));
+}
+
+// Arming audit: overlapping operations never release each other's hold.
+TEST_F(ArmingHoldClientTest, OverlappingOperationsHaveTheirOwnOwners) {
+    startAuthority();
+    ArmingHoldClient client("hold_client_test", "/test", fastOptions());
+    ASSERT_TRUE(eventually([&]() { return client.Hold("test/probe", "probe").accepted; }));
+    client.Release("test/probe");
+    const auto first = client.Acquire(kOwner, "first selection", 10s);
+    const auto second = client.Acquire(kOwner, "second selection", 10s);
+    ASSERT_TRUE(first.placement.accepted && second.placement.accepted);
+    EXPECT_NE(first.owner, second.owner);
+    EXPECT_TRUE(held(first.owner) && held(second.owner));
+    client.Release(first.owner);
+    EXPECT_TRUE(eventually([&]() { return !held(first.owner); }));
+    EXPECT_TRUE(held(second.owner));
+    client.Release(second.owner);
+}
+
+// D7: an operation that never returns does not hold arming past its timeout.
+TEST_F(ArmingHoldClientTest, AnOperationHoldEndsAtItsTimeout) {
+    startAuthority();
+    ArmingHoldClient client("hold_client_test", "/test", fastOptions());
+    ASSERT_TRUE(eventually([&]() { return client.Hold("test/probe", "probe").accepted; }));
+    client.Release("test/probe");
+    const auto operation = client.Acquire(kOwner, "a hung selection", 1200ms);
+    ASSERT_TRUE(operation.placement.accepted) << operation.placement.message;
+    EXPECT_TRUE(held(operation.owner));
+    // Released at 1.2 s (not merely left to its 1.5 s ttl and refreshed).
+    EXPECT_TRUE(eventually([&]() { return !held(operation.owner); }, 4000ms));
+    EXPECT_TRUE(client.Held().empty());
+}
+
+// An authority that is starting gets the reply window to offer its service.
+TEST_F(ArmingHoldClientTest, AHoldWaitsForAnAuthorityThatIsStarting) {
+    ArmingHoldClient client("hold_client_test", "/test", fastOptions());
+    std::thread starter([this]() {
+        std::this_thread::sleep_for(500ms);
+        startAuthority();
+    });
+    const auto operation = client.Acquire(kOwner, "selection right after a boot", 10s);
+    starter.join();
+    EXPECT_TRUE(operation.placement.accepted) << operation.placement.message;
+    client.Release(operation.owner);
+}
+
+// The fail-safe policy of a ground-only operation (mission selection).
+TEST(ArmingHoldClientRefusalTest, OnlyAnAcceptedHoldLetsAGroundOnlyOperationRun) {
+    ArmingHoldClient::Placement accepted;
+    accepted.accepted = true;
+    accepted.answered = true;
+    EXPECT_EQ(ArmingHoldClient::RequiredHoldRefusal(accepted), "");
+
+    ArmingHoldClient::Placement silent;
+    silent.message = "III's arming authority did not answer within 1500 ms";
+    EXPECT_EQ(ArmingHoldClient::RequiredHoldRefusal(silent), silent.message);
+
+    ArmingHoldClient::Placement refused;
+    refused.answered = true;
+    refused.message = "owner must not be empty";
+    EXPECT_NE(ArmingHoldClient::RequiredHoldRefusal(refused).find("refused the hold"), std::string::npos);
+
+    EXPECT_NE(ArmingHoldClient::RequiredHoldRefusal(ArmingHoldClient::Placement{}), "");
 }
 
 }  // namespace

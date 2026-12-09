@@ -172,8 +172,10 @@ The selection is drone state: the executor stores it in
 `~/.local/state/iii/mission`) and restores it at every start while the entry
 is installed with the same entry hash; otherwise the profile default runs and
 the status says why. Selection holds arming at the arming authority
-(`mission_executor/mission_selection`) and is refused while PX4 reports the
-vehicle armed or in the air. See docs/mission-and-behavior-layer.md, "Mission
+(`mission_executor/mission_selection/<n>`, an operation hold that ends after
+60 s at the latest) and is refused while PX4 reports the vehicle armed or in
+the air, and when the authority does not accept the hold within 1.5 s
+(nothing is changed then). See docs/mission-and-behavior-layer.md, "Mission
 selection".
 
 ## Power-Line Approach Without Contact

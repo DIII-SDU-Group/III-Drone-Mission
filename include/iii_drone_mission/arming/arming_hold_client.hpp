@@ -9,7 +9,9 @@
 #include <condition_variable>
 #include <map>
 #include <memory>
+#include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,9 +39,18 @@ namespace arming {
      * executor, so a service callback of the owner may hold and wait for the
      * authority's answer.
      *
-     * Holds are best effort: when the authority does not answer (III not
-     * booted, a restart) Hold() says so after reply_timeout and the hold is
-     * sent again at every refresh until it is released.
+     * When the authority does not answer (III not booted, a restart) Hold()
+     * says so after reply_timeout (waiting that long for its service too)
+     * and the hold is sent again at every refresh until it is released. An
+     * operation that must not run unheld refuses on that answer
+     * (RequiredHoldRefusal), as the other clients do for ground-only
+     * operations (docs/runtime-launch-and-node-graph.md, "Arming
+     * authority").
+     *
+     * Acquire() is an operation hold: an owner of its own (<name>/<n>), so
+     * two overlapping operations never release each other's hold, and a
+     * deadline after which the client releases it and logs a WARN even when
+     * the operation never returns (arming audit D7).
      */
     class ArmingHoldClient final {
 
@@ -82,9 +93,27 @@ namespace arming {
         Placement Hold(const std::string & owner, const std::string & reason);
 
         /**
+         * @brief An operation hold: placed under a fresh owner <name>/<n> and
+         * ended at timeout unless released first. Waits like Hold().
+         */
+        struct Operation {
+            std::string owner;
+            Placement placement;
+        };
+        Operation Acquire(const std::string & name, const std::string & reason, std::chrono::milliseconds timeout);
+
+        /**
          * @brief Releases the owner's hold (sent at once; never waits).
          */
         void Release(const std::string & owner);
+
+        /**
+         * @brief Why an operation that must hold arming may not run, or empty.
+         *
+         * Not accepted (no authority, its service not there, no answer, a
+         * refusal) means PX4 would not deny arming meanwhile.
+         */
+        static std::string RequiredHoldRefusal(const Placement & placement);
 
         /**
          * @brief The owners this client holds for.
@@ -96,12 +125,22 @@ namespace arming {
          */
         class Scoped final {
         public:
-            Scoped(ArmingHoldClient & client, const std::string & owner, const std::string & reason)
-                : client_(client), owner_(owner), placement_(client.Hold(owner, reason)) {}
+            // An operation hold (Acquire) for the scope; it ends at timeout at the latest.
+            Scoped(
+                ArmingHoldClient & client,
+                const std::string & name,
+                const std::string & reason,
+                std::chrono::milliseconds timeout
+            ) : client_(client) {
+                auto operation = client.Acquire(name, reason, timeout);
+                owner_ = std::move(operation.owner);
+                placement_ = std::move(operation.placement);
+            }
             ~Scoped() { client_.Release(owner_); }
             Scoped(const Scoped &) = delete;
             Scoped & operator=(const Scoped &) = delete;
             const Placement & placement() const { return placement_; }
+            const std::string & owner() const { return owner_; }
         private:
             ArmingHoldClient & client_;
             std::string owner_;
@@ -116,6 +155,8 @@ namespace arming {
             std::string reason;
             Clock::time_point sent_at{};
             bool sent = false;
+            // An operation hold's end (Acquire); none for a Hold().
+            std::optional<Clock::time_point> deadline;
         };
 
         // One answer Hold() waits for.
@@ -138,6 +179,7 @@ namespace arming {
         mutable std::mutex mutex_;
         std::map<std::string, Wanted> wanted_;
         std::vector<std::string> releases_;
+        std::uint64_t sequence_ = 0;
 
         std::atomic<bool> running_{false};
         std::thread thread_;

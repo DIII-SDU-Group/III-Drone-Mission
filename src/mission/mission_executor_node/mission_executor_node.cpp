@@ -730,19 +730,25 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
 
     // Arming is held from here until the selection is applied and stored, so
     // RC or QGC cannot arm a half-changed mission; the vehicle check follows
-    // the hold. Best effort: without an answer from the authority the
-    // selection proceeds, says so, and the vehicle check still refuses.
+    // the hold. A selection is made only on the ground, where the hold
+    // matters, so it fails safe: without the authority's acceptance (within
+    // the client's reply window) nothing is selected.
     std::optional<iii_drone::arming::ArmingHoldClient::Scoped> arming_hold;
-    std::string hold_warning;
     if (arming_hold_client_ != nullptr) {
         arming_hold.emplace(
             *arming_hold_client_,
-            kSelectionHoldOwner,
-            "mission selection being applied: " + requested_id
+            kSelectionHoldName,
+            "mission selection being applied: " + requested_id,
+            kSelectionHoldTimeout
         );
-        if (!arming_hold->placement().accepted) {
-            hold_warning = "arming was not held while the selection was applied: " + arming_hold->placement().message;
-            RCLCPP_WARN(get_logger(), "Mission selection: %s", hold_warning.c_str());
+        const std::string hold_refusal =
+            iii_drone::arming::ArmingHoldClient::RequiredHoldRefusal(arming_hold->placement());
+        if (!hold_refusal.empty()) {
+            refuse(
+                "mission selection refused: arming cannot be held while it is applied (" + hold_refusal +
+                "); nothing was changed. Boot III ('iii system boot') and select again"
+            );
+            return;
         }
     }
 
@@ -829,9 +835,6 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
             "): it does not survive a restart of the mission executor";
         warnings.push_back(selection_note_);
         RCLCPP_ERROR(get_logger(), "Mission selection: %s", selection_note_.c_str());
-    }
-    if (!hold_warning.empty()) {
-        warnings.push_back(hold_warning);
     }
     std::string warning;
     for (const auto & item : warnings) {

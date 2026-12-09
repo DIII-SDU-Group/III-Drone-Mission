@@ -138,7 +138,9 @@ namespace mission {
         // Selection holds arming at III's arming authority while it is
         // applied, and is refused while PX4 reports the vehicle armed or in
         // the air (docs/arming-hold-audit, D3).
-        static constexpr const char * kSelectionHoldOwner = "mission_executor/mission_selection";
+        // An operation hold per selection: mission_executor/mission_selection/<n>.
+        static constexpr const char * kSelectionHoldName = "mission_executor/mission_selection";
+        static constexpr std::chrono::milliseconds kSelectionHoldTimeout{60000};
         std::unique_ptr<iii_drone::arming::ArmingHoldClient> arming_hold_client_;
         rclcpp::CallbackGroup::SharedPtr selection_vehicle_cb_group_;
         rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr selection_vehicle_status_sub_;

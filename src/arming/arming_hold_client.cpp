@@ -56,6 +56,16 @@ ArmingHoldClient::~ArmingHoldClient() {
 }
 
 ArmingHoldClient::Placement ArmingHoldClient::Hold(const std::string & owner, const std::string & reason) {
+    const auto started = Clock::now();
+    if (!client_->service_is_ready()) {
+        // An authority that is starting (a boot, a restart) gets the reply
+        // window to offer its service.
+        client_->wait_for_service(options_.reply_timeout);
+    }
+    const auto remaining = std::max(
+        std::chrono::milliseconds(0),
+        options_.reply_timeout - std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started)
+    );
     auto waiter = std::make_shared<Waiter>();
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -67,13 +77,43 @@ ArmingHoldClient::Placement ArmingHoldClient::Hold(const std::string & owner, co
     }
     sendHold(owner, reason, waiter);
     std::unique_lock<std::mutex> lock(waiter->mutex);
-    if (!waiter->done.wait_for(lock, options_.reply_timeout, [&waiter]() { return waiter->ready; })) {
+    if (!waiter->done.wait_for(lock, remaining, [&waiter]() { return waiter->ready; })) {
         Placement placement;
         placement.message = "III's arming authority did not answer within " +
             std::to_string(options_.reply_timeout.count()) + " ms; the hold is sent again until released";
         return placement;
     }
     return waiter->placement;
+}
+
+ArmingHoldClient::Operation ArmingHoldClient::Acquire(
+    const std::string & name,
+    const std::string & reason,
+    std::chrono::milliseconds timeout
+) {
+    Operation operation;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        operation.owner = name + "/" + std::to_string(++sequence_);
+        wanted_[operation.owner].deadline = Clock::now() + timeout;
+    }
+    operation.placement = Hold(operation.owner, reason);
+    if (!operation.placement.accepted) {
+        RCLCPP_WARN(
+            node_->get_logger(),
+            "arming hold %s (%s) not in place: %s",
+            operation.owner.c_str(), reason.c_str(), operation.placement.message.c_str()
+        );
+    }
+    return operation;
+}
+
+std::string ArmingHoldClient::RequiredHoldRefusal(const Placement & placement) {
+    if (placement.accepted) return "";
+    if (placement.answered) {
+        return "III's arming authority refused the hold: " + placement.message;
+    }
+    return placement.message.empty() ? std::string("III's arming authority did not answer") : placement.message;
 }
 
 void ArmingHoldClient::Release(const std::string & owner) {
@@ -169,9 +209,22 @@ void ArmingHoldClient::run() {
         }
         std::vector<std::pair<std::string, std::string>> refresh;
         std::vector<std::string> releases;
+        std::vector<std::pair<std::string, std::string>> expired;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const auto now = Clock::now();
+            for (auto it = wanted_.begin(); it != wanted_.end();) {
+                if (it->second.deadline && now >= *it->second.deadline) {
+                    // The operation outlived its timeout: its hold ends (D7).
+                    expired.emplace_back(it->first, it->second.reason);
+                    if (std::find(releases_.begin(), releases_.end(), it->first) == releases_.end()) {
+                        releases_.push_back(it->first);
+                    }
+                    it = wanted_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
             for (auto & [owner, wanted] : wanted_) {
                 if (wanted.sent && now - wanted.sent_at < options_.refresh) continue;
                 wanted.sent = true;
@@ -179,6 +232,14 @@ void ArmingHoldClient::run() {
                 refresh.emplace_back(owner, wanted.reason);
             }
             releases = releases_;
+        }
+        for (const auto & [owner, reason] : expired) {
+            RCLCPP_WARN(
+                node_->get_logger(),
+                "arming hold %s (%s) ended at its operation's timeout while the operation still ran; "
+                "arming is no longer held for it",
+                owner.c_str(), reason.c_str()
+            );
         }
         for (const auto & [owner, reason] : refresh) {
             sendHold(owner, reason, nullptr);
