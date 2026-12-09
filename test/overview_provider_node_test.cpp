@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -185,6 +186,10 @@ protected:
         node->activate();
         executor_ = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
         executor_->add_node(node->get_node_base_interface());
+        // The fixture keeps the node until its executor has stopped: a test's
+        // own handle goes out of scope before TearDown, and destroying a node
+        // while the executor waits on its subscriptions crashes in rmw_wait.
+        nodes_.push_back(node);
         spin_thread_ = std::thread([executor = executor_]() { executor->spin(); });
         return node;
     }
@@ -195,6 +200,7 @@ protected:
             if (spin_thread_.joinable()) spin_thread_.join();
             executor_.reset();
         }
+        nodes_.clear();
     }
 
     template <typename ServiceT>
@@ -215,6 +221,7 @@ protected:
     rclcpp::Node::SharedPtr client_node_;
     std::unique_ptr<FakePx4> px4_;
     std::shared_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
+    std::vector<std::shared_ptr<rclcpp_lifecycle::LifecycleNode>> nodes_;
     std::thread spin_thread_;
 };
 
