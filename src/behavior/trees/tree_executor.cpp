@@ -778,7 +778,8 @@ void TreeExecutor::registerNodes() {
         factory_.registerNodeType<GetGripperAlignmentYawConditionNode>(
             "GetGripperAlignmentYaw",
             params,
-            tf_buffer_
+            tf_buffer_,
+            configurator_->GetConfiguration("get_gripper_alignment_yaw_condition_node")
         );
     }
 

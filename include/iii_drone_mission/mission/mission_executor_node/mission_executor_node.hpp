@@ -1,5 +1,7 @@
 #pragma once
 
+#include <iii_drone_interfaces/msg/string_stamped.hpp>
+
 #include <cstdint>
 
 /*****************************************************************************/
@@ -117,6 +119,8 @@ namespace mission {
         // Watches the optional capability nodes (supervision's
         // capability_lifecycle_nodes); null when the profile has none.
         CapabilityMonitor::SharedPtr capability_monitor_;
+        // The camera's cable-direction availability (CameraDirectionState).
+        rclcpp::Subscription<iii_drone_interfaces::msg::StringStamped>::SharedPtr camera_direction_status_sub_;
         MissionCatalog::SharedPtr mission_catalog_;
         std::string active_profile_;
         std::string default_catalog_id_;

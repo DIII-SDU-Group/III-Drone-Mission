@@ -120,6 +120,21 @@ namespace powerline_geometry {
     // GetGripperAlignmentYaw.
     double WrapCableAxisYawError(double angle);
 
+    // The world yaw of a line's axis (its x axis projected on the
+    // horizontal), from its orientation in the world frame. No value for a
+    // non-finite or vertical axis.
+    std::optional<double> CableAxisWorldYaw(
+        const iii_drone::types::quaternion_t & world_orientation
+    );
+
+    // Whether a cable axis agrees with the corridor axis within tolerance_rad
+    // (either direction of the axis).
+    bool CableAxisWithinCorridor(
+        double cable_axis_yaw,
+        double corridor_axis_yaw,
+        double tolerance_rad
+    );
+
     std::optional<iii_drone::types::point_t> SelectHighestPoint(
         const std::vector<iii_drone::types::point_t> & points
     );

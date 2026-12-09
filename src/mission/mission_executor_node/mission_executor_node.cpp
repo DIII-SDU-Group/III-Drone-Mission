@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/mission/mission_executor_node/mission_executor_node.hpp>
+#include <iii_drone_mission/mission/camera_direction_state.hpp>
 #include <iii_drone_mission/behavior/action_nodes/phase_waypoint_provider_action_node.hpp>
 #include <iii_drone_core/diagnostics/hil_trace.hpp>
 #include <iii_drone_mission/mission/mission_exit.hpp>
@@ -266,6 +267,15 @@ MissionExecutorNode::MissionExecutorNode(
     arming_hold_client_ = std::make_unique<iii_drone::arming::ArmingHoldClient>(
         "mission_selection_arming_hold",
         "/mission/mission_executor"
+    );
+
+    iii_drone::mission::CameraDirectionState::Process().Clear();
+    camera_direction_status_sub_ = create_subscription<iii_drone_interfaces::msg::StringStamped>(
+        "/perception/pl_dir_computer/camera_direction_status",
+        10,
+        [](const iii_drone_interfaces::msg::StringStamped::SharedPtr msg) {
+            iii_drone::mission::CameraDirectionState::Process().Report(msg->data);
+        }
     );
 
     get_mission_catalog_service_ = create_service<iii_drone_interfaces::srv::GetMissionCatalog>(
@@ -1013,6 +1023,17 @@ void MissionExecutorNode::publishMissionModeStatus() {
     }
     if (msg.mission_active && !msg.required_modes_registered) {
         msg.degraded_reasons.push_back("not all mission modes are registered with PX4");
+    }
+    // A mission holding because the camera cannot give the cable direction
+    // (low light, no cable in view) says so instead of silently waiting.
+    if (msg.mission_active) {
+        if (const auto hold = iii_drone::mission::CameraDirectionState::Process().CurrentHold()) {
+            msg.degraded = true;
+            msg.degraded_reasons.push_back(*hold);
+            if (msg.degraded_reason.empty()) {
+                msg.degraded_reason = *hold;
+            }
+        }
     }
     msg.ready = mission_executor_ != nullptr && !msg.degraded;
 

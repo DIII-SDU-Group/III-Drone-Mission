@@ -4,6 +4,8 @@
 
 #include <iii_drone_mission/behavior/powerline_geometry.hpp>
 
+#include <iii_drone_core/utils/math.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -587,3 +589,36 @@ std::vector<int> iii_drone::behavior::powerline_geometry::CorridorStopIndices(
     }
     return stops;
 }
+
+namespace iii_drone {
+namespace behavior {
+namespace powerline_geometry {
+
+std::optional<double> CableAxisWorldYaw(
+    const iii_drone::types::quaternion_t & world_orientation
+) {
+    if (!world_orientation.allFinite() || world_orientation.norm() < 1e-6F) {
+        return std::nullopt;
+    }
+    const iii_drone::types::vector_t axis =
+        iii_drone::math::quatToMat(world_orientation) * iii_drone::types::vector_t(1, 0, 0);
+    if (!axis.allFinite() || std::hypot(axis(0), axis(1)) < 1e-3) {
+        return std::nullopt;
+    }
+    return std::atan2(axis(1), axis(0));
+}
+
+bool CableAxisWithinCorridor(
+    double cable_axis_yaw,
+    double corridor_axis_yaw,
+    double tolerance_rad
+) {
+    if (!std::isfinite(cable_axis_yaw) || !std::isfinite(corridor_axis_yaw) || !std::isfinite(tolerance_rad)) {
+        return false;
+    }
+    return std::abs(WrapCableAxisYawError(cable_axis_yaw - corridor_axis_yaw)) <= tolerance_rad;
+}
+
+}  // namespace powerline_geometry
+}  // namespace behavior
+}  // namespace iii_drone

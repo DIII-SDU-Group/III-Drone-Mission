@@ -50,6 +50,9 @@
 
 #include <iii_drone_mission/behavior/port_types.hpp>
 
+#include <iii_drone_configuration/configuration.hpp>
+#include <string>
+
 /*****************************************************************************/
 // BT.CPP:
 
@@ -100,8 +103,16 @@ namespace behavior {
             const std::string & name, 
             const BT::NodeConfig & conf,
             const BT::RosNodeParams & params,
-            std::shared_ptr<tf2_ros::Buffer> tf_buffer
+            std::shared_ptr<tf2_ros::Buffer> tf_buffer,
+            iii_drone::configuration::Configuration::SharedPtr configuration = nullptr
         );
+
+        /**
+         * @brief The corridor tolerance: /behavior/gripper_alignment_corridor_tolerance_rad,
+         * or its conservative default.
+         */
+        static double CorridorToleranceRad(
+            const iii_drone::configuration::Configuration::SharedPtr & configuration);
 
         static BT::PortsList providedPorts();
 
@@ -113,6 +124,14 @@ namespace behavior {
         rclcpp::Node::SharedPtr node_;
 
         std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+
+        iii_drone::configuration::Configuration::SharedPtr configuration_;
+
+        /**
+         * @brief Records why the mission holds instead of taking a cable yaw
+         * (mission status) and warns, throttled.
+         */
+        void holdWithoutCableYaw(const std::string & reason);
 
         int settling_target_cable_id_ = -1;
 
