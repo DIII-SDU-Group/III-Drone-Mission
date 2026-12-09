@@ -38,9 +38,12 @@ namespace iii_drone {
 namespace behavior {
 
     /**
-     * @brief SUCCESS only on a fresh CLOSED (latched) frame from the board:
-     * a frame received at most 2.5 s (two and a half board periods) ago. A
-     * missing or older status is unknown and never closed.
+     * @brief SUCCESS only on a confirmed latch (gripper_safety::LatchCriteria:
+     * consecutive fresh CLOSED frames over the minimum duration, with the
+     * charger's power when required) and no latch loss (an OPEN frame or a
+     * silent board after a confirmed latch) since the node's history began.
+     * One CLOSED frame, an OPEN frame or a missing or older status is never
+     * latched.
      */
     class VerifyGripperClosedConditionNode : public BT::RosTopicSubNode<iii_drone_interfaces::msg::GripperStatus> {
     public:
@@ -53,8 +56,8 @@ namespace behavior {
         BT::NodeStatus onTick(const std::shared_ptr<iii_drone_interfaces::msg::GripperStatus> & last_msg) override;
 
         /**
-         * @brief SUCCESS when the board reported CLOSED (latched) in a frame
-         * received at most gripper_safety::kBoardStatusMaxAgeS before now.
+         * @brief SUCCESS when the board's latch is confirmed and held
+         * (GripperBoardHistory::LatchHeld) at now.
          */
         BT::NodeStatus evaluate(const rclcpp::Time & now);
 
@@ -64,6 +67,9 @@ namespace behavior {
          * and the tree retries the check (2026-11-25 wind runs).
          */
         static constexpr std::chrono::milliseconds kMissingStatusWarnAfter{1000};
+
+        /** The board's frames as this node received them. */
+        gripper_safety::GripperBoardHistory board_history() const { return board_.history(); }
 
     private:
         rclcpp::Node::SharedPtr node_ptr_;

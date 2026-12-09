@@ -36,7 +36,8 @@ NodeStatus VerifyGripperClosedConditionNode::evaluate(const rclcpp::Time & now) 
     );
 
     // The board reports at 1 Hz without a stamp: only a frame received at
-    // most gripper_safety::kBoardStatusMaxAgeS ago counts. The base class's
+    // most gripper_safety::kBoardStatusMaxAgeS ago counts, and one CLOSED
+    // frame is never a latch (2026-12-08). The base class's
     // last message may be one the shared subscription has held for a long
     // time; it is not used.
     const auto board = board_.history();
@@ -78,10 +79,13 @@ NodeStatus VerifyGripperClosedConditionNode::evaluate(const rclcpp::Time & now) 
         return NodeStatus::FAILURE;
     }
 
-    if (board.Latched(now)) {
+    // A confirmed latch (a run of fresh CLOSED frames, with the charger's
+    // power when required), and no latch lost since this node's history
+    // began: after a loss the on-cable phase never lands or disarms.
+    if (board.LatchHeld(now)) {
         RCLCPP_INFO(
             node_ptr_->get_logger(),
-            "VerifyGripperClosedConditionNode::evaluate(): Gripper is closed (latched, %s)",
+            "VerifyGripperClosedConditionNode::evaluate(): Gripper is latched (%s)",
             board.Describe(now).c_str()
         );
         return NodeStatus::SUCCESS;

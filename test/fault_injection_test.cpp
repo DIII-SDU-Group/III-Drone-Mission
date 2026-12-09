@@ -611,7 +611,6 @@ TEST_F(ProcessInjector, ReachCableRetryDoesNotReactToAnEarlierAttemptsAbort)
     script.outcome["fly_to_position"] = [](int count) {
         return count == 1 ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
     };
-    script.outcome["verify_gripper_closed_after_landing_failure"] = [](int) { return BT::NodeStatus::FAILURE; };
     auto tree = ProductionLandOnCableTree(factory, script, node);
 
     ArmInMode(Spec(FaultKind::CableLandingAborted, "reach_cable", 60.0, 0.0, 1));
@@ -633,7 +632,6 @@ TEST_F(ProcessInjector, ReachCableRunsOneTakeoffPerAbortedLandingUpToTheLimit)
     auto node = std::make_shared<rclcpp::Node>("fault_injection_reach_cable_abort_limit_test");
     BT::BehaviorTreeFactory factory;
     NodeScript script;
-    script.outcome["verify_gripper_closed_after_landing_failure"] = [](int) { return BT::NodeStatus::FAILURE; };
     auto tree = ProductionLandOnCableTree(factory, script, node);
 
     ArmInMode(Spec(FaultKind::CableLandingAborted, "reach_cable", 60.0, 0.0, 4));

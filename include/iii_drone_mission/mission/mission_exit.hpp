@@ -36,7 +36,10 @@ namespace mission {
         // Stick input made the executor hand control to Position mode.
         OperatorStickOverride,
         // PX4 entered failsafe; a genuine fault that stays loud.
-        Failsafe
+        Failsafe,
+        // The gripper latch was lost during a Land on the cable: the executor
+        // aborted the Land into Hold (flight review 2026-12-08, S1).
+        CableLatchLost
     };
 
     const char * missionExitReasonLabel(MissionExitReason reason);

@@ -48,6 +48,8 @@
 
 #include <iii_drone_mission/px4/mode_executors/executor_activation.hpp>
 #include <iii_drone_mission/px4/mode_executors/disarm_policy.hpp>
+#include <iii_drone_mission/px4/mode_executors/cable_land_policy.hpp>
+#include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
 
 #include <iii_drone_mission/px4/mode_executors/handoff_failsafe_deferral.hpp>
@@ -278,6 +280,17 @@ namespace px4 {
         std::unique_ptr<iii_drone::behavior::LatestMessageSubscription<px4_msgs::msg::VehicleLandDetected>> land_detected_;
 
         void clearGlobalBlackboard(const std::string & reason);
+
+        /**
+         * Land on the cable (cable_land_policy.hpp): the executor's own view
+         * of the board, the evidence, and the guard that aborts a running
+         * Land on the cable into Hold when the latch is lost.
+         */
+        std::unique_ptr<iii_drone::behavior::gripper_safety::GripperBoardStatusSubscription> gripper_board_;
+        rclcpp::TimerBase::SharedPtr cable_land_guard_timer_;
+        std::atomic<bool> cable_land_guard_armed_{false};
+        CableLandEvidence cableLandEvidence();
+        void cableLandGuardTick();
 
     };
 
