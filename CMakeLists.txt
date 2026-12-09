@@ -540,6 +540,12 @@ if(BUILD_TESTING)
     PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
   )
 
+  # The workspace logging lint (docs/logging-conventions.md).
+  ament_add_pytest_test(iii_drone_mission_logging_lint_test
+    test/test_logging_lint.py
+    PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
+  )
+
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_specification_test
     test/mission_specification_test.cpp
   )

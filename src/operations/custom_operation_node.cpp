@@ -1011,12 +1011,7 @@ private:
             } else if (operation == "cable_landing") {
                 const std::string gripper_refusal = cableLandingGripperRefusal();
                 if (!gripper_refusal.empty()) {
-                    RCLCPP_WARN(
-                        node_.get_logger(),
-                        "CustomOperationMode::handleOperationAccepted(): cable_landing refused: %s",
-                        gripper_refusal.c_str()
-                    );
-                    abortOperation(context, "cable_landing refused: " + gripper_refusal);
+                    abortOperation(context, "cable_landing refused: " + gripper_refusal, AbortSeverity::Refusal);
                     return;
                 }
                 dispatchTyped<iii_drone_interfaces::action::CableLanding>(
@@ -1456,12 +1451,24 @@ private:
         return maneuver_reference_client_->CancelManeuverGoalHandoff(claim.request_identity);
     }
 
-    bool abortOperation(const ForwardedOperationContextPtr & context, const std::string & error) {
+    // A refusal (the maneuver server or a gate rejected the goal: an expected
+    // outcome) is a WARN; an internal failure is an ERROR.
+    enum class AbortSeverity { Failure, Refusal };
+
+    bool abortOperation(
+        const ForwardedOperationContextPtr & context,
+        const std::string & error,
+        AbortSeverity severity = AbortSeverity::Failure
+    ) {
         const auto claim = tryClaimTerminal(context);
         if (!claim) {
             return false;
         }
-        RCLCPP_ERROR(node_.get_logger(), "CustomOperationMode::abortOperation(): %s", error.c_str());
+        if (severity == AbortSeverity::Refusal) {
+            RCLCPP_WARN(node_.get_logger(), "CustomOperationMode: operation refused: %s", error.c_str());
+        } else {
+            RCLCPP_ERROR(node_.get_logger(), "CustomOperationMode: operation aborted: %s", error.c_str());
+        }
         if (claim->cancel_forwarded_goal) {
             claim->cancel_forwarded_goal();
         }
@@ -1501,7 +1508,7 @@ private:
             return operation_name + " rejected: " + reason.value_or("the maneuver controller refused the goal");
         };
         if (const auto reason = goalRejectionReason(context->request_identity)) {
-            abortOperation(context, message(reason));
+            abortOperation(context, message(reason), AbortSeverity::Refusal);
             return;
         }
         auto timer = std::make_shared<rclcpp::TimerBase::SharedPtr>();
@@ -1509,7 +1516,7 @@ private:
             std::chrono::milliseconds(kGoalRejectionReasonWaitMs),
             [this, context, message, timer]() {
                 (*timer)->cancel();
-                abortOperation(context, message(goalRejectionReason(context->request_identity)));
+                abortOperation(context, message(goalRejectionReason(context->request_identity)), AbortSeverity::Refusal);
                 std::lock_guard<std::mutex> lock(goal_rejection_mutex_);
                 pending_rejection_timers_.erase(*timer);
             },

@@ -698,7 +698,7 @@ void ManeuverMode::ClearStayAliveOnNextDeactivate() {
 
 void ManeuverMode::RegisterOnNextActivateCallback(std::function<void()> callback) { 
 
-    RCLCPP_INFO(node().get_logger(), "ManeuverMode::RegisterOnNextActivateCallback(): Registering callback for next activate for mode %s", mode_name_.c_str());
+    RCLCPP_INFO(node().get_logger(), "ManeuverMode::RegisterOnNextActivateCallback(): Registering callback for next activate for mode %s", mode_name_.c_str());  // log: per-request
 
     on_next_activate_callback_.Set(std::move(callback));
 
@@ -839,7 +839,7 @@ void ManeuverMode::updateSetpoint(float dt) {
         Reference reference = maneuver_reference_client_->GetReference(
             dt,
             [this]() {
-                RCLCPP_ERROR(
+                RCLCPP_ERROR(  // log: edge emergency_reference_hold_active_ (the hold reference follows)
                     node().get_logger(), 
                     "ManeuverMode::updateSetpoint(): Reference not available for mode %s, entering emergency hover hold and halting behavior tree execution", 
                     mode_name_.c_str()
@@ -858,7 +858,7 @@ void ManeuverMode::updateSetpoint(float dt) {
     if (tree_executor_->finished() && !tree_completion_reported_) {
 
         if (emergency_reference_hold_active_) {
-            RCLCPP_ERROR(
+            RCLCPP_ERROR(  // log: edge tree_completion_reported_
                 node().get_logger(),
                 "ManeuverMode::updateSetpoint(): Tree finished after reference outage in mode %s; keeping PX4 mode alive with hover setpoints until explicit deactivation",
                 mode_name_.c_str()
@@ -896,7 +896,7 @@ void ManeuverMode::updateSetpoint(float dt) {
         maneuver_reference_client_->ReleaseReferenceControl(reference_control_owner_.Load());
         reference_control_owner_ = 0;
 
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: edge tree_completion_reported_
             node().get_logger(), 
             "ManeuverMode::updateSetpoint(): Tree execution finished %s",
             tree_success ? "successfully" : "unsuccessfully"

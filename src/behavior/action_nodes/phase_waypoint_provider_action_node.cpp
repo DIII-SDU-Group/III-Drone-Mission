@@ -655,6 +655,7 @@ double PhaseWaypointProviderActionNode::parameterOr(
     return fallback;
 }
 
+// log: once-per-goal (a SyncActionNode: one route per execution)
 NodeStatus PhaseWaypointProviderActionNode::tick() {
     iii_drone_interfaces::msg::Powerline stored_powerline;
     if (!getInput("stored_powerline", stored_powerline)) {
@@ -875,7 +876,7 @@ NodeStatus PhaseWaypointProviderActionNode::tick() {
     );
     for (size_t i = 0; i < waypoints->size(); ++i) {
         const auto & waypoint = waypoints->at(i);
-        RCLCPP_INFO(
+        RCLCPP_DEBUG(
             node_->get_logger(),
             "PhaseWaypointProviderActionNode::tick(): waypoint[%lu]=[%.3f, %.3f, %.3f]",
             i,

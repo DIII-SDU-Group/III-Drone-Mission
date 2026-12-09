@@ -35,6 +35,7 @@ PortsList GripperCommandActionNode::providedPorts() {
 
 }
 
+// log: once-per-goal
 BT::NodeStatus GripperCommandActionNode::tick() {
     const bool dispatching = status() == BT::NodeStatus::IDLE;
     // Fault injection (fault-* missions only): a close command reported sent

@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -140,11 +141,25 @@ private:
         bool pending = false;
         std::int64_t pending_id = 0;
         std::chrono::steady_clock::time_point requested_at{};
+        // The capabilities this node provides, for log lines.
+        std::string capabilities;
+        // Its lifecycle service was ready once: losing it is worth a WARN;
+        // before that, discovery may simply not have found it yet.
+        bool seen = false;
+        // "has not started" was reported (once, after kStartGrace).
+        bool unseen_reported = false;
     };
 
+    // Before a node was ever seen, "not running" is DEBUG for this long.
+    static constexpr std::chrono::seconds kStartGrace{15};
+
     void onAnswer(const std::string & node, const lifecycle_msgs::msg::State & state);
+    void onAnswerFailed(const std::string & node, const std::string & what);
+    std::string capabilitiesOf(const std::string & node) const;
 
     rclcpp::Logger logger_;
+    rclcpp::Clock steady_clock_{RCL_STEADY_TIME};
+    std::optional<std::chrono::steady_clock::time_point> first_poll_;
     std::map<std::string, std::vector<std::string>> providers_;
     mutable std::mutex mutex_;
     std::map<std::string, Watched> watched_;

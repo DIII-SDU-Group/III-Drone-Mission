@@ -194,6 +194,40 @@ const BT::BehaviorTreeFactory & TreeExecutor::factory() const {
     return factory_;
 }
 
+void TreeExecutor::onLeafStatus(const BT::TreeNode & node, BT::NodeStatus new_status) {
+    if (new_status != BT::NodeStatus::FAILURE) {
+        return;
+    }
+    const auto type = node.type();
+    if (type != BT::NodeType::ACTION && type != BT::NodeType::CONDITION) {
+        return;
+    }
+    const std::string leaf = node.fullPath() + " (" + node.registrationName() + ")";
+    bool log = false;
+    {
+        std::lock_guard<std::mutex> lock(leaf_failure_mutex_);
+        last_failed_leaf_ = leaf;
+        const auto now = std::chrono::steady_clock::now();
+        auto & last = leaf_failure_logged_[node.UID()];
+        // A retry loop re-fails the same leaf: one line per node per 2 s.
+        if (last == std::chrono::steady_clock::time_point{} || now - last >= std::chrono::seconds(2)) {
+            last = now;
+            log = true;
+        }
+    }
+    if (!log) {
+        return;
+    }
+    // A failing condition is control flow (a Fallback's test); a failing
+    // action is a step that did not succeed.
+    if (type == BT::NodeType::ACTION) {
+        RCLCPP_WARN(  // log: throttled per node UID, 2 s
+            node_->get_logger(), "Tree %s: %s FAILURE", tree_name_.c_str(), leaf.c_str());
+    } else {
+        RCLCPP_DEBUG(node_->get_logger(), "Tree %s: %s FAILURE", tree_name_.c_str(), leaf.c_str());
+    }
+}
+
 void TreeExecutor::execute() {
 
     auto worker_entry = iii_drone::diagnostics::HilTrace::event("behavior_tree_worker_entry");
@@ -208,6 +242,7 @@ void TreeExecutor::execute() {
     bool execution_exception = false;
     bool halt_exception = false;
     const uint64_t tree_generation = execution_generation_;
+    auto tree_started = std::chrono::steady_clock::now();
 
     try {
 
@@ -221,18 +256,30 @@ void TreeExecutor::execute() {
         tree_ = factory_.createTreeFromFile(tree_xml_file_, blackboard);
 
         status_subscribers_.clear();
-        if (tree_name_ == "reach_cable" && tree_.rootNode() != nullptr) {
+        {
+            std::lock_guard<std::mutex> lock(leaf_failure_mutex_);
+            leaf_failure_logged_.clear();
+            last_failed_leaf_.clear();
+        }
+        // Every tree: leaf failures are logged (onLeafStatus); reach_cable
+        // also records each status transition into the HIL trace.
+        const bool hil_trace = tree_name_ == "reach_cable";
+        if (tree_.rootNode() != nullptr) {
             const BT::TreeNode * root_node = tree_.rootNode();
             BT::applyRecursiveVisitor(
                 tree_.rootNode(),
-                [this, tree_generation, root_node](BT::TreeNode * node) {
+                [this, tree_generation, root_node, hil_trace](BT::TreeNode * node) {
                     status_subscribers_.push_back(node->subscribeToStatusChange(
-                        [this, tree_generation, root_node](
+                        [this, tree_generation, root_node, hil_trace](
                             BT::TimePoint,
                             const BT::TreeNode & changed_node,
                             BT::NodeStatus previous_status,
                             BT::NodeStatus new_status
                         ) {
+                            onLeafStatus(changed_node, new_status);
+                            if (!hil_trace) {
+                                return;
+                            }
                             auto transition = iii_drone::diagnostics::HilTrace::event(
                                 "behavior_tree_status_transition"
                             );
@@ -253,6 +300,7 @@ void TreeExecutor::execute() {
             );
         }
 
+        tree_started = std::chrono::steady_clock::now();
         status = tree_.tickOnce(); 
 
         while (running_ && status == BT::NodeStatus::RUNNING) {
@@ -312,6 +360,22 @@ void TreeExecutor::execute() {
         exit_reason = "ROOT_FAILURE";
     } else if (!running_before_teardown || stop_requested) {
         exit_reason = "EXTERNAL_STOP";
+    }
+
+    {
+        std::string last_failed_leaf;
+        {
+            std::lock_guard<std::mutex> lock(leaf_failure_mutex_);
+            last_failed_leaf = last_failed_leaf_;
+        }
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "Tree %s finished %s after %.1f s; last failed leaf: %s",
+            tree_name_.c_str(),
+            exit_reason.c_str(),
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - tree_started).count(),
+            last_failed_leaf.empty() ? "none" : last_failed_leaf.c_str()
+        );
     }
 
     auto teardown_begin = iii_drone::diagnostics::HilTrace::event("behavior_tree_teardown_begin");

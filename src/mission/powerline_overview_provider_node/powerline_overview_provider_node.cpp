@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <sstream>
 #include <limits>
 #include <optional>
 #include <iii_drone_core/utils/multi_threaded_executor.hpp>
@@ -351,7 +352,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
             if (px4_frame_.onLocalPosition(*msg, std::chrono::steady_clock::now())) {
                 std::string reason;
                 const auto origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
-                RCLCPP_WARN(
+                RCLCPP_WARN(  // log: edge (the PX4 origin changed)
                     get_logger(),
                     "PowerlineOverviewProviderNode: PX4 origin is now %s; the stored overview is projected into it on every read",
                     origin.has_value() ? origin->describe().c_str() : reason.c_str()
@@ -494,7 +495,11 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
     const rclcpp_lifecycle::State & state
 )
 {
-    RCLCPP_FATAL(get_logger(), "PowerlineOverviewProviderNode::on_error(): Lifecycle transition failed.");
+    // ERROR, not FATAL: the process lives on (FATAL is for a process end).
+    RCLCPP_ERROR(
+        get_logger(),
+        "PowerlineOverviewProviderNode: lifecycle error from state %s; see the preceding error",
+        state.label().c_str());
     return rclcpp_lifecycle::LifecycleNode::on_error(state);
 }
 
@@ -574,6 +579,7 @@ bool PowerlineOverviewProviderNode::commitCapture(
     return true;
 }
 
+// log: per-request (the capture service)
 void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
     const std::shared_ptr<rmw_request_id_t> request_header,
     const std::shared_ptr<iii_drone_interfaces::srv::UpdatePowerlineOverview::Request> request,
@@ -581,7 +587,7 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
 )
 {
     (void)request_header;
-    RCLCPP_INFO(get_logger(), "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback()");
+    RCLCPP_DEBUG(get_logger(), "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback()");
     response->success = false;
 
     const auto reject = [this, &response](const std::string & reason) {
@@ -643,6 +649,14 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
         rclcpp::Time(latest_powerline_.Load().stamp).nanoseconds();
     int64_t latest_evaluated_stamp_ns = -1;
     std::string last_wait_reason = "no fresh powerline sample received";
+    // Why the samples of this capture were not stored (reported at the timeout).
+    std::size_t samples = 0;
+    std::size_t too_few_lines = 0;
+    std::size_t geometry_rejected = 0;
+    std::size_t unstable = 0;
+    std::size_t untransformable = 0;
+    std::size_t held = 0;
+    std::string last_geometry_reason;
 
     RCLCPP_INFO(get_logger(), "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Waiting for powerline data...");
 
@@ -663,12 +677,14 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
             continue;
         }
         latest_evaluated_stamp_ns = latest_stamp_ns;
+        ++samples;
 
         // Only measured lines are an overview: a sample published while the
         // mapper was still paused, frozen or stopped holds old lines.
         if (iii_drone::behavior::IsHeldPowerlineEstimate(latest_pl.estimate)) {
             stable_sample_count = 0;
             previous_stable_candidate.reset();
+            ++held;
             last_wait_reason = "the PL mapper's lines are " +
                 iii_drone::behavior::PowerlineEstimateLabel(latest_pl.estimate) + ", not measured";
             rate.sleep();
@@ -680,9 +696,14 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
             adapters::PowerlineAdapter powerline_adapter(latest_pl);
 
             if (!powerline_adapter.Transform("world", tf_buffer_)) {
-                RCLCPP_WARN(
+                ++untransformable;
+                RCLCPP_WARN_THROTTLE(
                     get_logger(),
-                    "PowerlineOverviewProviderNode::updatePowerlineOverviewCallback() - Could not transform powerline to world, waiting for a transformable sample"
+                    *get_clock(),
+                    2000,
+                    "PowerlineOverviewProviderNode: could not transform the powerline sample to world "
+                    "(%zu so far in this capture); waiting for a transformable sample",
+                    untransformable
                 );
                 last_wait_reason = "latest powerline sample could not be transformed to world";
                 rate.sleep();
@@ -693,6 +714,8 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
             if (!geometry_reject_reason.empty()) {
                 stable_sample_count = 0;
                 previous_stable_candidate.reset();
+                ++geometry_rejected;
+                last_geometry_reason = geometry_reject_reason;
                 last_wait_reason = "overview geometry rejected: " + geometry_reject_reason;
                 RCLCPP_DEBUG(
                     get_logger(),
@@ -715,6 +738,7 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
             if (!isOverviewStableAgainstPrevious(previous_stable_candidate.value(), powerline_adapter, max_line_delta)) {
                 stable_sample_count = 1;
                 previous_stable_candidate = powerline_adapter;
+                ++unstable;
                 last_wait_reason = "overview candidate moved or changed ids";
                 RCLCPP_DEBUG(
                     get_logger(),
@@ -794,12 +818,21 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
             overview_gnss::kMinimumPowerlineOverviewLines
         );
         last_wait_reason = "not enough powerline lines registered";
+        ++too_few_lines;
 
         rate.sleep();
 
     }
 
-    reject("no stable overview before the timeout: " + last_wait_reason);
+    std::ostringstream summary;
+    summary << "no stable overview within " << timeout_s << " s: " << samples << " sample(s); geometry rejected "
+            << geometry_rejected;
+    if (!last_geometry_reason.empty()) {
+        summary << " (last: " << last_geometry_reason << ")";
+    }
+    summary << ", unstable " << unstable << ", untransformable " << untransformable << ", too few lines "
+            << too_few_lines << ", held (not measured) " << held << "; last: " << last_wait_reason;
+    reject(summary.str());
 
 }
 
@@ -821,13 +854,21 @@ void PowerlineOverviewProviderNode::getPowerlineOverviewCallback(
     }
 
     if (!projected.powerline.has_value()) {
-        RCLCPP_WARN_THROTTLE(
-            get_logger(),
-            *get_clock(),
-            10000,
-            "PowerlineOverviewProviderNode::getPowerlineOverviewCallback() - %s",
-            projected.reason.c_str()
-        );
+        // Polled often; "nothing stored" is a normal state (field: 230 WARNs
+        // a day): INFO when the reason changes, DEBUG otherwise.
+        bool changed = false;
+        {
+            std::lock_guard<std::mutex> lock(get_reason_mutex_);
+            changed = projected.reason != last_get_reason_;
+            last_get_reason_ = projected.reason;
+        }
+        if (changed) {
+            RCLCPP_INFO(  // log: edge last_get_reason_
+                get_logger(), "PowerlineOverviewProviderNode: no overview to serve: %s", projected.reason.c_str());
+        } else {
+            RCLCPP_DEBUG(
+                get_logger(), "PowerlineOverviewProviderNode: no overview to serve: %s", projected.reason.c_str());
+        }
         response->success = false;
         response->overview_in_frame = false;
         response->overview_gnss_only = projected.stored;
@@ -835,6 +876,10 @@ void PowerlineOverviewProviderNode::getPowerlineOverviewCallback(
         return;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(get_reason_mutex_);
+        last_get_reason_.clear();
+    }
     response->stored_powerline = *projected.powerline;
     response->success = true;
     response->overview_in_frame = true;
@@ -843,6 +888,7 @@ void PowerlineOverviewProviderNode::getPowerlineOverviewCallback(
         + ", projected into PX4 origin " + projected.origin->describe();
 }
 
+// log: per-request
 void PowerlineOverviewProviderNode::clearPowerlineOverviewCallback(
     const std::shared_ptr<rmw_request_id_t> request_header,
     const std::shared_ptr<iii_drone_interfaces::srv::ClearPowerlineOverview::Request> request,

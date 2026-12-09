@@ -103,7 +103,7 @@ NodeStatus ApplyPendingIntentUpdatesActionNode::tick() {
     // from the ground.
     for (const auto & effect : iii_drone::mission::FaultInjector::Instance().TakeDueIntents()) {
         setBoolInBlackboards(config(), global_blackboard_, effect.intent_flag, true);
-        RCLCPP_WARN(
+        RCLCPP_WARN(  // log: edge (one injected intent)
             node_->get_logger(),
             "FAULT INJECTION operator_intent: applied injected intent flag=%s value=true",
             effect.intent_flag.c_str()
@@ -113,7 +113,7 @@ NodeStatus ApplyPendingIntentUpdatesActionNode::tick() {
     const auto updates = runtime_intent_buffer_->Drain();
     for (const auto & update : updates) {
         setBoolInBlackboards(config(), global_blackboard_, update.flag_name, update.value);
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: edge (one applied intent)
             node_->get_logger(),
             "ApplyPendingIntentUpdatesActionNode::tick(): Applied runtime intent seq=%llu flag=%s value=%s",
             static_cast<unsigned long long>(update.sequence_id),
@@ -158,7 +158,7 @@ NodeStatus ServeRuntimeIntentActionNode::tick() {
     bool applied = false;
     getBoolFromBlackboards(config(), global_blackboard_, flag, applied);
     if (applied) {
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: edge (one applied request)
             node_->get_logger(),
             "ServeRuntimeIntentActionNode::tick(): The request applied in this tick (flag=%s) is %s",
             flag.c_str(), detail.c_str()
@@ -168,7 +168,7 @@ NodeStatus ServeRuntimeIntentActionNode::tick() {
 
     if (runtime_intent_buffer_) {
         for (const auto & update : runtime_intent_buffer_->ServeFlag(flag, detail)) {
-            RCLCPP_INFO(
+            RCLCPP_INFO(  // log: edge (one served intent)
                 node_->get_logger(),
                 "ServeRuntimeIntentActionNode::tick(): Runtime intent seq=%llu flag=%s is %s",
                 static_cast<unsigned long long>(update.sequence_id), flag.c_str(), detail.c_str()

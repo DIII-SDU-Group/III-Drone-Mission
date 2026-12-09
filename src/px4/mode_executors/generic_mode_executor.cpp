@@ -1126,16 +1126,21 @@ void GenericModeExecutor::manualControlSetpointCallback(const px4_msgs::msg::Man
 
     // A takeover is stick movement since activation, not a stick away from
     // centre: PX4 reports throttle -1 with the stick at the bottom.
-    const bool switch_to_position_control = stick_takeover_detector_.ObserveActive(
-        sticks,
-        configuration_->GetParameter("/mission/manual_stick_input_threshold").as_double()
-    );
+    const double threshold = configuration_->GetParameter("/mission/manual_stick_input_threshold").as_double();
+    const bool switch_to_position_control = stick_takeover_detector_.ObserveActive(sticks, threshold);
 
     if (switch_to_position_control) {
 
-        RCLCPP_INFO(
+        // A safety decision: WARN, once per takeover (is_active_ drops below).
+        RCLCPP_WARN(  // log: edge is_active_
             node_.get_logger(),
-            "GenericModeExecutor::manualControlSetpointCallback(): Position control triggered by stick input, ending mission of executor %s",
+            "Stick takeover: roll %.2f pitch %.2f yaw %.2f throttle %.2f moved past %.2f since activation; "
+            "ending mission of executor %s, requesting POSCTL",
+            static_cast<double>(sticks.roll),
+            static_cast<double>(sticks.pitch),
+            static_cast<double>(sticks.yaw),
+            static_cast<double>(sticks.throttle),
+            threshold,
             mode_executor_name_.c_str()
         );
 
@@ -1324,6 +1329,7 @@ void GenericModeExecutor::onHandoffVehicleStatus(const px4_msgs::msg::VehicleSta
 
 }
 
+// log: per-request (an action goal)
 rclcpp_action::GoalResponse GenericModeExecutor::modeExecutorActionGoalCallback(
     const rclcpp_action::GoalUUID & uuid,
     std::shared_ptr<const ModeExecutorAction::Goal> goal
@@ -1507,6 +1513,7 @@ rclcpp_action::GoalResponse GenericModeExecutor::modeExecutorActionGoalCallback(
 
 }
 
+// log: per-request (an action goal)
 void GenericModeExecutor::modeExecutorActionAcceptedCallback(const std::shared_ptr<GoalHandleModeExecutorAction> goal_handle) {
 
     RCLCPP_INFO(
@@ -1581,7 +1588,8 @@ void GenericModeExecutor::handleDisarmAccepted(const std::shared_ptr<GoalHandleM
 
         RCLCPP_WARN(
             node_.get_logger(),
-            "GenericModeExecutor::handleDisarmAccepted(): Disarming failed."
+            "GenericModeExecutor::handleDisarmAccepted(): PX4 refused the disarm: %s",
+            px4_ros2::resultToString(res)
         );
 
         (*current_mode_)->StartControls();
@@ -1625,7 +1633,8 @@ void GenericModeExecutor::onArmCompleted(
         } else {
             RCLCPP_WARN(
                 node_.get_logger(),
-                "GenericModeExecutor::onArmCompleted(): Arming failed."
+                "GenericModeExecutor::onArmCompleted(): PX4 refused the arm: %s",
+                px4_ros2::resultToString(result)
             );
         }
 
@@ -1665,7 +1674,8 @@ void GenericModeExecutor::onDisarmCompleted(
         } else {
             RCLCPP_WARN(
                 node_.get_logger(),
-                "GenericModeExecutor::onDisarmCompleted(): Disarming failed."
+                "GenericModeExecutor::onDisarmCompleted(): PX4 refused the disarm: %s",
+                px4_ros2::resultToString(result)
             );
         }
 
@@ -1743,7 +1753,8 @@ void GenericModeExecutor::tryCompleteActionGoal(bool success) {
         } else {
             RCLCPP_WARN(
                 node_.get_logger(),
-                "GenericModeExecutor::tryCompleteActionGoal(): Mode executor action failed."
+                "GenericModeExecutor::tryCompleteActionGoal(): the mode executor action did not succeed; "
+                "the preceding line names the refusal or the mode that failed"
             );
         }
 

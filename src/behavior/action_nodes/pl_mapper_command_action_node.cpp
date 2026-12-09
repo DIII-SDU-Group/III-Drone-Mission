@@ -35,6 +35,7 @@ PortsList PLMapperCommandActionNode::providedPorts() {
 
 }
 
+// log: once-per-goal
 BT::NodeStatus PLMapperCommandActionNode::tick() {
     const bool dispatching = status() == BT::NodeStatus::IDLE;
     return iii_drone::mission::guardMissionDispatch(

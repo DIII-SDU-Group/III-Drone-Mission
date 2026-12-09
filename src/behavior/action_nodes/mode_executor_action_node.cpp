@@ -50,6 +50,7 @@ ModeExecutorActionNode::ModeExecutorActionNode(
 ),  node_ptr_(params.nh.lock()),
     action_endpoint_(params.default_port_value) { }
 
+// log: once-per-goal
 BT::NodeStatus ModeExecutorActionNode::tick() {
     const bool dispatching = this->status() == BT::NodeStatus::IDLE;
     return iii_drone::mission::guardMissionDispatch(
