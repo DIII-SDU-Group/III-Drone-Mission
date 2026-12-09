@@ -720,6 +720,9 @@ private:
             ConfigurationEntry("/control/maneuver_controller/controlled_cancel_yaw_rate_threshold_rad_s", double_t),
             ConfigurationEntry("/control/maneuver_controller/controlled_cancel_settle_time_s", double_t),
         });
+        // Cross-parameter schema checks of the declared values, and the
+        // announcement to the configuration server, as every managed node.
+        configurator_->validate();
 
         const double control_dt_s = configurator_->GetParameter("/control/dt").as_double();
         if (control_dt_s <= 0.0) {

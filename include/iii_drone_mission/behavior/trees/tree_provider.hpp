@@ -65,10 +65,19 @@ namespace behavior {
 
     class TreeProvider : public rclcpp::Node {
     public:
+        /**
+         * The node ignores the process's global ROS arguments: the mission
+         * executor's name and namespace remaps would rename it. Its managed
+         * parameters start from managed_parameter_overrides instead (the
+         * executor's own overrides from the profile parameter file); the
+         * configuration server then keeps them in sync (it is a managed
+         * parameter node of the system specification).
+         */
         TreeProvider(
             tf2_ros::Buffer::SharedPtr tf_buffer,
             iii_drone::mission::MissionSpecification::SharedPtr mission_specification,
-            std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer
+            std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer,
+            const std::vector<rclcpp::Parameter> & managed_parameter_overrides = {}
         );
 
         void Configure(

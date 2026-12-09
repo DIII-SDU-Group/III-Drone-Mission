@@ -123,11 +123,14 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
 TreeProvider::TreeProvider(
     tf2_ros::Buffer::SharedPtr tf_buffer,
     MissionSpecification::SharedPtr mission_specification,
-    std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer
+    std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer,
+    const std::vector<rclcpp::Parameter> & managed_parameter_overrides
 ) : rclcpp::Node(
     "behavior_tree",
     "/mission/behavior_tree",
-    rclcpp::NodeOptions().use_global_arguments(false)
+    rclcpp::NodeOptions()
+        .use_global_arguments(false)
+        .parameter_overrides(managed_parameter_overrides)
 ),  tf_buffer_(tf_buffer),
     mission_specification_(mission_specification),
     runtime_intent_buffer_(runtime_intent_buffer)
