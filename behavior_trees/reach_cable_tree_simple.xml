@@ -71,6 +71,7 @@
                 start_state="{initial_state}"
                 waypoints_depart="{waypoints}"
                 waypoints_return="{@waypoints_return}"
+                depart_stop_indices="{depart_stop_indices}"
                 waypoint_target_yaw="{waypoint_target_yaw}"
                 cable_facing_yaw="{cable_facing_yaw}"
                 powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
@@ -83,40 +84,19 @@
                 target_yaw="{waypoint_target_yaw}"
             />
 
+            <!-- One blended path to the sensing position, turning to the
+                 folded cable axis along the last segment (as in
+                 reach_cable_tree.xml). -->
             <Action
-                ID="SplitPointQueue"
-                name="split_depart_waypoints"
-                queue="{waypoints}"
-                prefix="{blend_waypoints}"
-                last="{final_waypoint}"
-            />
-
-            <LoopPoint queue="{blend_waypoints}" value="{waypoint}">
-                <Decorator ID="Delay" name="delay_between_waypoints" delay_msec="100">
-                    <Action
-                        ID="FlyToPosition"
-                        name="fly_to_position"
-                        target_position="{waypoint}"
-                        target_yaw="{waypoint_target_yaw}"
-                        frame_id="world"
-                    />
-                </Decorator>
-            </LoopPoint>
-
-            <Action
-                ID="FlyToPosition"
-                name="fly_to_final_depart_waypoint"
-                target_position="{final_waypoint}"
+                ID="FollowWaypointPath"
+                name="follow_departure_route_to_sensing_position"
+                frame_id="world"
+                waypoints="{waypoints}"
+                repeat="false"
+                repeat_from_index="0"
                 target_yaw="{waypoint_target_yaw}"
-                frame_id="world"
-            />
-
-            <Action
-                ID="FlyToPosition"
-                name="align_with_cable_at_sensing_position"
-                target_position="{final_waypoint}"
-                target_yaw="{cable_facing_yaw}"
-                frame_id="world"
+                final_yaw="{cable_facing_yaw}"
+                stop_at_indices="{depart_stop_indices}"
             />
         </Sequence>
      </BehaviorTree>

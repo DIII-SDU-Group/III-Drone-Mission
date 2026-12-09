@@ -202,6 +202,53 @@ namespace powerline_geometry {
         double top_clearance_m
     );
 
+    // The corner geometry FollowWaypointPath (Core WaypointPathPlanner)
+    // flies at a blended waypoint: the curve leaves the straight route at
+    // entry, a blend radius (at most 0.45 of the incoming leg) before the
+    // corner, and rejoins it at exit, the same distance along the outgoing
+    // leg. The curve lies inside the triangle (entry, corner, exit).
+    struct BlendedCorner {
+        iii_drone::types::point_t entry;
+        iii_drone::types::point_t corner;
+        iii_drone::types::point_t exit;
+    };
+
+    std::optional<BlendedCorner> ComputeBlendedCorner(
+        const iii_drone::types::point_t & previous,
+        const iii_drone::types::point_t & corner,
+        const iii_drone::types::point_t & next,
+        double blend_radius_m
+    );
+
+    // A blended corner is corridor-safe when its whole triangle lies outside
+    // the corridor on one side (lateral distance to the middle conductor at
+    // least inside_corridor_threshold_m), or above the corridor (no point
+    // lower than minimum_over_corridor_z). Then the curve cannot cut into the
+    // corridor where the straight route does not.
+    bool BlendedCornerIsCorridorSafe(
+        const BlendedCorner & corner,
+        const iii_drone::types::point_t & middle_point,
+        const iii_drone::types::vector_t & cross_corridor_no_z,
+        double inside_corridor_threshold_m,
+        double minimum_over_corridor_z
+    );
+
+    // The waypoints of a route flown as one blended FollowWaypointPath that
+    // must stop instead of blending: every corner whose blend is not
+    // corridor-safe (the blend is rejected), plus corners with a zero-length
+    // leg. The last waypoint always stops and is not listed. start is where
+    // the path begins (the first incoming leg); without it (nullopt) the
+    // first corner always stops.
+    std::vector<int> CorridorStopIndices(
+        const std::optional<iii_drone::types::point_t> & start,
+        const std::vector<iii_drone::types::point_t> & waypoints,
+        double blend_radius_m,
+        const iii_drone::types::point_t & middle_point,
+        const iii_drone::types::vector_t & cross_corridor_no_z,
+        double inside_corridor_threshold_m,
+        double minimum_over_corridor_z
+    );
+
     bool PylonSpanMatchesPowerlineDirection(
         const iii_drone::types::point_t & pylon_a,
         const iii_drone::types::point_t & pylon_b,

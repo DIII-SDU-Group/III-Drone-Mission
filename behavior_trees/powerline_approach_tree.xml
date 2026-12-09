@@ -6,9 +6,9 @@
          landing.
 
          1. Store the start state and fly the overview route to the sensing
-            position below the lines (needs the captured powerline and pylon
-            overviews; the departure route at 0.4 m/s, the stops at the
-            parameter set's FlyToPosition limits).
+            position below the lines as one blended path (needs the captured
+            powerline and pylon overviews; the parameter set's interpolation
+            limits), turning to the cable axis on the way in.
          2. Start the PL mapper (reset), hover 30 s, and confirm the live
             lines match the overview (24 checks 1 s apart).
          3. Wait for a settled live cable yaw, with up to three perception
@@ -61,6 +61,8 @@
                 waypoints_return="{waypoints_return}"
                 depart_outside_boundary_index="{outside_boundary_index}"
                 return_outside_boundary_index="{return_outside_boundary_index}"
+                depart_stop_indices="{depart_stop_indices}"
+                return_stop_indices="{return_stop_indices}"
                 waypoint_target_yaw="{waypoint_target_yaw}"
                 cable_facing_yaw="{cable_facing_yaw}"
                 powerline_overview_required_line_id="{powerline_overview_required_line_id}"
@@ -73,67 +75,22 @@
                 target_yaw="{waypoint_target_yaw}"
             />
 
+            <!-- One blended path over the whole departure route to the
+                 sensing position, as in Reach Cable (reach_cable_tree.xml):
+                 no stop at the corridor boundary, the turn to the folded
+                 cable axis along the last segment, a stop instead of a blend
+                 only where a blend would cut into the corridor, and the
+                 configured interpolation limits. -->
             <Action
-                ID="PartitionPointQueue"
-                name="partition_depart_waypoints"
-                queue="{waypoints}"
-                boundary_index="{outside_boundary_index}"
-                before="{route_before_boundary}"
-                through="{route_through_boundary}"
-                after="{route_after_boundary}"
-                has_boundary="{has_outside_boundary}"
-            />
-
-            <IfThenElse name="follow_departure_clearance_route_if_present">
-                <Condition ID="QueueHasPoints" name="has_departure_clearance_points" queue="{route_through_boundary}"/>
-                <Action
-                    ID="FollowWaypointPath"
-                    name="follow_departure_to_outside_clearance"
-                    frame_id="world"
-                    waypoints="{route_through_boundary}"
-                    repeat="false"
-                    repeat_from_index="0"
-                    target_yaw="{waypoint_target_yaw}"
-                    nominal_speed_m_s="0.4"
-                />
-                <AlwaysSuccess name="no_departure_clearance_segment"/>
-            </IfThenElse>
-
-            <Action
-                ID="SplitPointQueue"
-                name="split_inside_approach_waypoints"
-                queue="{route_after_boundary}"
-                prefix="{inside_approach_prefix}"
-                last="{final_waypoint}"
-            />
-
-            <LoopPoint queue="{inside_approach_prefix}" value="{waypoint}">
-                <Decorator ID="Delay" name="delay_between_waypoints" delay_msec="100">
-                    <Action
-                        ID="FlyToPosition"
-                        name="fly_to_position"
-                        target_position="{waypoint}"
-                        target_yaw="{waypoint_target_yaw}"
-                        frame_id="world"
-                        blend_to_next="false"
-                    />
-                </Decorator>
-            </LoopPoint>
-
-            <Action
-                ID="FlyToPosition"
-                name="fly_to_final_inside_approach_waypoint"
-                target_position="{final_waypoint}"
+                ID="FollowWaypointPath"
+                name="follow_departure_route_to_sensing_position"
+                frame_id="world"
+                waypoints="{waypoints}"
+                repeat="false"
+                repeat_from_index="0"
                 target_yaw="{waypoint_target_yaw}"
-                frame_id="world"
-            />
-
-            <Action
-                ID="FlyToPosition"
-                name="align_with_cable_at_sensing_position"
-                target_position="{final_waypoint}"
-                target_yaw="{cable_facing_yaw}"
-                frame_id="world"
+                final_yaw="{cable_facing_yaw}"
+                stop_at_indices="{depart_stop_indices}"
             />
 
             <Action ID="LogMessage" name="log_at_sensing_position" message="Powerline Approach: at the sensing position, detecting the lines" log_level="1"/>

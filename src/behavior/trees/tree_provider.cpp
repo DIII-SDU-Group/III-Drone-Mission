@@ -28,6 +28,7 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
     configurator.DeclareParameter("/behavior/target_cable_distance", double_t);
     configurator.DeclareParameter("/control/maneuver_controller/minimum_target_altitude", double_t);
     configurator.DeclareParameter("/control/maneuver_controller/reached_position_euclidean_distance_threshold", double_t);
+    configurator.DeclareParameter("/control/maneuver_controller/fly_to_position_blend_radius", double_t);
     configurator.DeclareParameter("/control/maneuver_controller/cable_takeoff_min_target_cable_distance", double_t);
     configurator.DeclareParameter("/control/maneuver_controller/cable_takeoff_max_target_cable_distance", double_t);
     configurator.DeclareParameter("/behavior/line_min_height_above_drone", double_t);
@@ -87,6 +88,7 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
         ConfigurationEntry("/behavior/under_cable_clearance_m", double_t),
         ConfigurationEntry("/control/maneuver_controller/minimum_target_altitude", double_t),
         ConfigurationEntry("/control/maneuver_controller/reached_position_euclidean_distance_threshold", double_t),
+        ConfigurationEntry("/control/maneuver_controller/fly_to_position_blend_radius", double_t),
         ConfigurationEntry("/inspection_demo/pylon_span_margin_m", double_t),
         ConfigurationEntry("/tf/world_frame_id", string_t),
         ConfigurationEntry("/tf/drone_frame_id", string_t),

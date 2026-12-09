@@ -235,6 +235,7 @@ std::vector<rclcpp::Parameter> referenceClientParameters() {
         decimal("/control/maneuver_controller/controlled_cancel_max_jerk_m_s3"),
         decimal("/control/maneuver_controller/controlled_cancel_max_yaw_deceleration_rad_s2"),
         decimal("/control/maneuver_controller/controlled_cancel_max_yaw_jerk_rad_s3"),
+        decimal("/control/trajectory_interpolator/interpolation_max_jerk_m_s3"),
         decimal("/control/maneuver_controller/controlled_cancel_velocity_threshold_m_s", 0.1),
         decimal("/control/maneuver_controller/controlled_cancel_yaw_rate_threshold_rad_s", 0.1),
         decimal("/control/maneuver_controller/controlled_cancel_settle_time_s", 0.2),

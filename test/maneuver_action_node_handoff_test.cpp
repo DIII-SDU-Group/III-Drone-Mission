@@ -72,6 +72,7 @@ Configuration::SharedPtr makeConfiguration() {
         {"/mission/reference_loss_timeout_ms", rclcpp::ParameterType::PARAMETER_INTEGER},
         {"/control/maneuver_controller/controlled_cancel_max_jerk_m_s3", rclcpp::ParameterType::PARAMETER_DOUBLE},
         {"/control/maneuver_controller/controlled_cancel_max_yaw_jerk_rad_s3", rclcpp::ParameterType::PARAMETER_DOUBLE},
+        {"/control/trajectory_interpolator/interpolation_max_jerk_m_s3", rclcpp::ParameterType::PARAMETER_DOUBLE},
         {"/mission/reference_continuity_position_tolerance_m", rclcpp::ParameterType::PARAMETER_DOUBLE},
         {"/mission/reference_continuity_velocity_tolerance_m_s", rclcpp::ParameterType::PARAMETER_DOUBLE},
         {"/mission/reference_continuity_acceleration_tolerance_m_s2", rclcpp::ParameterType::PARAMETER_DOUBLE},
@@ -103,6 +104,7 @@ Configuration::SharedPtr makeConfiguration() {
             if (
                 name == "/control/maneuver_controller/controlled_cancel_max_jerk_m_s3" ||
                 name == "/control/maneuver_controller/controlled_cancel_max_yaw_jerk_rad_s3" ||
+                name == "/control/trajectory_interpolator/interpolation_max_jerk_m_s3" ||
                 name == "/mission/reference_continuity_position_tolerance_m" ||
                 name == "/mission/reference_continuity_velocity_tolerance_m_s" ||
                 name == "/mission/reference_continuity_acceleration_tolerance_m_s2" ||

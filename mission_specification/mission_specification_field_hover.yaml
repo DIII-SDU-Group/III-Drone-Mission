@@ -9,9 +9,9 @@
 #
 # Conservative by design: about 3 m above the take-off point (never below
 # 3.0 m, never above 4.0 m), every target within 2.5 m horizontally of the
-# origin, FlyToPosition at the parameter set's trajectory limits (0.45 m/s,
-# yaw at most 0.75 rad/s, on average 0.5 rad/s) and waypoint paths at
-# 0.4 m/s. The safety pilot stays on the RC; a mode change or stick movement
+# origin, FlyToPosition and waypoint paths at the parameter set's trajectory
+# interpolation limits (/control/trajectory_interpolator/interpolation_*).
+# The safety pilot stays on the RC; a mode change or stick movement
 # ends the mission.
 #
 # Field Hover: hold the takeover position for 10 s, move vertically to 3 m

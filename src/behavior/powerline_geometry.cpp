@@ -5,6 +5,7 @@
 #include <iii_drone_mission/behavior/powerline_geometry.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -506,4 +507,83 @@ double iii_drone::behavior::powerline_geometry::TopCrossingAltitude(
     return top_point[2]
         + TopConductorSagRise(top_point, pylon_a, pylon_b, sag_ratio, unknown_span_sag_m)
         + top_clearance_m;
+}
+
+std::optional<BlendedCorner> iii_drone::behavior::powerline_geometry::ComputeBlendedCorner(
+    const point_t & previous,
+    const point_t & corner,
+    const point_t & next,
+    double blend_radius_m
+) {
+    if (!previous.allFinite() || !corner.allFinite() || !next.allFinite() ||
+        !std::isfinite(blend_radius_m) || blend_radius_m < 0.0) {
+        return std::nullopt;
+    }
+    const vector_t incoming = corner - previous;
+    const vector_t outgoing = next - corner;
+    constexpr double kEpsilon = 1.0e-6;  // As WaypointPathPlanner.
+    if (incoming.norm() <= kEpsilon || outgoing.norm() <= kEpsilon) {
+        return std::nullopt;
+    }
+    const double entry_distance = std::min(blend_radius_m, 0.45 * incoming.norm());
+    const double exit_distance = std::min(blend_radius_m, 0.45 * outgoing.norm());
+    return BlendedCorner{
+        corner - entry_distance * incoming.normalized(),
+        corner,
+        corner + exit_distance * outgoing.normalized(),
+    };
+}
+
+bool iii_drone::behavior::powerline_geometry::BlendedCornerIsCorridorSafe(
+    const BlendedCorner & corner,
+    const point_t & middle_point,
+    const vector_t & cross_corridor_no_z,
+    double inside_corridor_threshold_m,
+    double minimum_over_corridor_z
+) {
+    const auto cross = normalized(xyOnly(cross_corridor_no_z));
+    if (!cross || !middle_point.allFinite() || !std::isfinite(inside_corridor_threshold_m)) {
+        return false;
+    }
+    const std::array<point_t, 3> vertices{corner.entry, corner.corner, corner.exit};
+    bool all_positive = true;
+    bool all_negative = true;
+    bool all_above = std::isfinite(minimum_over_corridor_z);
+    for (const auto & vertex : vertices) {
+        if (!vertex.allFinite()) return false;
+        const double lateral = (xyOnly(vertex) - xyOnly(middle_point)).dot(*cross);
+        all_positive = all_positive && lateral >= inside_corridor_threshold_m;
+        all_negative = all_negative && lateral <= -inside_corridor_threshold_m;
+        all_above = all_above && vertex[2] >= minimum_over_corridor_z - 1.0e-9;
+    }
+    // Both regions are convex, so the triangle (and the curve) stays inside.
+    return all_positive || all_negative || all_above;
+}
+
+std::vector<int> iii_drone::behavior::powerline_geometry::CorridorStopIndices(
+    const std::optional<point_t> & start,
+    const std::vector<point_t> & waypoints,
+    double blend_radius_m,
+    const point_t & middle_point,
+    const vector_t & cross_corridor_no_z,
+    double inside_corridor_threshold_m,
+    double minimum_over_corridor_z
+) {
+    std::vector<int> stops;
+    for (std::size_t index = 0; index + 1 < waypoints.size(); ++index) {
+        std::optional<point_t> previous;
+        if (index > 0) previous = waypoints[index - 1];
+        else previous = start;
+        std::optional<BlendedCorner> corner;
+        if (previous) {
+            corner = ComputeBlendedCorner(
+                *previous, waypoints[index], waypoints[index + 1], blend_radius_m);
+        }
+        if (!corner || !BlendedCornerIsCorridorSafe(
+                *corner, middle_point, cross_corridor_no_z,
+                inside_corridor_threshold_m, minimum_over_corridor_z)) {
+            stops.push_back(static_cast<int>(index));
+        }
+    }
+    return stops;
 }

@@ -53,6 +53,14 @@ PortsList PowerlineWaypointProviderActionNode::providedPorts() {
         OutputPort<SharedQueue<point_t>>("waypoints_return"),
         OutputPort<int>("depart_outside_boundary_index"),
         OutputPort<int>("return_outside_boundary_index"),
+        OutputPort<std::vector<int>>(
+            "depart_stop_indices",
+            "waypoints_depart corners that must stop: their blend would cut into the corridor"
+        ),
+        OutputPort<std::vector<int>>(
+            "return_stop_indices",
+            "waypoints_return corners that must stop: their blend would cut into the corridor"
+        ),
         OutputPort<float>("waypoint_target_yaw"),
         OutputPort<float>("cable_facing_yaw"),
         OutputPort<int>("powerline_overview_required_line_id")
@@ -793,6 +801,46 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
         RCLCPP_ERROR(node_->get_logger(), "Cannot construct finite outside-corridor clearance points");
         return NodeStatus::FAILURE;
     }
+    // Both routes are flown as one blended FollowWaypointPath. A blended
+    // corner may never cut into the corridor where the straight route does
+    // not: a corner whose blend would (for example a blend radius larger than
+    // the horizontal clearance at the corridor boundary) stops instead.
+    const auto set_stop_indices = [&](
+        const SharedQueue<point_t> & depart, const SharedQueue<point_t> & return_route
+    ) {
+        const double blend_radius_m = configuration_->GetParameter(
+            "/control/maneuver_controller/fly_to_position_blend_radius").as_double();
+        const double threshold_m = configuration_->GetParameter(
+            "/behavior/inside_powerline_xy_distance_threshold_m").as_double();
+        // Over the corridor a blend keeps at least half the top clearance
+        // above the top conductor's highest point in the span (the crossing
+        // altitude is a full top clearance above it, sag included).
+        const double minimum_over_corridor_z = top_crossing_z -
+            0.5 * configuration_->GetParameter("/behavior/top_clearance_m").as_double();
+        const auto stops = [&](const std::optional<point_t> & start, const SharedQueue<point_t> & queue) {
+            const std::vector<point_t> points = queue
+                ? std::vector<point_t>(queue->begin(), queue->end()) : std::vector<point_t>{};
+            return pl_geom::CorridorStopIndices(
+                start, points, blend_radius_m, middle_line_point, powerline_normal_no_z,
+                threshold_m, minimum_over_corridor_z);
+        };
+        // The return route starts wherever the vehicle leaves the cable, so
+        // its first corner always stops (it is the under-cable point).
+        const auto depart_stops = stops(start_state_position, depart);
+        const auto return_stops = stops(std::nullopt, return_route);
+        for (const auto index : depart_stops) {
+            RCLCPP_INFO(node_->get_logger(),
+                "PowerlineWaypointProviderActionNode::tick(): depart[%d] stops: a blend there would cut into the corridor",
+                index);
+        }
+        for (const auto index : return_stops) {
+            RCLCPP_INFO(node_->get_logger(),
+                "PowerlineWaypointProviderActionNode::tick(): return[%d] stops: a blend there would cut into the corridor",
+                index);
+        }
+        setOutput("depart_stop_indices", depart_stops);
+        setOutput("return_stop_indices", return_stops);
+    };
     auto append_under_outer_cable_waypoints = [&]() {
         point_t waypoint = positive_direction_is_higher ? *positive_clearance : *negative_clearance;
         waypoint[2] = outer_cable_under_waypoint()[2];
@@ -895,6 +943,7 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
             setOutput("waypoints_return", shared_queue_return);
             setOutput("depart_outside_boundary_index", boundary_indices.departure);
             setOutput("return_outside_boundary_index", boundary_indices.return_route);
+            set_stop_indices(shared_queue_depart, shared_queue_return);
             log_waypoints("depart", shared_queue_depart);
             log_waypoints("return", shared_queue_return);
             return NodeStatus::SUCCESS;
@@ -996,6 +1045,7 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
     setOutput("waypoints_return", shared_queue_return);
     setOutput("depart_outside_boundary_index", boundary_indices.departure);
     setOutput("return_outside_boundary_index", boundary_indices.return_route);
+    set_stop_indices(shared_queue_depart, shared_queue_return);
 
     RCLCPP_INFO(
         node_->get_logger(),

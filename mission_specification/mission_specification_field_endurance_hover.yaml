@@ -9,7 +9,7 @@
 # its low-battery warning (/fmu/out/battery_status warning >= 1, checked
 # every 2 s), for at most 30 min, then land where it is; PX4 disarms after
 # landing. Conservative like the other field missions: 3 m, no horizontal
-# offset, FlyToPosition at the parameter set's limits (0.45 m/s).
+# offset, FlyToPosition at the parameter set's trajectory interpolation limits.
 #
 # The mission only reads PX4's warning; PX4's own low-battery actions and the
 # safety pilot stay in charge. In the real profile III Mission starts only an

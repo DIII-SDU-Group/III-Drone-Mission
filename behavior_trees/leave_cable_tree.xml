@@ -184,70 +184,24 @@
                 target_yaw="{initial_yaw}"
             />
 
+            <!-- One blended path over the whole saved return route, out of
+                 the corridor and back to the initial position: no stop at the
+                 corridor boundary. Reach Cable's waypoint provider lists the
+                 corners that stop instead (@return_stop_indices): the first
+                 return waypoint below the conductor, and any corner whose
+                 blend would cut into the corridor. The path flies at the
+                 configured interpolation limits and turns back to the initial
+                 yaw along its first segment. -->
             <Action
-                ID="PartitionPointQueue"
-                name="partition_return_waypoints"
-                queue="{waypoints}"
-                boundary_index="{@return_outside_boundary_index}"
-                before="{return_inside_points}"
-                through="{return_through_boundary}"
-                after="{return_outside_suffix}"
-                boundary="{return_outside_boundary}"
-                has_boundary="{return_has_outside_boundary}"
+                ID="FollowWaypointPath"
+                name="follow_return_route_to_initial_position"
+                frame_id="world"
+                waypoints="{waypoints}"
+                repeat="false"
+                repeat_from_index="0"
+                target_yaw="{initial_yaw}"
+                stop_at_indices="{@return_stop_indices}"
             />
-
-            <IfThenElse name="return_by_explicit_corridor_boundary">
-                <Condition ID="QueueHasPoints" name="has_return_outside_boundary" queue="{return_outside_boundary}"/>
-                <Sequence name="leave_corridor_then_follow_outside_route">
-                    <IfThenElse name="stop_at_inside_return_waypoints_if_present">
-                        <Condition ID="QueueHasPoints" name="has_inside_return_points" queue="{return_inside_points}"/>
-                        <LoopPoint queue="{return_inside_points}" value="{waypoint}">
-                            <Action ID="FlyToPosition" name="fly_to_inside_return_waypoint" target_position="{waypoint}" target_yaw="{initial_yaw}" frame_id="world"/>
-                        </LoopPoint>
-                        <AlwaysSuccess name="no_inside_return_points"/>
-                    </IfThenElse>
-
-                    <LoopPoint queue="{return_outside_boundary}" value="{boundary_waypoint}">
-                        <Action
-                            ID="FlyToPosition"
-                            name="fly_to_first_outside_return_waypoint"
-                            target_position="{boundary_waypoint}"
-                            target_yaw="{initial_yaw}"
-                            frame_id="world"
-                        />
-                    </LoopPoint>
-
-                    <Action
-                        ID="FollowWaypointPath"
-                        name="follow_outside_return_route_to_initial_position"
-                        frame_id="world"
-                        waypoints="{return_outside_suffix}"
-                        repeat="false"
-                        repeat_from_index="0"
-                        target_yaw="{initial_yaw}"
-                    />
-                </Sequence>
-                <Sequence name="direct_inside_corridor_return_with_final_tolerance">
-                    <Action
-                        ID="SplitPointQueue"
-                        name="split_direct_return_waypoints"
-                        queue="{waypoints}"
-                        prefix="{direct_return_prefix}"
-                        last="{direct_return_final_waypoint}"
-                    />
-                    <LoopPoint queue="{direct_return_prefix}" value="{waypoint}">
-                        <Action ID="FlyToPosition" name="fly_to_direct_return_waypoint" target_position="{waypoint}" target_yaw="{initial_yaw}" frame_id="world"/>
-                    </LoopPoint>
-                    <Action
-                        ID="FlyToPosition"
-                        name="fly_to_direct_return_initial_position"
-                        target_position="{direct_return_final_waypoint}"
-                        target_yaw="{initial_yaw}"
-                        frame_id="world"
-                        completion_position_tolerance_m="0.2"
-                    />
-                </Sequence>
-            </IfThenElse>
         </Sequence>
      </BehaviorTree>
 

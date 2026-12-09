@@ -74,7 +74,6 @@
                 waypoints="{box_waypoints}"
                 repeat="false"
                 target_yaw="{yaw_zero}"
-                nominal_speed_m_s="0.3"
                 blend_radius_m="0.2"
             />
             <Action ID="FlyToPosition" name="blended_box_to_center" frame_id="world" target_position="{center}" target_yaw="{yaw_zero}"/>
@@ -107,7 +106,6 @@
                 waypoints="{path_waypoints}"
                 repeat="false"
                 target_yaw="{yaw_zero}"
-                nominal_speed_m_s="0.3"
                 blend_radius_m="0.2"
             />
 

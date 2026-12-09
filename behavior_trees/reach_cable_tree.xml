@@ -126,6 +126,8 @@
                 waypoints_return="{@waypoints_return}"
                 depart_outside_boundary_index="{outside_boundary_index}"
                 return_outside_boundary_index="{@return_outside_boundary_index}"
+                depart_stop_indices="{depart_stop_indices}"
+                return_stop_indices="{@return_stop_indices}"
                 waypoint_target_yaw="{waypoint_target_yaw}"
                 cable_facing_yaw="{cable_facing_yaw}"
                 powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
@@ -138,66 +140,24 @@
                 target_yaw="{waypoint_target_yaw}"
             />
 
+            <!-- One blended path over the whole departure route, through the
+                 corridor boundary to the sensing point below the target
+                 conductor: no stop at the boundary, and the turn to the cable
+                 axis (cable_facing_yaw, folded to the nearer axis direction,
+                 at most 90 degrees) is flown along the last segment instead
+                 of a separate yaw maneuver. A corner whose blend would cut
+                 into the corridor stops instead (depart_stop_indices). The
+                 path flies at the configured interpolation limits. -->
             <Action
-                ID="PartitionPointQueue"
-                name="partition_depart_waypoints"
-                queue="{waypoints}"
-                boundary_index="{outside_boundary_index}"
-                before="{route_before_boundary}"
-                through="{route_through_boundary}"
-                after="{route_after_boundary}"
-                has_boundary="{has_outside_boundary}"
-            />
-
-            <IfThenElse name="follow_departure_clearance_route_if_present">
-                <Condition ID="QueueHasPoints" name="has_departure_clearance_points" queue="{route_through_boundary}"/>
-                <Action
-                    ID="FollowWaypointPath"
-                    name="follow_departure_to_outside_clearance"
-                    frame_id="world"
-                    waypoints="{route_through_boundary}"
-                    repeat="false"
-                    repeat_from_index="0"
-                    target_yaw="{waypoint_target_yaw}"
-                />
-                <AlwaysSuccess name="no_departure_clearance_segment"/>
-            </IfThenElse>
-
-            <Action
-                ID="SplitPointQueue"
-                name="split_inside_approach_waypoints"
-                queue="{route_after_boundary}"
-                prefix="{inside_approach_prefix}"
-                last="{final_waypoint}"
-            />
-
-            <LoopPoint queue="{inside_approach_prefix}" value="{waypoint}">
-                <Decorator ID="Delay" name="delay_between_waypoints" delay_msec="100">
-                    <Action
-                        ID="FlyToPosition"
-                        name="fly_to_position"
-                        target_position="{waypoint}"
-                        target_yaw="{waypoint_target_yaw}"
-                        frame_id="world"
-                        blend_to_next="false"
-                    />
-                </Decorator>
-            </LoopPoint>
-
-            <Action
-                ID="FlyToPosition"
-                name="fly_to_final_inside_approach_waypoint"
-                target_position="{final_waypoint}"
+                ID="FollowWaypointPath"
+                name="follow_departure_route_to_sensing_position"
+                frame_id="world"
+                waypoints="{waypoints}"
+                repeat="false"
+                repeat_from_index="0"
                 target_yaw="{waypoint_target_yaw}"
-                frame_id="world"
-            />
-
-            <Action
-                ID="FlyToPosition"
-                name="align_with_cable_at_sensing_position"
-                target_position="{final_waypoint}"
-                target_yaw="{cable_facing_yaw}"
-                frame_id="world"
+                final_yaw="{cable_facing_yaw}"
+                stop_at_indices="{depart_stop_indices}"
             />
         </Sequence>
      </BehaviorTree>

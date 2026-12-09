@@ -33,7 +33,6 @@
                 waypoints="{lap_waypoints}"
                 repeat="false"
                 target_yaw="{yaw_zero}"
-                nominal_speed_m_s="0.3"
                 blend_radius_m="0.2"
             />
             <Action ID="Hover" name="hover_at_corner_a" duration_s="1" sustain_action="true"/>

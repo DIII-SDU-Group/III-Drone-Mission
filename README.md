@@ -140,9 +140,10 @@ on its own has no origin and fails.
 
 Conservative limits, stated in each specification: 3.0 m to 4.0 m above the
 take-off point, every target within 2.5 m horizontally of the origin,
-FlyToPosition at the parameter set's trajectory limits (0.45 m/s, yaw at most
-0.75 rad/s, on average 0.5 rad/s), waypoint paths at 0.4 m/s with 0.5 m
-blending. FlyToPosition still rejects targets below
+FlyToPosition and waypoint paths at the parameter set's trajectory
+interpolation limits (`/control/trajectory_interpolator/interpolation_*`;
+trees set no speed, acceleration, jerk or yaw rate of their own), waypoint
+paths with 0.5 m blending. FlyToPosition still rejects targets below
 `/control/maneuver_controller/minimum_target_altitude` (1.0 m).
 
 | Mission | Modes | Flight (offsets from the origin) |
@@ -186,8 +187,13 @@ Cable's sequence (`powerline_approach_tree.xml`: overview route to the sensing
 position, PL mapper start, 30 s hover, live line match, cable-yaw settling
 with its perception recoveries, FlyToObject and HoverByObject to
 `/behavior/target_cable_distance` below the target conductor) without the
-gripper command and the landing; it then ends in Hold. The departure route
-flies at 0.4 m/s.
+gripper command and the landing; it then ends in Hold. The departure route is
+one blended FollowWaypointPath to the sensing position at the parameter set's
+interpolation limits: no stop at the corridor boundary, the turn to the folded
+cable axis along its last segment (`final_yaw`), and a stop instead of a blend
+only at a corner whose blend would cut into the corridor
+(`depart_stop_indices`). Reach Cable approaches and Leave Cable returns the
+same way.
 
 ## Fault-Injection Exercises
 

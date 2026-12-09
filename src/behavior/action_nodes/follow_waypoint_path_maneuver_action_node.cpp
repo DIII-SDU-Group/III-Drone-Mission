@@ -4,6 +4,10 @@
 #include <iii_drone_core/adapters/reference_adapter.hpp>
 #include <iii_drone_core/utils/types.hpp>
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 using namespace iii_drone::behavior;
 using namespace iii_drone::control;
 using namespace iii_drone::control::maneuver;
@@ -30,9 +34,14 @@ BT::PortsList FollowWaypointPathManeuverActionNode::providedPorts() {
         BT::InputPort<float>("target_yaw"),
         BT::InputPort<bool>("repeat", true, "Repeat from repeat_from_index."),
         BT::InputPort<float>("blend_radius_m", 0.0F, "Non-positive uses configured radius."),
-        BT::InputPort<float>("nominal_speed_m_s", 0.0F, "Non-positive uses configured speed."),
-        BT::InputPort<float>("max_acceleration_m_s2", 0.0F, "Non-positive uses configured acceleration."),
-        BT::InputPort<float>("max_jerk_m_s3", 0.0F, "Non-positive uses configured jerk."),
+        BT::InputPort<float>(
+            "final_yaw",
+            "Optional: the yaw at the last waypoint of a non-repeating path, flown along its last segment."
+        ),
+        BT::InputPort<std::vector<int>>(
+            "stop_at_indices",
+            "Optional: waypoints the path stops at instead of blending through."
+        ),
         BT::InputPort<std::string>("selected_route", "", "Canonical inspection route name."),
         BT::InputPort<int>("loop_route_offset", 0, "Canonical offset of waypoint zero."),
         BT::OutputPort<bool>("resume_valid"),
@@ -60,9 +69,23 @@ bool FollowWaypointPathManeuverActionNode::setManeuverGoal(Goal & goal) {
         return false;
     }
     getInput("repeat", goal.repeat);
-    getInput("nominal_speed_m_s", goal.nominal_speed_m_s);
-    getInput("max_acceleration_m_s2", goal.max_acceleration_m_s2);
-    getInput("max_jerk_m_s3", goal.max_jerk_m_s3);
+    // The path flies at the configured interpolation limits; speed,
+    // acceleration and jerk are not mission inputs.
+    goal.use_final_yaw = false;
+    goal.final_yaw = 0.0F;
+    if (config().input_ports.count("final_yaw") != 0) {
+        float final_yaw = 0.0F;
+        if (!getInput("final_yaw", final_yaw) || !std::isfinite(final_yaw) || goal.repeat) {
+            return false;
+        }
+        goal.use_final_yaw = true;
+        goal.final_yaw = final_yaw;
+    }
+    std::vector<int> stop_at_indices;
+    if (config().input_ports.count("stop_at_indices") != 0 &&
+        !getInput("stop_at_indices", stop_at_indices)) {
+        return false;
+    }
     if (repeat_from_index < 0 || repeat_from_index >= static_cast<int>(waypoints->size())) {
         return false;
     }
@@ -80,7 +103,8 @@ bool FollowWaypointPathManeuverActionNode::setManeuverGoal(Goal & goal) {
             index,
             waypoints->size(),
             goal.repeat,
-            static_cast<std::size_t>(repeat_from_index)
+            static_cast<std::size_t>(repeat_from_index),
+            stop_at_indices
         );
         waypoint.blend_radius_m = blend_radius;
         waypoint.speed_limit_m_s = 0.0F;

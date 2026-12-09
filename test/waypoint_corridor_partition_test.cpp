@@ -297,6 +297,15 @@ TEST(WaypointCorridorPartitionTest, NonRepeatingPathStopsAtBoundaryAndSavedRetur
     EXPECT_EQ(FollowWaypointPathTransitionMode(1, 2, false, 0), Waypoint::TRANSITION_STOP);
 }
 
+TEST(WaypointCorridorPartitionTest, RequestedStopsOverrideTheBlendOnly) {
+    using iii_drone_interfaces::msg::Waypoint;
+    const std::vector<int> stops{1};
+    EXPECT_EQ(FollowWaypointPathTransitionMode(0, 3, false, 0, stops), Waypoint::TRANSITION_BLEND);
+    EXPECT_EQ(FollowWaypointPathTransitionMode(1, 3, false, 0, stops), Waypoint::TRANSITION_STOP);
+    EXPECT_EQ(FollowWaypointPathTransitionMode(2, 3, false, 0, stops), Waypoint::TRANSITION_STOP);
+    EXPECT_EQ(FollowWaypointPathTransitionMode(1, 3, false, 0, {}), Waypoint::TRANSITION_BLEND);
+}
+
 TEST(WaypointCorridorPartitionTest, RepeatingPathStillBlendsExceptAtConfiguredLoopEntry) {
     using iii_drone_interfaces::msg::Waypoint;
     EXPECT_EQ(FollowWaypointPathTransitionMode(0, 3, true, 0), Waypoint::TRANSITION_BLEND);
@@ -361,4 +370,78 @@ TEST(WaypointCorridorPartitionTest, ClearancePointRetainsLargerConductorClearanc
         true, 3.1, 0.1, 2.0);
     ASSERT_TRUE(boundary);
     EXPECT_TRUE(boundary->isApprox(Point(7.0, 17.0, 9.0)));
+}
+
+namespace {
+namespace pl_geom = iii_drone::behavior::powerline_geometry;
+
+// Corridor along x; the middle conductor at y = 0, z = 10; corridor band
+// |y| < 3.0 m; the target (higher) outer conductor at y = 1.5 m, z = 10.
+const point_t kMiddle = Point(0.0, 0.0, 10.0);
+const iii_drone::types::vector_t kCross = Point(0.0, 1.0, 0.0);
+constexpr double kThreshold = 3.0;
+constexpr double kOverCorridorZ = 10.0 + 0.5 * 3.0;
+}  // namespace
+
+TEST(CorridorBlendValidation, BoundaryBlendInsideHorizontalClearanceStaysOutsideCorridor) {
+    // Real geometry: boundary 3.0 m outside the outer conductor (y = 4.5),
+    // 2 m below it; blend radius 1.0 m. The curve leaves the boundary corner
+    // at most 1 m inward (y >= 3.5): outside the 3.0 m band.
+    const point_t start = Point(-6.0, 8.0, 12.0);
+    const point_t boundary = Point(0.0, 4.5, 8.0);
+    const point_t sensing = Point(0.0, 1.5, 8.0);
+    const auto corner = pl_geom::ComputeBlendedCorner(start, boundary, sensing, 1.0);
+    ASSERT_TRUE(corner);
+    EXPECT_NEAR((corner->exit - boundary).norm(), 1.0, 1e-9);
+    EXPECT_TRUE(pl_geom::BlendedCornerIsCorridorSafe(
+        *corner, kMiddle, kCross, kThreshold, kOverCorridorZ));
+    const auto stops = pl_geom::CorridorStopIndices(
+        start, {boundary, sensing}, 1.0, kMiddle, kCross, kThreshold, kOverCorridorZ);
+    EXPECT_TRUE(stops.empty());  // One blended path: no boundary stop.
+}
+
+TEST(CorridorBlendValidation, BlendThatWouldCutIntoCorridorIsRejectedIntoAStop) {
+    // Boundary only 0.41 m outside the band (the minimum the provider allows)
+    // and a 1.0 m blend radius: the curve would enter the band near the
+    // conductors' altitude, so that corner stops instead.
+    const point_t start = Point(-6.0, 8.0, 12.0);
+    const point_t boundary = Point(0.0, 3.41, 8.0);
+    const point_t sensing = Point(0.0, 1.5, 8.0);
+    const auto corner = pl_geom::ComputeBlendedCorner(start, boundary, sensing, 1.0);
+    ASSERT_TRUE(corner);
+    EXPECT_LT(corner->exit.y(), kThreshold);
+    EXPECT_FALSE(pl_geom::BlendedCornerIsCorridorSafe(
+        *corner, kMiddle, kCross, kThreshold, kOverCorridorZ));
+    EXPECT_EQ(pl_geom::CorridorStopIndices(
+        start, {boundary, sensing}, 1.0, kMiddle, kCross, kThreshold, kOverCorridorZ),
+        std::vector<int>({0}));
+    // A smaller radius keeps the same corner outside: it blends again.
+    EXPECT_TRUE(pl_geom::CorridorStopIndices(
+        start, {boundary, sensing}, 0.4, kMiddle, kCross, kThreshold, kOverCorridorZ).empty());
+}
+
+TEST(CorridorBlendValidation, TopRouteCornersBlendAboveAndCornersInsideTheCorridorStop) {
+    // Opposite-side start: over the top (z = 13) and down outside, then in.
+    const point_t start = Point(0.0, -8.0, 11.0);
+    const point_t negative_top = Point(0.0, -4.5, 13.0);
+    const point_t positive_top = Point(0.0, 4.5, 13.0);
+    const point_t boundary = Point(0.0, 4.5, 8.0);
+    const point_t sensing = Point(0.0, 1.5, 8.0);
+    EXPECT_TRUE(pl_geom::CorridorStopIndices(
+        start, {negative_top, positive_top, boundary, sensing}, 1.0,
+        kMiddle, kCross, kThreshold, kOverCorridorZ).empty());
+
+    // A corner inside the band below the conductors (the inside-corridor
+    // direct route) stops, as its individual FlyToPosition did.
+    const point_t inside_start = Point(0.0, -1.0, 9.0);
+    const point_t middle_under = Point(0.0, 0.0, 8.0);
+    EXPECT_EQ(pl_geom::CorridorStopIndices(
+        inside_start, {middle_under, sensing}, 1.0,
+        kMiddle, kCross, kThreshold, kOverCorridorZ), std::vector<int>({0}));
+
+    // Return route: unknown start, so its first corner (below the conductor)
+    // always stops; the boundary corner blends outward.
+    EXPECT_EQ(pl_geom::CorridorStopIndices(
+        std::nullopt, {sensing, boundary, Point(-6.0, 8.0, 12.0)}, 1.0,
+        kMiddle, kCross, kThreshold, kOverCorridorZ), std::vector<int>({0}));
 }

@@ -101,11 +101,12 @@ public:
             const auto frame_id = getInput<std::string>("frame_id");
             const auto waypoints = getInput<BT::SharedQueue<point_t>>("waypoints");
             const auto yaw = getInput<float>("target_yaw");
-            const auto speed = getInput<float>("nominal_speed_m_s");
-            if (!frame_id || !waypoints || !*waypoints || (*waypoints)->empty() || !yaw || !speed) {
+            if (!frame_id || !waypoints || !*waypoints || (*waypoints)->empty() || !yaw) {
                 throw std::runtime_error(name() + ": FollowWaypointPath input is unavailable");
             }
-            EXPECT_LE(*speed, 1.0F) << name();
+            // Paths fly at the parameter set's interpolation limits: a tree
+            // sets no speed of its own.
+            EXPECT_EQ(config().input_ports.count("nominal_speed_m_s"), 0U) << name();
             for (const auto & waypoint : **waypoints) {
                 targets_->push_back({name(), *frame_id, waypoint, *yaw});
             }
