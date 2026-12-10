@@ -353,10 +353,13 @@ namespace gripper_safety {
      */
     class GripperBoardStatusSubscription {
     public:
-        GripperBoardStatusSubscription(rclcpp::Node & node, const std::string & topic)
+        // Frames are stamped with clock (default: the node's clock); judge
+        // the history with the same clock.
+        GripperBoardStatusSubscription(
+            rclcpp::Node & node, const std::string & topic, rclcpp::Clock::SharedPtr receive_clock = nullptr)
         : state_(std::make_shared<State>()) {
             auto state = state_;
-            auto clock = node.get_clock();
+            auto clock = receive_clock ? receive_clock : node.get_clock();
             const auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort();
             subscription_ = node.create_subscription<magnetic_charger_gripper_interfaces::msg::GripperStatus>(
                 topic, qos,

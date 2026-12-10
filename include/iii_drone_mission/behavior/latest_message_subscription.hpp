@@ -45,13 +45,15 @@ namespace behavior {
             uint64_t sequence;
         };
 
+        // receive_time is taken from clock (default: the node's clock).
         LatestMessageSubscription(
             rclcpp::Node & node,
             const std::string & topic,
-            const rclcpp::QoS & qos
+            const rclcpp::QoS & qos,
+            rclcpp::Clock::SharedPtr receive_clock = nullptr
         ) : state_(std::make_shared<State>()) {
             auto state = state_;
-            auto clock = node.get_clock();
+            auto clock = receive_clock ? receive_clock : node.get_clock();
             subscription_ = node.create_subscription<MessageT>(
                 topic,
                 qos,

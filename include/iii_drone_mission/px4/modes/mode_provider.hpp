@@ -78,6 +78,13 @@ namespace px4 {
 
         rclcpp::Node::SharedPtr mode_node() const;
 
+        /**
+         * @brief The mission executor node's clock (simulation time under
+         * use_sim_time): the clock of the modes' gripper and PX4 sample ages.
+         * The PX4 mode node itself stays on the clock px4_ros2 expects.
+         */
+        rclcpp::Clock::SharedPtr vehicle_clock() const;
+
         iii_drone::control::maneuver::ManeuverReferenceClient::SharedPtr maneuver_reference_client() const;
         std::vector<std::string> mode_keys() const;
         std::vector<std::string> registered_mode_keys() const;
