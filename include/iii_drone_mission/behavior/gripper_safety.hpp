@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -157,6 +158,8 @@ namespace gripper_safety {
             const bool was_latched = last_received_at_ && LatchedAt(received_at, false);
             const bool gap = !last_received_at_ || received_at < *last_received_at_ ||
                 (received_at - *last_received_at_).seconds() > kBoardStatusMaxAgeS;
+            // A confirmed run ends in an OPEN frame or a silent board: a loss.
+            if (was_latched && (gap || !closed)) ++losses_;
             if (gap && confirmed_since_start_ && last_closed_) {
                 // The board went silent during a run: a confirmed latch is lost.
                 lost_after_confirmation_ = lost_after_confirmation_ || ever_confirmed_;
@@ -206,6 +209,12 @@ namespace gripper_safety {
 
         /** Frames received since this history began. */
         std::uint64_t frames() const { return frames_; }
+        /**
+         * Confirmed latches lost (an OPEN frame or a silent board ended a
+         * confirmed run) since this history began: a reader that remembers
+         * the count when it starts knows whether any was lost since.
+         */
+        std::uint64_t Losses() const { return losses_; }
 
         double AgeS(const rclcpp::Time & now) const {
             return last_received_at_ ? (now - *last_received_at_).seconds() : -1.0;
@@ -336,6 +345,7 @@ namespace gripper_safety {
         std::optional<rclcpp::Time> open_since_;
         int open_frames_ = 0;
         std::uint64_t frames_ = 0;
+        std::uint64_t losses_ = 0;
         bool run_confirmed_ = false;
         bool ever_confirmed_ = false;
         bool confirmed_since_start_ = false;
@@ -400,6 +410,45 @@ namespace gripper_safety {
         rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr power_subscription_;
     };
 
+    /**
+     * @brief One board subscription per topic for the process, from the first
+     * VerifyGripperClosed check that asks for it (the cable landing) on:
+     * Leave Cable reuses a latch confirmed since the landing instead of
+     * counting the frames again from its own start (about 3 s on the cable,
+     * 2026-12-10). Kept while its node lives; Clear() at the executor's
+     * shutdown.
+     */
+    class SharedGripperBoard {
+    public:
+        static std::shared_ptr<GripperBoardStatusSubscription> For(
+            const rclcpp::Node::SharedPtr & node, const std::string & topic
+        ) {
+            std::lock_guard<std::mutex> lock(Mutex());
+            auto & entry = Entries()[topic];
+            if (!entry.board || entry.node.expired() || entry.node.lock() != node) {
+                entry.node = node;
+                entry.board = std::make_shared<GripperBoardStatusSubscription>(*node, topic);
+            }
+            return entry.board;
+        }
+        static void Clear() {
+            std::lock_guard<std::mutex> lock(Mutex());
+            Entries().clear();
+        }
+    private:
+        struct Entry {
+            std::weak_ptr<rclcpp::Node> node;
+            std::shared_ptr<GripperBoardStatusSubscription> board;
+        };
+        static std::mutex & Mutex() {
+            static std::mutex mutex;
+            return mutex;
+        }
+        static std::map<std::string, Entry> & Entries() {
+            static std::map<std::string, Entry> entries;
+            return entries;
+        }
+    };
     using GripperCommandState = magnetic_charger_gripper_interfaces::msg::GripperCommandState;
 
     inline const char * CommandName(std::uint8_t command) {

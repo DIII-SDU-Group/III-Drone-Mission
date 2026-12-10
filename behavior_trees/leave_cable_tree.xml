@@ -23,13 +23,16 @@
 
             <!-- Arm only while the gripper holds the conductor: a confirmed
                  latch (consecutive CLOSED frames at 1 Hz over the minimum
-                 duration, with the charger's power): the history starts with
-                 this tree, so up to 8 s. -->
+                 duration, with the charger's power). A latch confirmed since the
+                 landing and held since (no OPEN frame, no silent board) is
+                 reused (reuse_confirmed_latch); otherwise the count starts
+                 with this tree, so up to 8 s. -->
             <RetryUntilSuccessful name="verify_gripper_latched_before_arming_retry" num_attempts="80">
                 <Decorator ID="Delay" name="delay_verify_gripper_latched_before_arming" delay_msec="100">
                     <Condition
                         ID="VerifyGripperClosed"
                         name="verify_gripper_latched_before_arming"
+                        reuse_confirmed_latch="true"
                     />
                 </Decorator>
             </RetryUntilSuccessful>
@@ -49,6 +52,7 @@
                         <Condition
                             ID="VerifyGripperClosed"
                             name="verify_gripper_latched_at_arm_attempt"
+                            reuse_confirmed_latch="true"
                         />
                         <Action 
                             ID="ModeExecutorAction" 
