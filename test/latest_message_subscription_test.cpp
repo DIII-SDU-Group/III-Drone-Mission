@@ -63,6 +63,58 @@ TEST_F(LatestMessageSubscriptionTest, KeepsLatestMessageAndCountsDeliveries) {
     }
 }
 
+namespace {
+
+// Publishes value until cache holds it (spinning the fixture's node).
+template <typename CacheT>
+bool PublishUntilCached(
+    const std::shared_ptr<rclcpp::Node> & node,
+    const rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr & publisher,
+    const CacheT & cache,
+    float value
+) {
+    std_msgs::msg::Float32 message;
+    message.data = value;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        publisher->publish(message);
+        rclcpp::spin_some(node);
+        const auto sample = cache.latest();
+        if (sample && sample->message.data == value) return true;
+        std::this_thread::sleep_for(10ms);
+    }
+    return false;
+}
+
+}  // namespace
+
+// The caches of one topic share a subscription; a cache made later still
+// starts empty, as one with a subscription of its own did.
+TEST_F(LatestMessageSubscriptionTest, ALaterCacheOfASharedTopicStartsEmpty) {
+    const auto qos = rclcpp::QoS(rclcpp::KeepLast(1));
+    auto first = std::make_unique<LatestMessageSubscription<std_msgs::msg::Float32>>(*node_, "/test/shared", qos);
+    auto publisher = node_->create_publisher<std_msgs::msg::Float32>("/test/shared", qos);
+    ASSERT_TRUE(PublishUntilCached(node_, publisher, *first, 1.0f));
+
+    LatestMessageSubscription<std_msgs::msg::Float32> second(*node_, "/test/shared", qos);
+    EXPECT_FALSE(second.latest().has_value());
+    first.reset();
+    ASSERT_TRUE(PublishUntilCached(node_, publisher, second, 2.0f));
+    EXPECT_EQ(second.latest()->sequence, 1u);
+}
+
+// With transient-local durability a later cache starts from the last message,
+// as a late-joining reader of its own did.
+TEST_F(LatestMessageSubscriptionTest, ALaterTransientLocalCacheStartsFromTheLastMessage) {
+    const auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).transient_local();
+    LatestMessageSubscription<std_msgs::msg::Float32> first(*node_, "/test/shared_latched", qos);
+    auto publisher = node_->create_publisher<std_msgs::msg::Float32>("/test/shared_latched", qos);
+    ASSERT_TRUE(PublishUntilCached(node_, publisher, first, 3.0f));
+
+    LatestMessageSubscription<std_msgs::msg::Float32> later(*node_, "/test/shared_latched", qos);
+    ASSERT_TRUE(later.latest().has_value());
+    EXPECT_EQ(later.latest()->message.data, 3.0f);
+}
+
 // Behavior-tree nodes are destroyed on the tree worker thread while the
 // mission executor's MultiThreadedExecutor keeps delivering their topics. A
 // callback that wrote into the destroyed node corrupted the heap mid-flight

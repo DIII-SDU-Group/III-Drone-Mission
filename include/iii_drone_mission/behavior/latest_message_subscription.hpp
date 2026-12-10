@@ -8,10 +8,15 @@
 // Std:
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <tuple>
+#include <typeindex>
+#include <utility>
+#include <vector>
 
 /*****************************************************************************/
 // ROS2:
@@ -25,6 +30,117 @@
 namespace iii_drone {
 namespace behavior {
 
+    namespace latest_message_detail {
+
+        /**
+         * @brief The subscriptions of one node's latest-message caches, kept
+         * for the node's lifetime.
+         *
+         * rcl keeps a per-node type cache that it updates without a lock on
+         * every subscription init and fini. Behavior-tree nodes are created
+         * on the tree worker thread, but a subscription they drop is often
+         * finalized on an executor thread (the executor's wait set co-owns
+         * every subscription while it waits). Created and destroyed per
+         * tree node, the caches raced the two: a type's description was
+         * destroyed while it was registered again, and destroyed twice later
+         * (heap corruption, or rosidl's Sequence__fini assertion). Each
+         * topic's subscription is therefore created once per node, from the
+         * first cache that needs it, and fans out to every cache alive.
+         *
+         * The subscriptions are released when the node's context shuts down
+         * (before rcl finalizes it: the node must not outlive it), or, for a
+         * node destroyed earlier, at the next cache made after.
+         */
+        class Registry {
+        public:
+            struct Topic {
+                std::shared_ptr<void> consumers;  // LatestMessageSubscription<MessageT>::Consumers
+                rclcpp::SubscriptionBase::SharedPtr subscription;
+            };
+
+            static Registry & instance() {
+                // Never destroyed: subscriptions outliving their node must not
+                // be finalized during static destruction.
+                static Registry * registry = new Registry();
+                return *registry;
+            }
+
+            /// The topic entry for (node, topic, type, QoS); create() makes it on first use.
+            template <typename CreateT>
+            std::shared_ptr<Topic> get(
+                rclcpp::Node & node,
+                const std::string & topic,
+                std::type_index type,
+                const rclcpp::QoS & qos,
+                CreateT && create
+            ) {
+                std::vector<std::shared_ptr<Topic>> expired;
+                std::lock_guard<std::mutex> lock(mutex_);
+                // Nodes gone since: release their subscriptions (outside the
+                // lock, after this function returns).
+                for (auto it = nodes_.begin(); it != nodes_.end();) {
+                    if (it->second.owner.expired()) {
+                        for (auto & entry : it->second.topics) {
+                            expired.push_back(std::move(entry.second));
+                        }
+                        it = nodes_.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                auto base = node.get_node_base_interface();
+                auto & node_entry = nodes_[base.get()];
+                if (node_entry.owner.expired()) {
+                    node_entry.owner = base;
+                    node_entry.generation = ++generation_;
+                    const void * key = base.get();
+                    const uint64_t generation = node_entry.generation;
+                    base->get_context()->add_pre_shutdown_callback([this, key, generation]() {
+                        release(key, generation);
+                    });
+                }
+                const auto & profile = qos.get_rmw_qos_profile();
+                const Key key{topic, type, static_cast<int>(profile.history), profile.depth,
+                              static_cast<int>(profile.reliability), static_cast<int>(profile.durability)};
+                auto & entry = node_entry.topics[key];
+                if (!entry) {
+                    entry = std::make_shared<Topic>();
+                    create(*entry);
+                }
+                return entry;
+            }
+
+        private:
+            using Key = std::tuple<std::string, std::type_index, int, size_t, int, int>;
+
+            struct NodeEntry {
+                std::weak_ptr<rclcpp::node_interfaces::NodeBaseInterface> owner;
+                uint64_t generation = 0;
+                std::map<Key, std::shared_ptr<Topic>> topics;
+            };
+
+            /// Releases a node's subscriptions (its context is shutting down).
+            void release(const void * key, uint64_t generation) {
+                std::map<Key, std::shared_ptr<Topic>> topics;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    auto it = nodes_.find(key);
+                    if (it == nodes_.end() || it->second.generation != generation) {
+                        return;
+                    }
+                    topics = std::move(it->second.topics);
+                    nodes_.erase(it);
+                }
+                // The subscriptions are finalized here, outside the lock.
+            }
+
+            std::mutex mutex_;
+            std::map<const void *, NodeEntry> nodes_;
+            uint64_t generation_ = 0;
+        };
+
+    }  // namespace latest_message_detail
+
     /**
      * @brief Keeps the latest message of a topic for a behavior-tree node.
      *
@@ -32,8 +148,16 @@ namespace behavior {
      * mission executor's MultiThreadedExecutor may be delivering a message to
      * them at that moment. A subscription callback that captured the node's
      * `this` then writes into freed memory and corrupts the heap. Here the
-     * callback co-owns the cache, so a late delivery lands in memory that is
-     * still alive, and the owning node only ever reads snapshots.
+     * delivery holds the cache alive while it writes, and the owning node
+     * only ever reads snapshots.
+     *
+     * The subscription itself is shared by every cache of the same node,
+     * topic, type and QoS and lives as long as the node: creating and
+     * dropping one per tree node raced rcl's per-node type cache (see
+     * latest_message_detail::Registry). A cache only sees messages delivered
+     * after it was made, as a subscription of its own would; with
+     * transient-local durability it also starts from the last message the
+     * shared subscription received, as a late-joining reader would.
      */
     template <typename MessageT>
     class LatestMessageSubscription {
@@ -50,17 +174,28 @@ namespace behavior {
             const std::string & topic,
             const rclcpp::QoS & qos
         ) : state_(std::make_shared<State>()) {
-            auto state = state_;
+            const bool transient_local =
+                qos.get_rmw_qos_profile().durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
             auto clock = node.get_clock();
-            subscription_ = node.create_subscription<MessageT>(
-                topic,
-                qos,
-                [state, clock](typename MessageT::ConstSharedPtr message) {
-                    const rclcpp::Time receive_time = clock->now();
-                    std::lock_guard<std::mutex> lock(state->mutex);
-                    state->sample = Sample{*message, receive_time, state->sample ? state->sample->sequence + 1 : 1};
+            topic_ = latest_message_detail::Registry::instance().get(
+                node, topic, std::type_index(typeid(MessageT)), qos,
+                [&node, &topic, &qos, clock, transient_local](latest_message_detail::Registry::Topic & entry) {
+                    auto consumers = std::make_shared<Consumers>();
+                    consumers->keep_last = transient_local;
+                    entry.consumers = consumers;
+                    std::weak_ptr<Consumers> weak_consumers = consumers;
+                    entry.subscription = node.create_subscription<MessageT>(
+                        topic,
+                        qos,
+                        [weak_consumers, clock](typename MessageT::ConstSharedPtr message) {
+                            if (auto shared = weak_consumers.lock()) {
+                                shared->deliver(*message, clock->now());
+                            }
+                        }
+                    );
                 }
             );
+            std::static_pointer_cast<Consumers>(topic_->consumers)->add(state_);
         }
 
         std::optional<Sample> latest() const {
@@ -72,11 +207,46 @@ namespace behavior {
         struct State {
             std::mutex mutex;
             std::optional<Sample> sample;
+
+            void store(const MessageT & message, const rclcpp::Time & receive_time) {
+                std::lock_guard<std::mutex> lock(mutex);
+                sample = Sample{message, receive_time, sample ? sample->sequence + 1 : 1};
+            }
+        };
+
+        /// The caches a shared subscription delivers to.
+        struct Consumers {
+            std::mutex mutex;
+            std::vector<std::weak_ptr<State>> states;
+            bool keep_last = false;
+            std::optional<std::pair<MessageT, rclcpp::Time>> last;
+
+            void add(const std::shared_ptr<State> & state) {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (keep_last && last) {
+                    state->store(last->first, last->second);
+                }
+                states.push_back(state);
+            }
+
+            void deliver(const MessageT & message, const rclcpp::Time & receive_time) {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (keep_last) {
+                    last.emplace(message, receive_time);
+                }
+                for (auto it = states.begin(); it != states.end();) {
+                    if (auto state = it->lock()) {
+                        state->store(message, receive_time);
+                        ++it;
+                    } else {
+                        it = states.erase(it);
+                    }
+                }
+            }
         };
 
         std::shared_ptr<State> state_;
-        typename rclcpp::Subscription<MessageT>::SharedPtr subscription_;
-
+        std::shared_ptr<latest_message_detail::Registry::Topic> topic_;
     };
 
 } // namespace behavior
