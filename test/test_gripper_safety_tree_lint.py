@@ -8,6 +8,9 @@ R2  every disarm is non-forced and immediately preceded by a fresh
 R3  every gripper open is immediately preceded by a release gate
     (CableReleaseGate on the cable, GripperUnlatchedInFlight after a failed
     landing), and a tree that opens on the cable guards the release.
+R4  in a tree that opens the gripper on the cable (CableReleaseGate), every
+    CableTakeoff is immediately preceded by WaitGripperReleaseConfirmed: the
+    take-off is never requested before the board confirms the release.
 
 "Immediately preceded": the previous sibling in the enclosing Sequence of the
 node (with its decorators, e.g. retries and delays) consists of nothing but
@@ -190,6 +193,20 @@ def test_every_release_on_the_cable_is_guarded_until_the_takeoff():
             assert "GuardCableRelease" in ids, path.name
             guard = next(node for node in root.iter() if node_id(node) == "GuardCableRelease")
             assert any(node_id(leaf) == "CableTakeoff" for leaf in leaves(guard)), path.name
+
+
+def test_every_takeoff_from_the_cable_waits_for_the_confirmed_release():
+    takeoffs = 0
+    for path in tree_files():
+        root, parents = parse(path)
+        if not any(node_id(node) == "CableReleaseGate" for node in root.iter()):
+            continue
+        for element in root.iter():
+            if node_id(element) == "CableTakeoff":
+                takeoffs += 1
+                problem = preceded_only_by(element, parents, {"WaitGripperReleaseConfirmed"})
+                assert not problem, f"{describe(path, element)}: {problem}"
+    assert takeoffs >= 1
 
 
 def test_every_cable_landing_follows_a_verified_close():

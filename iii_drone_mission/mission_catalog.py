@@ -54,6 +54,7 @@ NODE_CAPABILITIES = {
     "CableReleaseGate": "payload",
     "GuardCableRelease": "payload",
     "GripperUnlatchedInFlight": "payload",
+    "WaitGripperReleaseConfirmed": "payload",
     "CableChargingMonitor": "payload",
     "PLMapperCommand": "perception",
     "VerifyPowerlineDetected": "perception",
