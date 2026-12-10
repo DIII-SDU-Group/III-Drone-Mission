@@ -49,6 +49,7 @@ set(dependencies
   
   iii_drone_core
   iii_drone_interfaces
+  magnetic_charger_gripper_interfaces
   iii_drone_configuration
 
   behaviortree_cpp

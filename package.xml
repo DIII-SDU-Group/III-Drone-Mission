@@ -36,6 +36,7 @@
 
   <depend>iii_drone_core</depend>
   <depend>iii_drone_interfaces</depend>
+  <depend>magnetic_charger_gripper_interfaces</depend>
   <depend>iii_drone_configuration</depend>
 
   <depend>px4_msgs</depend>

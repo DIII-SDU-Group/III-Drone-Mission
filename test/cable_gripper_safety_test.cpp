@@ -36,7 +36,7 @@
 #include <iii_drone_mission/behavior/behavior_node_registry.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/maneuver_action_status_nodes.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/verify_gripper_closed_condition_node.hpp>
-#include <iii_drone_interfaces/msg/gripper_status.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/gripper_status.hpp>
 #include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <iii_drone_mission/behavior/gripper_safety_nodes.hpp>
 #include <iii_drone_mission/mission/fault_injector.hpp>
@@ -618,14 +618,14 @@ class BoardReplay
 {
 public:
     BoardReplay(const rclcpp::Node::SharedPtr & node, std::vector<bool> pattern)
-    : publisher_(node->create_publisher<iii_drone_interfaces::msg::GripperStatus>(
+    : publisher_(node->create_publisher<magnetic_charger_gripper_interfaces::msg::GripperStatus>(
           "/payload/charger_gripper/gripper_status", rclcpp::QoS(rclcpp::KeepLast(1)).best_effort())),
       thread_([this, pattern]() {
           for (std::size_t i = 0; !stop_; ++i) {
-              iii_drone_interfaces::msg::GripperStatus status;
+              magnetic_charger_gripper_interfaces::msg::GripperStatus status;
               status.gripper_status = pattern[i % pattern.size()]
-                  ? iii_drone_interfaces::msg::GripperStatus::GRIPPER_STATUS_CLOSED
-                  : iii_drone_interfaces::msg::GripperStatus::GRIPPER_STATUS_OPEN;
+                  ? magnetic_charger_gripper_interfaces::msg::GripperStatus::GRIPPER_STATUS_CLOSED
+                  : magnetic_charger_gripper_interfaces::msg::GripperStatus::GRIPPER_STATUS_OPEN;
               publisher_->publish(status);
               for (int k = 0; k < 10 && !stop_; ++k) std::this_thread::sleep_for(100ms);  // 1 Hz
           }
@@ -637,7 +637,7 @@ public:
     }
 
 private:
-    rclcpp::Publisher<iii_drone_interfaces::msg::GripperStatus>::SharedPtr publisher_;
+    rclcpp::Publisher<magnetic_charger_gripper_interfaces::msg::GripperStatus>::SharedPtr publisher_;
     std::atomic<bool> stop_{false};
     std::thread thread_;
 };

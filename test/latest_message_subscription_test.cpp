@@ -6,7 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <behaviortree_cpp/blackboard.h>
-#include <iii_drone_interfaces/msg/charger_status.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/charger_status.hpp>
 #include <iii_drone_mission/behavior/action_nodes/cable_charging_monitor_action_node.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/battery_recharge_condition_node.hpp>
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
@@ -77,13 +77,13 @@ TEST_F(LatestMessageSubscriptionTest, NodesSurviveDestructionWhileMessagesAreDel
     auto publisher_node = std::make_shared<rclcpp::Node>("latest_message_subscription_publisher");
     auto voltage_publisher = publisher_node->create_publisher<std_msgs::msg::Float32>(
         "/payload/charger_gripper/battery_voltage", rclcpp::QoS(rclcpp::KeepLast(1)).best_effort());
-    auto status_publisher = publisher_node->create_publisher<iii_drone_interfaces::msg::ChargerStatus>(
+    auto status_publisher = publisher_node->create_publisher<magnetic_charger_gripper_interfaces::msg::ChargerStatus>(
         "/payload/charger_gripper/charger_status", rclcpp::QoS(rclcpp::KeepLast(1)).best_effort());
     std::atomic<bool> publishing{true};
     std::thread publisher([&]() {
         std_msgs::msg::Float32 voltage;
         voltage.data = 22.5f;
-        iii_drone_interfaces::msg::ChargerStatus status;
+        magnetic_charger_gripper_interfaces::msg::ChargerStatus status;
         status.charger_status = status.CHARGER_STATUS_CHARGING;
         while (publishing) {
             voltage_publisher->publish(voltage);

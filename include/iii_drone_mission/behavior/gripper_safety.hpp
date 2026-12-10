@@ -34,9 +34,9 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include <iii_drone_interfaces/msg/combined_drone_awareness.hpp>
-#include <iii_drone_interfaces/msg/gripper_command_state.hpp>
-#include <iii_drone_interfaces/msg/gripper_status.hpp>
-#include <iii_drone_interfaces/msg/charger_status.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/gripper_command_state.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/gripper_status.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/charger_status.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <px4_msgs/msg/vehicle_land_detected.hpp>
 #include <px4_msgs/msg/vehicle_local_position_setpoint.hpp>
@@ -358,21 +358,21 @@ namespace gripper_safety {
             auto state = state_;
             auto clock = node.get_clock();
             const auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).best_effort();
-            subscription_ = node.create_subscription<iii_drone_interfaces::msg::GripperStatus>(
+            subscription_ = node.create_subscription<magnetic_charger_gripper_interfaces::msg::GripperStatus>(
                 topic, qos,
-                [state, clock](iii_drone_interfaces::msg::GripperStatus::ConstSharedPtr message) {
+                [state, clock](magnetic_charger_gripper_interfaces::msg::GripperStatus::ConstSharedPtr message) {
                     const rclcpp::Time received_at = clock->now();
                     std::lock_guard<std::mutex> lock(state->mutex);
                     state->history.OnFrame(
-                        message->gripper_status == iii_drone_interfaces::msg::GripperStatus::GRIPPER_STATUS_CLOSED,
+                        message->gripper_status == magnetic_charger_gripper_interfaces::msg::GripperStatus::GRIPPER_STATUS_CLOSED,
                         received_at);
                 });
             // The charger's status and power come with every board frame
             // from the same node, next to gripper_status.
             const auto base = topic.substr(0, topic.find_last_of('/'));
-            charger_subscription_ = node.create_subscription<iii_drone_interfaces::msg::ChargerStatus>(
+            charger_subscription_ = node.create_subscription<magnetic_charger_gripper_interfaces::msg::ChargerStatus>(
                 base + "/charger_status", qos,
-                [state, clock](iii_drone_interfaces::msg::ChargerStatus::ConstSharedPtr message) {
+                [state, clock](magnetic_charger_gripper_interfaces::msg::ChargerStatus::ConstSharedPtr message) {
                     std::lock_guard<std::mutex> lock(state->mutex);
                     state->history.OnChargerStatus(message->charger_status, clock->now());
                 });
@@ -395,12 +395,12 @@ namespace gripper_safety {
             GripperBoardHistory history;
         };
         std::shared_ptr<State> state_;
-        rclcpp::Subscription<iii_drone_interfaces::msg::GripperStatus>::SharedPtr subscription_;
-        rclcpp::Subscription<iii_drone_interfaces::msg::ChargerStatus>::SharedPtr charger_subscription_;
+        rclcpp::Subscription<magnetic_charger_gripper_interfaces::msg::GripperStatus>::SharedPtr subscription_;
+        rclcpp::Subscription<magnetic_charger_gripper_interfaces::msg::ChargerStatus>::SharedPtr charger_subscription_;
         rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr power_subscription_;
     };
 
-    using GripperCommandState = iii_drone_interfaces::msg::GripperCommandState;
+    using GripperCommandState = magnetic_charger_gripper_interfaces::msg::GripperCommandState;
 
     inline const char * CommandName(std::uint8_t command) {
         switch (command) {

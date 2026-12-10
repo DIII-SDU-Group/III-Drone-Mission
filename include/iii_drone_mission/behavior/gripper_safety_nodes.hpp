@@ -15,7 +15,7 @@
 #include <behaviortree_cpp/condition_node.h>
 #include <behaviortree_cpp/decorator_node.h>
 
-#include <iii_drone_interfaces/msg/gripper_command_state.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/gripper_command_state.hpp>
 
 #include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
@@ -46,7 +46,7 @@ namespace behavior {
 
     private:
         rclcpp::Node::SharedPtr node_;
-        LatestMessageSubscription<iii_drone_interfaces::msg::GripperCommandState> commanded_;
+        LatestMessageSubscription<magnetic_charger_gripper_interfaces::msg::GripperCommandState> commanded_;
         std::optional<rclcpp::Time> last_failure_log_;
     };
 

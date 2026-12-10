@@ -16,7 +16,7 @@ VerifyGripperClosedConditionNode::VerifyGripperClosedConditionNode(
     const std::string & name, 
     const NodeConfig & conf,
     const RosNodeParams & params
-) : RosTopicSubNode<iii_drone_interfaces::msg::GripperStatus>(
+) : RosTopicSubNode<magnetic_charger_gripper_interfaces::msg::GripperStatus>(
         name, 
         conf, 
         params,
@@ -24,7 +24,7 @@ VerifyGripperClosedConditionNode::VerifyGripperClosedConditionNode(
 ),  node_ptr_(params.nh.lock()),
     board_(*node_ptr_, params.default_port_value) { }
 
-NodeStatus VerifyGripperClosedConditionNode::onTick(const std::shared_ptr<iii_drone_interfaces::msg::GripperStatus> &) {
+NodeStatus VerifyGripperClosedConditionNode::onTick(const std::shared_ptr<magnetic_charger_gripper_interfaces::msg::GripperStatus> &) {
     return evaluate(node_ptr_->get_clock()->now());
 }
 

@@ -625,15 +625,15 @@ TEST(CustomOperationIdentity, OperationServerHandlesItsRequestsOneAtATime) {
 // The charger/gripper node commanding CLOSE (gripper armed) and the board
 // reporting OPEN (not latched yet), fresh: what a cable landing needs (R1).
 void ArmGripper(const rclcpp::Node::SharedPtr & node) {
-    auto commanded = node->create_publisher<iii_drone_interfaces::msg::GripperCommandState>(
+    auto commanded = node->create_publisher<magnetic_charger_gripper_interfaces::msg::GripperCommandState>(
         "/payload/charger_gripper/gripper_commanded",
         rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local());
-    auto status = node->create_publisher<iii_drone_interfaces::msg::GripperStatus>(
+    auto status = node->create_publisher<magnetic_charger_gripper_interfaces::msg::GripperStatus>(
         "/payload/charger_gripper/gripper_status", rclcpp::QoS(rclcpp::KeepLast(1)).best_effort());
-    iii_drone_interfaces::msg::GripperCommandState close;
-    close.command = iii_drone_interfaces::msg::GripperCommandState::COMMAND_CLOSE;
-    iii_drone_interfaces::msg::GripperStatus open;
-    open.gripper_status = iii_drone_interfaces::msg::GripperStatus::GRIPPER_STATUS_OPEN;
+    magnetic_charger_gripper_interfaces::msg::GripperCommandState close;
+    close.command = magnetic_charger_gripper_interfaces::msg::GripperCommandState::COMMAND_CLOSE;
+    magnetic_charger_gripper_interfaces::msg::GripperStatus open;
+    open.gripper_status = magnetic_charger_gripper_interfaces::msg::GripperStatus::GRIPPER_STATUS_OPEN;
     for (int i = 0; i < 20; ++i) {
         commanded->publish(close);
         status->publish(open);

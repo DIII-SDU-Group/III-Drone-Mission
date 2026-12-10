@@ -399,7 +399,7 @@ public:
         // R1: a custom-operation cable landing needs the gripper armed
         // (commanded CLOSE) and a fresh board status, like the mission's.
         gripper_commanded_ = std::make_unique<
-            iii_drone::behavior::LatestMessageSubscription<iii_drone_interfaces::msg::GripperCommandState>>(
+            iii_drone::behavior::LatestMessageSubscription<magnetic_charger_gripper_interfaces::msg::GripperCommandState>>(
                 node, "/payload/charger_gripper/gripper_commanded",
                 rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local());
         gripper_board_ = std::make_unique<iii_drone::behavior::gripper_safety::GripperBoardStatusSubscription>(
@@ -585,7 +585,7 @@ private:
     rclcpp_action::Client<iii_drone_interfaces::action::HoverOnCable>::SharedPtr hover_on_cable_client_;
     rclcpp_action::Client<iii_drone_interfaces::action::CableLanding>::SharedPtr cable_landing_client_;
     rclcpp_action::Client<iii_drone_interfaces::action::CableTakeoff>::SharedPtr cable_takeoff_client_;
-    std::unique_ptr<iii_drone::behavior::LatestMessageSubscription<iii_drone_interfaces::msg::GripperCommandState>>
+    std::unique_ptr<iii_drone::behavior::LatestMessageSubscription<magnetic_charger_gripper_interfaces::msg::GripperCommandState>>
         gripper_commanded_;
     std::unique_ptr<iii_drone::behavior::gripper_safety::GripperBoardStatusSubscription> gripper_board_;
 

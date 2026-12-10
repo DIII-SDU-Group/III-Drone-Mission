@@ -142,7 +142,7 @@ NodeStatus CableChargingMonitorActionNode::evaluateChargingState() {
         return NodeStatus::RUNNING;
     }
 
-    if (charger_status->message.charger_status == iii_drone_interfaces::msg::ChargerStatus::CHARGER_STATUS_FULLY_CHARGED) {
+    if (charger_status->message.charger_status == magnetic_charger_gripper_interfaces::msg::ChargerStatus::CHARGER_STATUS_FULLY_CHARGED) {
         RCLCPP_INFO(
             node_->get_logger(),
             "CableChargingMonitorActionNode::evaluateChargingState(): Charger reports fully charged after %.2f s.",

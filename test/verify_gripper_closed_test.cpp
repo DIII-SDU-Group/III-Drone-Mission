@@ -17,7 +17,7 @@
 #include "ros_test_isolation.hpp"
 
 using iii_drone::behavior::VerifyGripperClosedConditionNode;
-using iii_drone_interfaces::msg::GripperStatus;
+using magnetic_charger_gripper_interfaces::msg::GripperStatus;
 
 namespace {
 

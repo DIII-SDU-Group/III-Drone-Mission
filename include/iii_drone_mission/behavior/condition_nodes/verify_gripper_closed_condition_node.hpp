@@ -20,7 +20,7 @@
 /*****************************************************************************/
 // III-Drone-Interfaces:
 
-#include <iii_drone_interfaces/msg/gripper_status.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/gripper_status.hpp>
 
 #include <iii_drone_mission/behavior/gripper_safety.hpp>
 
@@ -45,7 +45,7 @@ namespace behavior {
      * One CLOSED frame, an OPEN frame or a missing or older status is never
      * latched.
      */
-    class VerifyGripperClosedConditionNode : public BT::RosTopicSubNode<iii_drone_interfaces::msg::GripperStatus> {
+    class VerifyGripperClosedConditionNode : public BT::RosTopicSubNode<magnetic_charger_gripper_interfaces::msg::GripperStatus> {
     public:
         VerifyGripperClosedConditionNode(
             const std::string & name, 
@@ -53,7 +53,7 @@ namespace behavior {
             const BT::RosNodeParams & params
         );
 
-        BT::NodeStatus onTick(const std::shared_ptr<iii_drone_interfaces::msg::GripperStatus> & last_msg) override;
+        BT::NodeStatus onTick(const std::shared_ptr<magnetic_charger_gripper_interfaces::msg::GripperStatus> & last_msg) override;
 
         /**
          * @brief SUCCESS when the board's latch is confirmed and held

@@ -5,7 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <behaviortree_cpp/blackboard.h>
-#include <iii_drone_interfaces/msg/charger_status.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/charger_status.hpp>
 #include <iii_drone_mission/behavior/action_nodes/cable_charging_monitor_action_node.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include "ros_test_isolation.hpp"
@@ -24,10 +24,10 @@ TEST(CableChargingBlackboard, NewManualBypassOverridesPriorCycleLocalValue) {
     config.blackboard = local;
     config.input_ports["minimum_stay_on_cable_s"] = "0";
 
-    auto publisher = node->create_publisher<iii_drone_interfaces::msg::ChargerStatus>(
+    auto publisher = node->create_publisher<magnetic_charger_gripper_interfaces::msg::ChargerStatus>(
         "/payload/charger_gripper/charger_status", rclcpp::QoS(1).best_effort());
     CableChargingMonitorActionNode monitor("charge_monitor", config, node, nullptr, global);
-    iii_drone_interfaces::msg::ChargerStatus status;
+    magnetic_charger_gripper_interfaces::msg::ChargerStatus status;
     status.charger_status = status.CHARGER_STATUS_FULLY_CHARGED;
 
     // Prove that the monitor received FULLY_CHARGED; missing telemetry would

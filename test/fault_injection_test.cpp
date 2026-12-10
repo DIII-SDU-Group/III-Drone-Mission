@@ -18,7 +18,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/float32.hpp>
 
-#include <iii_drone_interfaces/msg/charger_status.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/charger_status.hpp>
 #include <iii_drone_mission/behavior/action_nodes/cable_charging_monitor_action_node.hpp>
 #include <iii_drone_mission/behavior/action_nodes/cable_landing_maneuver_action_node.hpp>
 #include <iii_drone_mission/behavior/action_nodes/cable_takeoff_maneuver_action_node.hpp>
@@ -385,10 +385,10 @@ TEST_F(ProcessInjector, ChargingMonitorWaitsWhileTheChargerStatusIsWithheld)
     BT::NodeConfig config;
     config.blackboard = BT::Blackboard::create(global);
     config.input_ports["minimum_stay_on_cable_s"] = "0";
-    auto publisher = node->create_publisher<iii_drone_interfaces::msg::ChargerStatus>(
+    auto publisher = node->create_publisher<magnetic_charger_gripper_interfaces::msg::ChargerStatus>(
         "/payload/charger_gripper/charger_status", rclcpp::QoS(1).best_effort());
     iii_drone::behavior::CableChargingMonitorActionNode monitor("charge_monitor", config, node, nullptr, global);
-    iii_drone_interfaces::msg::ChargerStatus status;
+    magnetic_charger_gripper_interfaces::msg::ChargerStatus status;
     status.charger_status = status.CHARGER_STATUS_FULLY_CHARGED;
 
     bool observed_full = false;

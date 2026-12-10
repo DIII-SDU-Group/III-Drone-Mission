@@ -22,7 +22,7 @@
 /*****************************************************************************/
 // III-Drone-Interfaces:
 
-#include <iii_drone_interfaces/msg/charger_status.hpp>
+#include <magnetic_charger_gripper_interfaces/msg/charger_status.hpp>
 
 /*****************************************************************************/
 // III-Drone-Mission:
@@ -62,7 +62,7 @@ namespace behavior {
         std::shared_ptr<rclcpp::Node> node_;
         iii_drone::configuration::Configuration::SharedPtr configuration_;
         BT::Blackboard::Ptr global_blackboard_;
-        LatestMessageSubscription<iii_drone_interfaces::msg::ChargerStatus> charger_status_;
+        LatestMessageSubscription<magnetic_charger_gripper_interfaces::msg::ChargerStatus> charger_status_;
         rclcpp::Time start_time_;
 
         double parameterOr(const std::string & name, double fallback) const;

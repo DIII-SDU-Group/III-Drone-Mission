@@ -19,7 +19,7 @@ GripperCommandActionNode::GripperCommandActionNode(
     const std::string & name, 
     const NodeConfig & conf,
     const RosNodeParams & params
-) : RosServiceNode<iii_drone_interfaces::srv::GripperCommand>(
+) : RosServiceNode<magnetic_charger_gripper_interfaces::srv::GripperCommand>(
         name, 
         conf, 
         params
@@ -57,7 +57,7 @@ BT::NodeStatus GripperCommandActionNode::tick() {
     }
     return iii_drone::mission::guardMissionDispatch(
         dispatching,
-        [this]() { return RosServiceNode<iii_drone_interfaces::srv::GripperCommand>::tick(); },
+        [this]() { return RosServiceNode<magnetic_charger_gripper_interfaces::srv::GripperCommand>::tick(); },
         [this]() {
             RCLCPP_INFO(
                 node_ptr_->get_logger(),
@@ -119,7 +119,7 @@ bool GripperCommandActionNode::setRequest(Request::SharedPtr & request) {
 NodeStatus GripperCommandActionNode::onResponseReceived(const Response::SharedPtr & response) {
 
     const bool success = response->gripper_command_response ==
-        iii_drone_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_SUCCESS;
+        magnetic_charger_gripper_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_SUCCESS;
     auto event = iii_drone::diagnostics::HilTrace::event("bt_service_response");
     event.text("node", name());
     event.text("endpoint", service_endpoint_);
@@ -130,7 +130,7 @@ NodeStatus GripperCommandActionNode::onResponseReceived(const Response::SharedPt
 
     switch (response->gripper_command_response) {
 
-        case iii_drone_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_SUCCESS:
+        case magnetic_charger_gripper_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_SUCCESS:
             RCLCPP_DEBUG(
                 node_ptr_->get_logger(),
                 "GripperCommandActionNode::onResponseReceived(): Gripper command success"
@@ -138,7 +138,7 @@ NodeStatus GripperCommandActionNode::onResponseReceived(const Response::SharedPt
             setOutput("gripper_command_response", GRIPPER_COMMAND_RESPONSE_SUCCESS);
             return NodeStatus::SUCCESS;
 
-        case iii_drone_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_INVALID_COMMAND:
+        case magnetic_charger_gripper_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_INVALID_COMMAND:
             RCLCPP_DEBUG(
                 node_ptr_->get_logger(),
                 "GripperCommandActionNode::onResponseReceived(): Gripper command invalid"
@@ -146,7 +146,7 @@ NodeStatus GripperCommandActionNode::onResponseReceived(const Response::SharedPt
             setOutput("gripper_command_response", GRIPPER_COMMAND_RESPONSE_INVALID_COMMAND);
             return NodeStatus::FAILURE;
 
-        case iii_drone_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_ERROR:
+        case magnetic_charger_gripper_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_ERROR:
             RCLCPP_WARN(
                 node_ptr_->get_logger(),
                 "GripperCommandActionNode::onResponseReceived(): %s: Gripper command error: %s",
@@ -156,7 +156,7 @@ NodeStatus GripperCommandActionNode::onResponseReceived(const Response::SharedPt
             setOutput("gripper_command_response", GRIPPER_COMMAND_RESPONSE_ERROR);
             return NodeStatus::FAILURE;
 
-        case iii_drone_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_TIMEOUT:
+        case magnetic_charger_gripper_interfaces::srv::GripperCommand::Response::GRIPPER_COMMAND_RESPONSE_TIMEOUT:
             RCLCPP_WARN(
                 node_ptr_->get_logger(),
                 "GripperCommandActionNode::onResponseReceived(): %s: Gripper command timeout: %s",

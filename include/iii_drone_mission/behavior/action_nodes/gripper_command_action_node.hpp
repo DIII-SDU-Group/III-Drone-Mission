@@ -17,7 +17,7 @@
 /*****************************************************************************/
 // III-Drone-Interfaces:
 
-#include <iii_drone_interfaces/srv/gripper_command.hpp>
+#include <magnetic_charger_gripper_interfaces/srv/gripper_command.hpp>
 
 /*****************************************************************************/
 // BT.CPP:
@@ -32,7 +32,7 @@
 namespace iii_drone {
 namespace behavior {
 
-    class GripperCommandActionNode : public BT::RosServiceNode<iii_drone_interfaces::srv::GripperCommand> {
+    class GripperCommandActionNode : public BT::RosServiceNode<magnetic_charger_gripper_interfaces::srv::GripperCommand> {
     public:
         GripperCommandActionNode(
             const std::string & name, 
