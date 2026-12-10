@@ -258,8 +258,17 @@ class ManeuverActionRecorder {
 public:
     using GoalHandle = rclcpp_action::ServerGoalHandle<ActionT>;
 
+    // One mutually exclusive group per server, as Core's maneuver servers use
+    // their node's default group: a server handles one request at a time. In
+    // a reentrant group the client's result request could run beside the goal
+    // request and arrive before rclcpp_action (Jazzy) had accepted the goal it
+    // had already answered: the server answered "unknown goal" and the client
+    // saw an immediate result with code UNKNOWN, which retired the operation
+    // (CustomOperationIdentity.ResponseTimeoutRetiresAAndLateAcceptanceCannotStopB,
+    // 1 run in 20 under load, 2026-12-10). A held goal response still blocks
+    // only its own server.
     ManeuverActionRecorder(const rclcpp::Node::SharedPtr & node, const std::string & name)
-    : node_(node), callback_group_(node->create_callback_group(rclcpp::CallbackGroupType::Reentrant)) {
+    : node_(node), callback_group_(node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)) {
         server_ = rclcpp_action::create_server<ActionT>(
             node_,
             std::string(kManeuverNamespace) + "/" + name,
