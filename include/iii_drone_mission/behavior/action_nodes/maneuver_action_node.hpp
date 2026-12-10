@@ -119,6 +119,13 @@ namespace behavior {
 
         static BT::PortsList providedManeuverActionNodePorts(BT::PortsList additional_ports={});
 
+        /**
+         * @brief How long a dispatch waits for a bounded recovery (the
+         * reference-loss stop settles in about 2 s, its rebase within
+         * /mission/reference_rebase_timeout_ms) before it fails.
+         */
+        static constexpr int kBoundedRecoveryWaitMs = 15000;
+
     private:
         /**
          * @brief The maneuver reference client.
@@ -133,6 +140,9 @@ namespace behavior {
         // Set while a non-attached goal has authorized one Core successor but
         // has not yet received its goal-acceptance callback.
         bool goal_handoff_pending_ = false;
+        // Since when this node waits, before dispatching, for a bounded
+        // recovery (reference-loss stop and rebase) that owns the stream.
+        std::optional<std::chrono::steady_clock::time_point> waiting_for_recovery_since_;
         mutable bool successful_result_ownership_failed_ = false;
 
         // Fault injection (fault-* missions only): an injected CableLanding
