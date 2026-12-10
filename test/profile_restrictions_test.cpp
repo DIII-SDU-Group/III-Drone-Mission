@@ -1,4 +1,5 @@
 #include <iii_drone_mission/behavior/behavior_node_registry.hpp>
+#include <iii_drone_mission/behavior/trees/tree_executor.hpp>
 #include <iii_drone_mission/mission/mission_catalog.hpp>
 #include <iii_drone_mission/mission/mission_specification.hpp>
 #include <iii_drone_mission/mission/profile_restrictions.hpp>
@@ -181,4 +182,26 @@ TEST(ProfileRestrictionsTest, ExecutorRefusesInstalledMissionWithCableNodesUnder
         EXPECT_NE(message.find("behavior tree behavior_trees/"), std::string::npos) << message;
         EXPECT_NE(message.find(") is not available in the opti_track profile"), std::string::npos) << message;
     }
+}
+
+
+// W7 W10 rehearsal: BlackboardBool (proceed_flag_set, cycle_land_now_requested)
+// is registered as an action, so every designed failure of these Fallback
+// tests was a WARN (32 per rehearsal), as was WaitForPX4Airborne asked as a
+// probe (already_airborne). StringEquals (landing_aborted_check) likewise.
+TEST(BehaviorNodeTypes, FailuresOfTestNodesAndProbesAreNotWarnings)
+{
+    using iii_drone::behavior::TreeExecutor;
+    std::set<std::string> registered;
+    for (const auto & manifest : iii_drone::behavior::CustomBehaviorNodeManifests()) {
+        registered.insert(manifest.registration_ID);
+    }
+    for (const char * id : {"BlackboardBool", "BlackboardStringEquals", "StringEquals", "ShouldRechargeBatteryLow"}) {
+        EXPECT_EQ(registered.count(id), 1U) << id;
+        EXPECT_FALSE(TreeExecutor::LeafFailureIsWarning(BT::NodeType::ACTION, id, {})) << id;
+    }
+    EXPECT_FALSE(TreeExecutor::LeafFailureIsWarning(BT::NodeType::CONDITION, "QueueHasPoints", {}));
+    EXPECT_TRUE(TreeExecutor::LeafFailureIsWarning(BT::NodeType::ACTION, "CableLanding", {}));
+    EXPECT_TRUE(TreeExecutor::LeafFailureIsWarning(BT::NodeType::ACTION, "WaitForPX4Airborne", {{"probe", "false"}}));
+    EXPECT_FALSE(TreeExecutor::LeafFailureIsWarning(BT::NodeType::ACTION, "WaitForPX4Airborne", {{"probe", "true"}}));
 }

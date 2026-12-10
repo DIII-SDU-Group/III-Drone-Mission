@@ -143,6 +143,32 @@ namespace behavior {
         /** The blackboard the next execution's tree is created with. */
         BT::Blackboard::Ptr local_blackboard() const;
 
+        /**
+         * Whether a leaf's FAILURE is logged as a WARN: an action that did not
+         * succeed. A condition's failure is control flow (a Fallback's test),
+         * and so is the failure of III's test nodes registered as actions
+         * (BlackboardBool, BlackboardStringEquals, StringEquals,
+         * ShouldRechargeBatteryLow: the installed trees name them as Action,
+         * which the catalog check ties to their registration) and of an action
+         * asked as a probe (probe="true", e.g. WaitForPX4Airborne's
+         * already_airborne): those are DEBUG.
+         */
+        static bool LeafFailureIsWarning(
+            BT::NodeType type,
+            const std::string & registration_name,
+            const BT::PortsRemapping & input_ports
+        ) {
+            if (type != BT::NodeType::ACTION) {
+                return false;
+            }
+            if (registration_name == "BlackboardBool" || registration_name == "BlackboardStringEquals" ||
+                registration_name == "StringEquals" || registration_name == "ShouldRechargeBatteryLow") {
+                return false;
+            }
+            const auto probe = input_ports.find("probe");
+            return probe == input_ports.end() || probe->second != "true";
+        }
+
         /** stopping() from the execution flags. */
         static bool ExecutionStopping(bool started, bool running, bool finished) {
             return started && !running && !finished;
