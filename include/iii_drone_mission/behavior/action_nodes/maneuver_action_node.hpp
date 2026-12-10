@@ -19,6 +19,7 @@
 /*****************************************************************************/
 // III-Drone-Core:
 
+#include <iii_drone_core/control/maneuver/stream_clock.hpp>
 #include <iii_drone_core/control/maneuver/maneuver_reference_client.hpp>
 
 #include <iii_drone_core/utils/atomic.hpp>
@@ -142,7 +143,7 @@ namespace behavior {
         bool goal_handoff_pending_ = false;
         // Since when this node waits, before dispatching, for a bounded
         // recovery (reference-loss stop and rebase) that owns the stream.
-        std::optional<std::chrono::steady_clock::time_point> waiting_for_recovery_since_;
+        std::optional<iii_drone::control::maneuver::StreamClock::time_point> waiting_for_recovery_since_;
         mutable bool successful_result_ownership_failed_ = false;
 
         // Fault injection (fault-* missions only): an injected CableLanding

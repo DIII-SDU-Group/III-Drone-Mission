@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <rcl/time.h>
 #include <rcutils/logging.h>
 
 #include <iii_drone_configuration/configuration.hpp>
@@ -481,6 +482,33 @@ TEST(ManeuverActionNodeHandoff, DispatchFailsCleanlyWhenABoundedRecoveryOutlasts
     EXPECT_EQ(fixture.server.goal_requests.load(), 0U);
     EXPECT_FALSE(fixture.client->pending_goal_handoff_);
     EXPECT_EQ(config.blackboard->get<std::string>("terminal_state"), "HANDOFF_PREPARATION_FAILED");
+}
+
+// The wait runs in the node's ROS time, the clock the recovery's bounded stop
+// runs on: under use_sim_time a slowed (or paused) simulation does not expire
+// it on the wall.
+TEST(ManeuverActionNodeHandoff, TheBoundedRecoveryWaitRunsInSimulationTime) {
+    RclcppContext context;
+    Fixture fixture(true);
+    fixture.makeActivePredecessor();
+    fixture.client->reference_mode_.Store(ManeuverReferenceClient::REFERENCE_LOSS_STOP);
+    auto * clock_handle = fixture.mission_node->get_clock()->get_clock_handle();
+    ASSERT_EQ(rcl_enable_ros_time_override(clock_handle), RCL_RET_OK);
+    ASSERT_EQ(rcl_set_ros_time_override(clock_handle, 100'000'000'000LL), RCL_RET_OK);
+    auto config = fixture.config();
+    config.input_ports["bounded_recovery_wait_ms"] = "200";
+    HandoffActionNode action("recovery_wait_sim_time", config, fixture.params(), fixture.client, false);
+
+    EXPECT_EQ(action.tick(), BT::NodeStatus::RUNNING);
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    EXPECT_EQ(action.tick(), BT::NodeStatus::RUNNING) << "the simulation stood still";
+    ASSERT_EQ(rcl_set_ros_time_override(clock_handle, 100'150'000'000LL), RCL_RET_OK);
+    EXPECT_EQ(action.tick(), BT::NodeStatus::RUNNING) << "0.15 s of simulation";
+    ASSERT_EQ(rcl_set_ros_time_override(clock_handle, 100'250'000'000LL), RCL_RET_OK);
+    EXPECT_EQ(action.tick(), BT::NodeStatus::FAILURE) << "0.25 s of simulation";
+    fixture.server.spin();
+    EXPECT_EQ(fixture.server.goal_requests.load(), 0U);
+    EXPECT_FALSE(fixture.client->pending_goal_handoff_);
 }
 
 TEST(ManeuverActionNodeHandoff, RejectionAndHaltRoutePendingOwnershipToPhaseSpecificCleanup) {

@@ -198,7 +198,9 @@ BT::NodeStatus ManeuverActionNode<ActionT>::tick() {
         // 2026-12-10: a takeoff retry was refused this way and the tree took
         // no failure branch of its own). The recovery ends in the resumed
         // maneuver, a hover, or the mode's failure path.
-        const auto now = std::chrono::steady_clock::now();
+        // ROS time: the recovery (bounded stop, rebase) runs on the stream's
+        // sim-time-driven clock, so a slowed SIM must not expire the wait.
+        const auto now = iii_drone::control::maneuver::StreamClock::from(node_ptr_->now());
         int wait_ms = kBoundedRecoveryWaitMs;
         ManeuverActionNode<ActionT>::getInput("bounded_recovery_wait_ms", wait_ms);
         if (!waiting_for_recovery_since_) {
@@ -225,7 +227,7 @@ BT::NodeStatus ManeuverActionNode<ActionT>::tick() {
     }
     if (was_waiting) {
         const double waited_s = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - *waiting_for_recovery_since_).count();
+            iii_drone::control::maneuver::StreamClock::from(node_ptr_->now()) - *waiting_for_recovery_since_).count();
         waiting_for_recovery_since_.reset();
         RCLCPP_INFO(  // log: edge waiting_for_recovery_since_
             node_ptr_->get_logger(),
