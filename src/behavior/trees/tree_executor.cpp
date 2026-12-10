@@ -218,9 +218,7 @@ void TreeExecutor::onLeafStatus(const BT::TreeNode & node, BT::NodeStatus new_st
     if (!log) {
         return;
     }
-    // A failing condition is control flow (a Fallback's test); a failing
-    // action is a step that did not succeed.
-    if (type == BT::NodeType::ACTION) {
+    if (LeafFailureIsWarning(type, node.registrationName(), node.config().input_ports)) {
         RCLCPP_WARN(  // log: throttled per node UID, 2 s
             node_->get_logger(), "Tree %s: %s FAILURE", tree_name_.c_str(), leaf.c_str());
     } else {
