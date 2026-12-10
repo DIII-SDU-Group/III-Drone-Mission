@@ -1409,4 +1409,58 @@ TEST(CustomOperationIdentity, MissingScopedClearResponseRetriesWithoutOpeningAdm
     (void)first_goal;
 }
 
+
+// SIM 2026-12-10: a CustomOperation move ended in a Core terminal hold, then
+// Powerline Approach took over; nothing released the custom operation's hold,
+// the mission's first goal waited as its successor and failed. Deactivation
+// releases this consumer's Core ownership like the executor's Mission Exit.
+TEST(CustomOperationIdentity, DeactivationReleasesTheConsumerInCore) {
+    RclcppContext context;
+    Fixture fixture;
+    using Release = iii_drone_interfaces::srv::ReleaseConsumerControl;
+    std::mutex release_mutex;
+    std::vector<Release::Request> releases;
+    auto release_service = fixture.maneuver_node->create_service<Release>(
+        std::string(kManeuverNamespace) + "/release_consumer_control",
+        [&](const std::shared_ptr<Release::Request> request, std::shared_ptr<Release::Response> response) {
+            {
+                std::lock_guard<std::mutex> lock(release_mutex);
+                releases.push_back(*request);
+            }
+            response->accepted = true;
+            response->reason = "consumer released";
+        });
+    // The consumer owns something in Core: it minted a request.
+    const std::string minted = iii_drone::control::maneuver::nextProcessManeuverRequestIdentity();
+    const auto scope = iii_drone::control::maneuver::processManeuverRequestScope();
+    ASSERT_TRUE(scope.valid());
+    fixture.startBackgroundSpin();
+    const auto mode_change_release = [&]() {
+        std::lock_guard<std::mutex> lock(release_mutex);
+        for (const auto & request : releases) {
+            if (request.reason == Release::Request::REASON_OPERATOR_MODE_CHANGE) return true;
+        }
+        return false;
+    };
+    // The mode's client discovers the service asynchronously.
+    bool released = false;
+    for (int attempt = 0; attempt < 15 && !released; ++attempt) {
+        fixture.mode.onDeactivate();
+        released = waitWithoutSpinning(mode_change_release, 200ms);
+        if (!released) fixture.mode.onActivate();
+    }
+    ASSERT_TRUE(released);
+    std::lock_guard<std::mutex> lock(release_mutex);
+    bool matched = false;
+    for (const auto & request : releases) {
+        if (request.reason != Release::Request::REASON_OPERATOR_MODE_CHANGE) continue;
+        EXPECT_EQ(request.producer_epoch, scope.epoch);
+        EXPECT_GE(request.last_request_counter, scope.last_counter);
+        EXPECT_TRUE(scope.contains(minted));
+        matched = true;
+    }
+    EXPECT_TRUE(matched);
+    EXPECT_FALSE(fixture.mode.operationActive());
+}
+
 }  // namespace

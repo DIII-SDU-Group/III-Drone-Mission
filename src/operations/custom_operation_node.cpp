@@ -459,6 +459,14 @@ public:
         runShutdownStep("retire active operation", [this]() {
             abortCurrentOperation("CustomOperation mode deactivated");
         });
+        // Another mode (or PX4) flies now: release what this consumer still
+        // owns in Core, the terminal hold of its last move included, as the
+        // mission executor does on Mission Exit. Nothing applies that hold any
+        // more; kept, it waited as the predecessor of the next mode's first
+        // goal and failed that hand-off (SIM 2026-12-10: Powerline Approach
+        // started after a CustomOperation move).
+        maneuver_reference_client_->ReleaseConsumerControl(
+            iii_drone_interfaces::srv::ReleaseConsumerControl::Request::REASON_OPERATOR_MODE_CHANGE, 0);
         maneuver_reference_client_->SetReferenceModeHover(true);
     }
 
