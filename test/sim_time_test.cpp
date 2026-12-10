@@ -13,6 +13,9 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/float32.hpp>
 
+#include <behaviortree_cpp/bt_factory.h>
+
+#include <iii_drone_mission/behavior/gripper_safety_nodes.hpp>
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
 #include <iii_drone_mission/utils/sim_time.hpp>
 #include "ros_test_isolation.hpp"
@@ -70,4 +73,49 @@ TEST_F(SimTimeTest, ALatestMessageSubscriptionStampsOnTheGivenClock)
     const auto sample = subscription.latest();
     ASSERT_TRUE(sample.has_value());
     EXPECT_EQ(sample->receive_time.nanoseconds(), 42'000'000'000LL);
+}
+
+namespace {
+
+std::shared_ptr<rclcpp::Node> ClockedNode(const std::string & name, double seconds) {
+    auto node = std::make_shared<rclcpp::Node>(name);
+    EXPECT_EQ(rcl_enable_ros_time_override(node->get_clock()->get_clock_handle()), RCL_RET_OK);
+    EXPECT_EQ(rcl_set_ros_time_override(node->get_clock()->get_clock_handle(), static_cast<int64_t>(seconds * 1e9)),
+              RCL_RET_OK);
+    return node;
+}
+
+void SetTime(const std::shared_ptr<rclcpp::Node> & node, double seconds) {
+    ASSERT_EQ(rcl_set_ros_time_override(node->get_clock()->get_clock_handle(), static_cast<int64_t>(seconds * 1e9)),
+              RCL_RET_OK);
+}
+
+}  // namespace
+
+// The trees' Delay and Sleep on the node's (simulation) time: they wait as
+// long as the simulation, not the wall.
+TEST_F(SimTimeTest, VehicleDelayAndSleepWaitInTheNodesTime)
+{
+    auto node = ClockedNode("vehicle_delay_node", 100.0);
+    BT::BehaviorTreeFactory factory;
+    factory.registerNodeType<iii_drone::behavior::VehicleDelayDecorator>("VehicleDelay", node);
+    factory.registerNodeType<iii_drone::behavior::VehicleSleepActionNode>("VehicleSleep", node);
+    auto tree = factory.createTreeFromText(R"(
+<root BTCPP_format="4">
+  <BehaviorTree ID="T">
+    <Sequence>
+      <Decorator ID="VehicleDelay" delay_msec="500"><AlwaysSuccess/></Decorator>
+      <Action ID="VehicleSleep" msec="1000"/>
+    </Sequence>
+  </BehaviorTree>
+</root>)");
+    EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+    std::this_thread::sleep_for(600ms);  // the wall moves, the simulation does not
+    EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+    SetTime(node, 100.5);
+    EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);  // delay done, sleep started at 100.5
+    SetTime(node, 101.4);
+    EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+    SetTime(node, 101.5);
+    EXPECT_EQ(tree.tickOnce(), BT::NodeStatus::SUCCESS);
 }

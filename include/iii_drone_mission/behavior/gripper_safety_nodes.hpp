@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 /*****************************************************************************/
 // Behavior-tree nodes that gate the magnetic gripper on the cable (R1-R5, see
 // gripper_safety.hpp).
@@ -147,6 +149,83 @@ namespace behavior {
         gripper_safety::GripperBoardStatusSubscription board_;
         gripper_safety::Px4FlightEvidenceSubscriptions px4_;
         std::optional<rclcpp::Time> last_failure_log_;
+    };
+
+    /**
+     * @brief After the gripper's OPEN command on the cable, before
+     * CableTakeoff: waits until the board confirms the release as Core does
+     * before it accepts a take-off (GripperBoardHistory::ReleaseConfirmed:
+     * fresh OPEN frames over a board period), held for settle_ms so Core has
+     * the same frames. RUNNING meanwhile; FAILURE after timeout_ms (logged
+     * once with the board's state). Times are the node's clock (simulation
+     * time in SIM). The take-off is then requested once, never against an
+     * unconfirmed OPEN.
+     */
+    class WaitGripperReleaseConfirmedActionNode : public BT::StatefulActionNode {
+    public:
+        WaitGripperReleaseConfirmedActionNode(
+            const std::string & name,
+            const BT::NodeConfig & config,
+            rclcpp::Node::SharedPtr node
+        );
+
+        static BT::PortsList providedPorts();
+
+        BT::NodeStatus onStart() override;
+        BT::NodeStatus onRunning() override;
+        void onHalted() override;
+
+    private:
+        rclcpp::Node::SharedPtr node_;
+        gripper_safety::GripperBoardStatusSubscription board_;
+        rclcpp::Time start_time_;
+        std::optional<rclcpp::Time> confirmed_since_;
+        double timeout_s_ = 6.0;
+        double settle_s_ = 0.2;
+    };
+
+    /**
+     * @brief BT.CPP's Delay, timed on the vehicle's time (utils::VehicleNow
+     * on the node's clock): simulation time under use_sim_time, the steady
+     * clock otherwise (as Delay). The gripper trees' bounded windows (retry x
+     * delay) judge the simulated vehicle and world; on Delay's wall clock a
+     * simulation slower than real time shortened them (2026-12-10: a latch
+     * check before arming ran out after 8 s of wall time, 2 s simulated).
+     * Ticks the child after delay_msec; RUNNING until then.
+     */
+    class VehicleDelayDecorator : public BT::DecoratorNode {
+    public:
+        VehicleDelayDecorator(const std::string & name, const BT::NodeConfig & config, rclcpp::Node::SharedPtr node);
+
+        static BT::PortsList providedPorts();
+
+        BT::NodeStatus tick() override;
+        void halt() override;
+
+    private:
+        rclcpp::Node::SharedPtr node_;
+        std::optional<std::chrono::steady_clock::time_point> started_;
+        bool delay_complete_ = false;
+    };
+
+    /**
+     * @brief BT.CPP's Sleep on the vehicle's time (see VehicleDelayDecorator):
+     * RUNNING for msec, then SUCCESS.
+     */
+    class VehicleSleepActionNode : public BT::StatefulActionNode {
+    public:
+        VehicleSleepActionNode(const std::string & name, const BT::NodeConfig & config, rclcpp::Node::SharedPtr node);
+
+        static BT::PortsList providedPorts();
+
+        BT::NodeStatus onStart() override;
+        BT::NodeStatus onRunning() override;
+        void onHalted() override {}
+
+    private:
+        rclcpp::Node::SharedPtr node_;
+        std::chrono::steady_clock::time_point started_{};
+        std::chrono::milliseconds duration_{0};
     };
 
 } // namespace behavior

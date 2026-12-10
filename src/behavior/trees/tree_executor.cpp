@@ -791,6 +791,13 @@ void TreeExecutor::registerNodes() {
             "GripperUnlatchedInFlight",
             node
         );
+        factory_.registerNodeType<WaitGripperReleaseConfirmedActionNode>(
+            "WaitGripperReleaseConfirmed",
+            node
+        );
+        // Delay and Sleep on the vehicle's time (simulation time in SIM).
+        factory_.registerNodeType<VehicleDelayDecorator>("VehicleDelay", node);
+        factory_.registerNodeType<VehicleSleepActionNode>("VehicleSleep", node);
     }
 
     {

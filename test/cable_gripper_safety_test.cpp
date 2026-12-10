@@ -29,6 +29,7 @@
 #include <gtest/gtest.h>
 
 #include <behaviortree_cpp/bt_factory.h>
+#include <rcl/time.h>
 #include <rclcpp/rclcpp.hpp>
 
 #include <iii_drone_interfaces/msg/combined_drone_awareness.hpp>
@@ -831,7 +832,9 @@ TEST_F(TreeSafety, LeaveCableOpensOnlyAfterTheGate)
     EXPECT_LT(Position(script, "verify_gripper_latched_before_arming"), Position(script, "arm_on_cable"));
     EXPECT_LT(Position(script, "pre_release_push"), Position(script, "release_gate_before_gripper_open"));
     EXPECT_EQ(Position(script, "release_gate_before_gripper_open") + 1, Position(script, "gripper_command_open"));
-    EXPECT_LT(Position(script, "gripper_command_open"), Position(script, "cable_takeoff"));
+    EXPECT_LT(Position(script, "gripper_command_open"), Position(script, "wait_for_board_release_confirmed"));
+    EXPECT_EQ(Position(script, "wait_for_board_release_confirmed") + 1, Position(script, "cable_takeoff"));
+    EXPECT_EQ(script.ticks["cable_takeoff"], 1);
     EXPECT_EQ(script.ticks["gripper_command_reclose_after_release"], 0);
     EXPECT_TRUE(script.disarm_forced.empty());
 }
@@ -939,7 +942,23 @@ TEST_F(TreeSafety, LeaveCableTakeoffNeverAcceptedRecloses)
     script.outcome["cable_takeoff"] = Fails;
     auto tree = ProductionTree(factory, script, "leave_cable", "LeaveCable");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
-    EXPECT_EQ(script.ticks["cable_takeoff"], 12);
+    EXPECT_EQ(script.ticks["cable_takeoff"], 3);
+    EXPECT_EQ(script.ticks["gripper_command_reclose_after_release"], 1);
+    EXPECT_TRUE(script.disarm_forced.empty());
+}
+
+// The take-off is requested only after the board confirms the release; a
+// release that is never confirmed sends no take-off, re-closes and holds.
+TEST_F(TreeSafety, LeaveCableNeverTakesOffBeforeTheBoardConfirmsTheRelease)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["wait_for_board_release_confirmed"] = Fails;
+    auto tree = ProductionTree(factory, script, "leave_cable", "LeaveCable");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["gripper_command_open"], 1);
+    EXPECT_EQ(script.ticks["wait_for_board_release_confirmed"], 1);
+    EXPECT_EQ(script.ticks["cable_takeoff"], 0);
     EXPECT_EQ(script.ticks["gripper_command_reclose_after_release"], 1);
     EXPECT_TRUE(script.disarm_forced.empty());
 }
@@ -1153,4 +1172,96 @@ TEST(GripperBoardHistory, LossesCountEveryConfirmedLatchLost)
     history.OnFrame(true, T(20.0));
     EXPECT_EQ(history.Losses(), 2U) << "the board silent for 3 s after a confirmation";
     EXPECT_FALSE(history.Latched(T(20.0)));
+}
+
+// The real WaitGripperReleaseConfirmed on a controlled ROS clock (as under
+// use_sim_time): it needs Core's release confirmation (two OPEN frames over at
+// least 0.9 s, the last fresh) held for settle_ms, a CLOSED frame starts over,
+// and its timeout runs in that clock, not on the wall.
+namespace
+{
+
+class BoardClock
+{
+public:
+    explicit BoardClock(const rclcpp::Node::SharedPtr & node)
+    : node_(node),
+      publisher_(node->create_publisher<magnetic_charger_gripper_interfaces::msg::GripperStatus>(
+          "/payload/charger_gripper/gripper_status", rclcpp::QoS(rclcpp::KeepLast(10)).best_effort()))
+    {
+        EXPECT_EQ(rcl_enable_ros_time_override(node->get_clock()->get_clock_handle()), RCL_RET_OK);
+        Set(100.0);
+    }
+
+    void Set(double seconds)
+    {
+        EXPECT_EQ(rcl_set_ros_time_override(
+            node_->get_clock()->get_clock_handle(), static_cast<int64_t>(seconds * 1e9)), RCL_RET_OK);
+    }
+
+    void Frame(double seconds, bool closed)
+    {
+        Set(seconds);
+        magnetic_charger_gripper_interfaces::msg::GripperStatus status;
+        status.gripper_status = closed
+            ? magnetic_charger_gripper_interfaces::msg::GripperStatus::GRIPPER_STATUS_CLOSED
+            : magnetic_charger_gripper_interfaces::msg::GripperStatus::GRIPPER_STATUS_OPEN;
+        publisher_->publish(status);
+        for (int i = 0; i < 20; ++i) {
+            rclcpp::spin_some(node_);
+            std::this_thread::sleep_for(5ms);
+        }
+    }
+
+private:
+    rclcpp::Node::SharedPtr node_;
+    rclcpp::Publisher<magnetic_charger_gripper_interfaces::msg::GripperStatus>::SharedPtr publisher_;
+};
+
+BT::NodeConfig WaitConfig()
+{
+    BT::NodeConfig config;
+    config.input_ports["timeout_ms"] = "6000";
+    config.input_ports["settle_ms"] = "200";
+    return config;
+}
+
+}  // namespace
+
+TEST_F(TreeSafety, WaitGripperReleaseConfirmedNeedsCoresConfirmationHeld)
+{
+    auto node = std::make_shared<rclcpp::Node>("wait_release_confirmed_test");
+    BoardClock board(node);
+    iii_drone::behavior::WaitGripperReleaseConfirmedActionNode wait("wait", WaitConfig(), node);
+    board.Frame(100.0, true);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "latched";
+    board.Frame(101.0, false);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "one OPEN frame";
+    board.Frame(101.5, false);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "two OPEN frames over 0.5 s";
+    board.Frame(102.0, true);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "CLOSED again";
+    board.Frame(103.0, false);
+    board.Frame(104.0, false);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "confirmed, not yet held";
+    board.Set(104.1);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING);
+    board.Set(104.25);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::SUCCESS);
+}
+
+TEST_F(TreeSafety, WaitGripperReleaseConfirmedTimesOutInItsClockOnly)
+{
+    auto node = std::make_shared<rclcpp::Node>("wait_release_timeout_test");
+    BoardClock board(node);
+    iii_drone::behavior::WaitGripperReleaseConfirmedActionNode wait("wait", WaitConfig(), node);
+    board.Frame(100.0, true);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING);
+    // The simulation stands still: no timeout however long the wall waits.
+    std::this_thread::sleep_for(300ms);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING);
+    board.Frame(105.9, true);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING);
+    board.Set(106.1);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::FAILURE);
 }

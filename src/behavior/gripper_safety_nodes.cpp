@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/gripper_safety_nodes.hpp>
+#include <iii_drone_core/utils/vehicle_clock.hpp>
 
 #include <iii_drone_mission/mission/fault_injector.hpp>
 
@@ -363,3 +364,153 @@ NodeStatus GripperUnlatchedInFlightConditionNode::tick() {
     }
     return NodeStatus::FAILURE;
 }
+
+/*****************************************************************************/
+// WaitGripperReleaseConfirmed
+/*****************************************************************************/
+
+namespace iii_drone {
+namespace behavior {
+
+WaitGripperReleaseConfirmedActionNode::WaitGripperReleaseConfirmedActionNode(
+    const std::string & name,
+    const NodeConfig & config,
+    rclcpp::Node::SharedPtr node
+) : StatefulActionNode(name, config),
+    node_(node),
+    board_(*node_, "/payload/charger_gripper/gripper_status"),
+    start_time_(0, 0, node_->get_clock()->get_clock_type()) {}
+
+PortsList WaitGripperReleaseConfirmedActionNode::providedPorts() {
+    return {
+        InputPort<int>("timeout_ms", 6000, "Fail when the board does not confirm the release within this time"),
+        InputPort<int>(
+            "settle_ms", 200,
+            "How long the release must stay confirmed (Core receives the same frames)")
+    };
+}
+
+NodeStatus WaitGripperReleaseConfirmedActionNode::onStart() {
+    int timeout_ms = 6000;
+    int settle_ms = 200;
+    getInput("timeout_ms", timeout_ms);
+    getInput("settle_ms", settle_ms);
+    if (timeout_ms <= 0 || settle_ms < 0 || settle_ms >= timeout_ms) {
+        RCLCPP_ERROR(  // log: once-per-goal (returns FAILURE)
+            node_->get_logger(),
+            "WaitGripperReleaseConfirmedActionNode::onStart(): %s: need 0 <= settle_ms < timeout_ms, got %d and %d",
+            name().c_str(), settle_ms, timeout_ms);
+        return NodeStatus::FAILURE;
+    }
+    timeout_s_ = timeout_ms / 1000.0;
+    settle_s_ = settle_ms / 1000.0;
+    start_time_ = node_->get_clock()->now();
+    confirmed_since_.reset();
+    return onRunning();
+}
+
+NodeStatus WaitGripperReleaseConfirmedActionNode::onRunning() {
+    const rclcpp::Time now = node_->get_clock()->now();
+    const auto board = board_.history();
+    if (board.ReleaseConfirmed(now)) {
+        if (!confirmed_since_) confirmed_since_ = now;
+        if ((now - *confirmed_since_).seconds() >= settle_s_) {
+            RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
+                node_->get_logger(),
+                "WaitGripperReleaseConfirmedActionNode::onRunning(): %s: the board confirms the release (%s) "
+                "after %.1f s.",
+                name().c_str(), board.Describe(now).c_str(), (now - start_time_).seconds());
+            return NodeStatus::SUCCESS;
+        }
+    } else {
+        confirmed_since_.reset();
+    }
+    if ((now - start_time_).seconds() > timeout_s_) {
+        RCLCPP_ERROR(  // log: once-per-goal (returns FAILURE)
+            node_->get_logger(),
+            "WaitGripperReleaseConfirmedActionNode::onRunning(): %s: the board did not confirm the release "
+            "within %.1f s (%s); no take-off.",
+            name().c_str(), timeout_s_, board.Describe(now).c_str());
+        return NodeStatus::FAILURE;
+    }
+    return NodeStatus::RUNNING;
+}
+
+void WaitGripperReleaseConfirmedActionNode::onHalted() {
+    confirmed_since_.reset();
+}
+
+} // namespace behavior
+} // namespace iii_drone
+
+/*****************************************************************************/
+// VehicleDelay, VehicleSleep
+/*****************************************************************************/
+
+namespace iii_drone {
+namespace behavior {
+
+VehicleDelayDecorator::VehicleDelayDecorator(
+    const std::string & name, const NodeConfig & config, rclcpp::Node::SharedPtr node
+) : DecoratorNode(name, config), node_(node) {}
+
+PortsList VehicleDelayDecorator::providedPorts() {
+    return {InputPort<unsigned>("delay_msec", "Vehicle time to wait before ticking the child, in ms")};
+}
+
+NodeStatus VehicleDelayDecorator::tick() {
+    if (!delay_complete_) {
+        unsigned delay_msec = 0;
+        if (!getInput("delay_msec", delay_msec)) {
+            throw RuntimeError("VehicleDelay: missing input port [delay_msec]");
+        }
+        const auto now = iii_drone::utils::VehicleNow(node_->get_clock());
+        if (!started_) {
+            started_ = now;
+            setStatus(NodeStatus::RUNNING);
+        }
+        if (now - *started_ < std::chrono::milliseconds(delay_msec)) {
+            return NodeStatus::RUNNING;
+        }
+        delay_complete_ = true;
+    }
+    const NodeStatus child_status = child_node_->executeTick();
+    if (child_status != NodeStatus::RUNNING) {
+        started_.reset();
+        delay_complete_ = false;
+        resetChild();
+    }
+    return child_status;
+}
+
+void VehicleDelayDecorator::halt() {
+    started_.reset();
+    delay_complete_ = false;
+    DecoratorNode::halt();
+}
+
+VehicleSleepActionNode::VehicleSleepActionNode(
+    const std::string & name, const NodeConfig & config, rclcpp::Node::SharedPtr node
+) : StatefulActionNode(name, config), node_(node) {}
+
+PortsList VehicleSleepActionNode::providedPorts() {
+    return {InputPort<unsigned>("msec", "Vehicle time to sleep, in ms")};
+}
+
+NodeStatus VehicleSleepActionNode::onStart() {
+    unsigned msec = 0;
+    if (!getInput("msec", msec)) {
+        throw RuntimeError("VehicleSleep: missing input port [msec]");
+    }
+    duration_ = std::chrono::milliseconds(msec);
+    started_ = iii_drone::utils::VehicleNow(node_->get_clock());
+    return onRunning();
+}
+
+NodeStatus VehicleSleepActionNode::onRunning() {
+    return iii_drone::utils::VehicleNow(node_->get_clock()) - started_ >= duration_
+        ? NodeStatus::SUCCESS : NodeStatus::RUNNING;
+}
+
+} // namespace behavior
+} // namespace iii_drone

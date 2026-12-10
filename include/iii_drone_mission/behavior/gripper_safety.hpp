@@ -300,6 +300,22 @@ namespace gripper_safety {
                 (now - *open_since_).seconds() >= min_open_s;
         }
 
+        /**
+         * @brief The board's OPEN is confirmed as Core confirms it before a
+         * cable take-off (GripperEvidence::ReleaseConfirmed): at least
+         * kReleaseMinFrames consecutive OPEN frames spanning at least
+         * kReleaseMinSpanS between the first and the last, and the last one
+         * is fresh.
+         */
+        bool ReleaseConfirmed(const rclcpp::Time & now) const {
+            return Fresh(now) && !last_closed_ && open_since_ && last_received_at_ &&
+                open_frames_ >= kReleaseMinFrames &&
+                (*last_received_at_ - *open_since_).seconds() >= kReleaseMinSpanS;
+        }
+
+        static constexpr int kReleaseMinFrames = 2;  // Core GripperEvidence::kReleaseMinFrames
+        static constexpr double kReleaseMinSpanS = 0.9;  // Core GripperEvidence::kReleaseMinSpan
+
         const LatchCriteria & criteria() const { return criteria_; }
 
         std::string Describe(const rclcpp::Time & now) const {
