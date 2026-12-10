@@ -209,7 +209,13 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
     if (getInput("corridor_axis_yaw", corridor_axis_yaw) && std::isfinite(corridor_axis_yaw)) {
         std::optional<double> line_axis_yaw;
         try {
-            const auto world_q_cable_msg = tf_buffer_->transform(source_q_cable_msg, "world");
+            // At the latest world <- drone transform, as current_yaw below:
+            // that transform is stamped in PX4 time, not in the perception
+            // clock of the line's stamp, so a lookup at that stamp fails
+            // (in SIM on every tick: no landing attempt could start).
+            geometry_msgs::msg::QuaternionStamped latest_q_cable_msg = source_q_cable_msg;
+            latest_q_cable_msg.header.stamp = builtin_interfaces::msg::Time();
+            const auto world_q_cable_msg = tf_buffer_->transform(latest_q_cable_msg, "world");
             line_axis_yaw = powerline_geometry::CableAxisWorldYaw(
                 quaternionFromQuaternionMsg(world_q_cable_msg.quaternion));
         } catch (tf2::TransformException & ex) {
