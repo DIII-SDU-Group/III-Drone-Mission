@@ -1,6 +1,7 @@
 #pragma once
 
 #include <iii_drone_interfaces/msg/string_stamped.hpp>
+#include <iii_drone_interfaces/msg/system_health_status.hpp>
 
 #include <cstdint>
 
@@ -119,6 +120,9 @@ namespace mission {
         // Watches the optional capability nodes (supervision's
         // capability_lifecycle_nodes); null when the profile has none.
         CapabilityMonitor::SharedPtr capability_monitor_;
+        // Supervision's health: an entity it knows is down refuses its
+        // capability at once (CapabilityMonitor::OnSupervisionHealth).
+        rclcpp::Subscription<iii_drone_interfaces::msg::SystemHealthStatus>::SharedPtr supervision_health_sub_;
         // The camera's cable-direction availability (CameraDirectionState).
         rclcpp::Subscription<iii_drone_interfaces::msg::StringStamped>::SharedPtr camera_direction_status_sub_;
         MissionCatalog::SharedPtr mission_catalog_;
