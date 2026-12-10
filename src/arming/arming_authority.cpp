@@ -434,6 +434,20 @@ void ArmingAuthority::dropPx4Registration(const std::string & why) {
     registry_.ClearReported();
     denied_owners_.clear();
     const auto holds = registry_.Active(Clock::now());
+    if (!running_) {
+        // A deliberate stop (every III shutdown): expected, not a warning.
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "Arming authority: PX4 arming check '%s' withdrawn: %s (%zu hold(s) active%s%s).",
+            options_.registration_name.c_str(),
+            why.c_str(),
+            holds.size(),
+            holds.empty() ? "" : ": ",
+            describeHolds(holds).c_str()
+        );
+        setPx4State(false, "registration withdrawn: " + why);
+        return;
+    }
     RCLCPP_WARN(
         node_->get_logger(),
         "Arming authority: PX4 arming check '%s' dropped: %s. Holds kept (%zu%s%s); registering again once PX4 "
