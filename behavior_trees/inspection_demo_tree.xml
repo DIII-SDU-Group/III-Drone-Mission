@@ -18,7 +18,7 @@
             />
 
             <RetryUntilSuccessful name="store_inspection_start_state_retry_until_successful" num_attempts="10">
-                <Decorator ID="Delay" name="delay_store_inspection_start_state" delay_msec="500">
+                <Decorator ID="VehicleDelay" name="delay_store_inspection_start_state" delay_msec="500">
                     <Condition
                         ID="StoreCurrentState"
                         name="store_inspection_start_state"
