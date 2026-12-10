@@ -242,6 +242,31 @@ MissionExecutorNode::MissionExecutorNode(
                 RCLCPP_INFO(get_logger(), "Capability %s is provided by %s", capability.c_str(), names.c_str());
             }
             capability_monitor_ = CapabilityMonitor::Create(*this, std::move(providers));
+            declare_parameter<std::vector<std::string>>(
+                kCapabilitySupervisionEntitiesParameter, std::vector<std::string>{});
+            auto entities = ParseCapabilitySupervisionEntities(
+                get_parameter(kCapabilitySupervisionEntitiesParameter).as_string_array());
+            if (!entities.empty()) {
+                capability_monitor_->SetSupervisionEntities(std::move(entities));
+                // The daemon's retained sample on late join, then every change
+                // and 1 Hz: a recovery that gave up refuses at once, not when
+                // the entity's lifecycle node is next polled.
+                std::weak_ptr<CapabilityMonitor> weak_monitor = capability_monitor_;
+                supervision_health_sub_ = create_subscription<iii_drone_interfaces::msg::SystemHealthStatus>(
+                    "/supervision/system_health",
+                    rclcpp::QoS(1).reliable().transient_local(),
+                    [weak_monitor](const iii_drone_interfaces::msg::SystemHealthStatus & health) {
+                        const auto monitor = weak_monitor.lock();
+                        if (!monitor) {
+                            return;
+                        }
+                        std::map<std::string, SupervisionEntityObservation> entities;
+                        for (const auto & subsystem : health.subsystems) {
+                            entities[subsystem.subsystem_id] = {subsystem.ready, subsystem.reason};
+                        }
+                        monitor->OnSupervisionHealth(std::move(entities));
+                    });
+            }
         } else {
             RCLCPP_INFO(get_logger(), "No capability nodes to watch; no mission is refused for capabilities");
         }
@@ -345,6 +370,8 @@ void MissionExecutorNode::stopOdometryIngress() {
 MissionExecutorNode::~MissionExecutorNode() {
     RCLCPP_INFO(get_logger(), "MissionExecutorNode::~MissionExecutorNode()");
     CapabilityGate::Process().Clear();
+    // The process-wide gripper board (Leave Cable reuses a latch since the landing).
+    iii_drone::behavior::gripper_safety::SharedGripperBoard::Clear();
     stopOdometryIngress();
 }
 

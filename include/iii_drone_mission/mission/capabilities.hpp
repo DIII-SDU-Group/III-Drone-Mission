@@ -37,6 +37,11 @@ inline constexpr char kCapabilityOverview[] = "overview";
 /// for every optional lifecycle node of the profile.
 inline constexpr char kCapabilityLifecycleNodesParameter[] = "capability_lifecycle_nodes";
 
+/// Executor ROS parameter set by supervision: "capability=entity" for every
+/// optional entity of the profile, the subsystem_id under which
+/// /supervision/system_health reports it.
+inline constexpr char kCapabilitySupervisionEntitiesParameter[] = "capability_supervision_entities";
+
 bool IsKnownCapability(const std::string & capability);
 
 /**
@@ -56,6 +61,28 @@ struct LifecycleNodeObservation
     std::chrono::steady_clock::time_point answered_at{};
     /// Why there is no usable answer (no lifecycle service, no reply).
     std::string problem;
+};
+
+/// "capability=entity" entries, grouped by capability. Throws
+/// std::invalid_argument on a malformed entry or an unknown capability.
+std::map<std::string, std::vector<std::string>> ParseCapabilitySupervisionEntities(
+    const std::vector<std::string> & entries
+);
+
+/// What supervision's last health sample said about one entity.
+struct SupervisionEntityObservation
+{
+    bool ready = true;
+    std::string reason;
+};
+
+/// Supervision's last health sample (/supervision/system_health): the entities
+/// by subsystem_id, and when it arrived.
+struct SupervisionHealthSample
+{
+    bool received = false;
+    std::chrono::steady_clock::time_point received_at{};
+    std::map<std::string, SupervisionEntityObservation> entities;
 };
 
 struct MissingCapability
@@ -79,6 +106,29 @@ std::vector<MissingCapability> MissingCapabilities(
     const std::map<std::string, LifecycleNodeObservation> & observations,
     std::chrono::steady_clock::time_point now,
     std::chrono::steady_clock::duration max_age
+);
+
+/**
+ * The capabilities of `required` with an entity supervision reports not ready
+ * (recovering, failed, its process not alive) in a sample no older than
+ * `max_age`: supervision knows at once, while the entity's lifecycle node may
+ * still answer ACTIVE for seconds (a wrapper whose process died, a recovery
+ * that just gave up). Each detail is "supervision: <entity>: <reason>". An
+ * entity the sample does not list, or a stale or missing sample, decides
+ * nothing (the lifecycle answers decide).
+ */
+std::vector<MissingCapability> SupervisionDownCapabilities(
+    const std::vector<std::string> & required,
+    const std::map<std::string, std::vector<std::string>> & entities,
+    const SupervisionHealthSample & sample,
+    std::chrono::steady_clock::time_point now,
+    std::chrono::steady_clock::duration max_age
+);
+
+/// `first` with the details of `second` added per capability.
+std::vector<MissingCapability> MergeMissingCapabilities(
+    std::vector<MissingCapability> first,
+    const std::vector<MissingCapability> & second
 );
 
 /// "" when nothing is missing, else "mission <id> needs <capability>, which
@@ -130,7 +180,16 @@ public:
 
     void Poll();
 
+    /// The lifecycle answers and supervision's health, merged.
     std::vector<MissingCapability> Missing(const std::vector<std::string> & required) const;
+    /// Which supervision entities provide each capability
+    /// (kCapabilitySupervisionEntitiesParameter).
+    void SetSupervisionEntities(std::map<std::string, std::vector<std::string>> entities);
+    /// A /supervision/system_health sample (entities by subsystem_id).
+    void OnSupervisionHealth(std::map<std::string, SupervisionEntityObservation> entities);
+    /// A health sample older than this decides nothing (published at 1 Hz and
+    /// at every change).
+    static constexpr std::chrono::seconds kMaxHealthAge{5};
 
     const std::map<std::string, std::vector<std::string>> & providers() const { return providers_; }
 
@@ -164,6 +223,8 @@ private:
     mutable std::mutex mutex_;
     std::map<std::string, Watched> watched_;
     std::map<std::string, LifecycleNodeObservation> observations_;
+    std::map<std::string, std::vector<std::string>> supervision_entities_;
+    SupervisionHealthSample health_;
 };
 
 /**

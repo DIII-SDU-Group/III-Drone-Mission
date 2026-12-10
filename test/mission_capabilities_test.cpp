@@ -324,6 +324,97 @@ TEST(MissionCapabilitiesTest, TheGateFollowsStateChangesTheExecutorNeverSawAnEve
     rclcpp::shutdown();
 }
 
+// Supervision's health refuses a capability whose entity it knows is down,
+// while the lifecycle answers would still say ACTIVE; a stale or missing
+// sample, or an entity it does not list, decides nothing.
+TEST(MissionCapabilitiesTest, SupervisionsHealthRefusesAnEntityItKnowsIsDown)
+{
+    const auto entities = mission::ParseCapabilitySupervisionEntities(
+        {"perception=sim_assets", "perception=hough_transformer", "payload=charger_gripper"});
+    EXPECT_EQ(entities.at("perception"), (std::vector<std::string>{"sim_assets", "hough_transformer"}));
+    EXPECT_THROW(mission::ParseCapabilitySupervisionEntities({"perception"}), std::invalid_argument);
+    EXPECT_THROW(mission::ParseCapabilitySupervisionEntities({"camera=x"}), std::invalid_argument);
+
+    const auto now = Clock::now();
+    mission::SupervisionHealthSample sample;
+    sample.received = true;
+    sample.received_at = now;
+    sample.entities["sim_assets"] = {false, "failed: killed by SIGKILL"};
+    sample.entities["hough_transformer"] = {true, ""};
+    sample.entities["charger_gripper"] = {true, ""};
+
+    auto missing = mission::SupervisionDownCapabilities(
+        {"perception", "payload"}, entities, sample, now, std::chrono::seconds(5));
+    ASSERT_EQ(missing.size(), 1U);
+    EXPECT_EQ(missing[0].capability, "perception");
+    EXPECT_EQ(missing[0].detail, "supervision: sim_assets: failed: killed by SIGKILL");
+
+    // Only the missions that need it.
+    EXPECT_TRUE(mission::SupervisionDownCapabilities({"payload"}, entities, sample, now, std::chrono::seconds(5)).empty());
+    // A stale sample, or none, decides nothing.
+    EXPECT_TRUE(mission::SupervisionDownCapabilities(
+        {"perception"}, entities, sample, now + std::chrono::seconds(6), std::chrono::seconds(5)).empty());
+    EXPECT_TRUE(mission::SupervisionDownCapabilities(
+        {"perception"}, entities, mission::SupervisionHealthSample{}, now, std::chrono::seconds(5)).empty());
+
+    // Merged with the lifecycle answers: one entry per capability.
+    const auto merged = mission::MergeMissingCapabilities(
+        {{"perception", "sim_assets_launch_manager: inactive (get_state answer 0.4 s ago)"}}, missing);
+    ASSERT_EQ(merged.size(), 1U);
+    EXPECT_EQ(
+        mission::CapabilityRefusalReason("reach-cable-simple-test", merged),
+        "mission reach-cable-simple-test needs perception, which is not active "
+        "(sim_assets_launch_manager: inactive (get_state answer 0.4 s ago); "
+        "supervision: sim_assets: failed: killed by SIGKILL); see `iii system status`");
+}
+
+// SIM 2026-12-10: a selection 1 s after sim_assets' recovery gave up was
+// accepted, its wrapper still answering ACTIVE. The gate refuses as soon as
+// supervision's health says the entity is down, and accepts again when it is
+// back.
+TEST(MissionCapabilitiesTest, TheGateRefusesAtOnceWhenSupervisionReportsTheEntityDown)
+{
+    iii_drone_test::IsolatedInit();
+    {
+        auto wrapper = std::make_shared<rclcpp_lifecycle::LifecycleNode>("sim_assets_launch_manager", "/managed_nodes");
+        auto executor_node = std::make_shared<rclcpp::Node>("capability_gate_supervision_test");
+        wrapper->configure();
+        wrapper->activate();
+
+        auto monitor = mission::CapabilityMonitor::Create(
+            *executor_node,
+            mission::ParseCapabilityLifecycleNodes({"perception=/managed_nodes/sim_assets_launch_manager"})
+        );
+        monitor->SetSupervisionEntities(mission::ParseCapabilitySupervisionEntities({"perception=sim_assets"}));
+        mission::CapabilityGate::Process().SetMonitor(monitor);
+
+        rclcpp::executors::MultiThreadedExecutor executor;
+        executor.add_node(wrapper->get_node_base_interface());
+        executor.add_node(executor_node);
+        std::thread spinner([&executor]() { executor.spin(); });
+
+        const auto refusal = []() {
+            return mission::CapabilityGate::Process().RefusalFor("reach-cable-simple-test", {"perception"});
+        };
+        EXPECT_TRUE(PollUntil(monitor, [&]() { return refusal().empty(); }, std::chrono::seconds(10)));
+
+        // The recovery gave up; the wrapper has not noticed yet (still ACTIVE).
+        monitor->OnSupervisionHealth({{"sim_assets", {false, "failed: killed by SIGKILL"}}});
+        const auto reason = refusal();
+        EXPECT_NE(reason.find("needs perception, which is not active (supervision: sim_assets: failed"),
+            std::string::npos) << reason;
+
+        // The operator restarted it.
+        monitor->OnSupervisionHealth({{"sim_assets", {true, ""}}});
+        EXPECT_TRUE(refusal().empty()) << refusal();
+
+        executor.cancel();
+        spinner.join();
+        mission::CapabilityGate::Process().Clear();
+    }
+    rclcpp::shutdown();
+}
+
 // A capability node whose get_state never answers (a wedged process) counts
 // as not active, with the reason; and the monitor asks each node at most once
 // per poll period with at most one request in flight, however often Poll()
