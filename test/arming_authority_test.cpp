@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cstdarg>
+#include <cstdio>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -13,9 +15,11 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
+#include <rcutils/logging.h>
 
 #include <px4_msgs/msg/arming_check_reply.hpp>
 #include <px4_msgs/msg/arming_check_request.hpp>
@@ -240,6 +244,64 @@ protected:
     std::optional<ArmingAuthorityStatus> status_;
 };
 
+// The authority's registration log lines (severity, text), captured from rcutils.
+class RegistrationLog {
+public:
+    RegistrationLog() {
+        previous_ = rcutils_logging_get_output_handler();
+        Instance() = this;
+        rcutils_logging_set_output_handler(&RegistrationLog::Handle);
+    }
+    ~RegistrationLog() {
+        rcutils_logging_set_output_handler(previous_);
+        Instance() = nullptr;
+    }
+
+    std::vector<std::pair<int, std::string>> Lines() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return lines_;
+    }
+
+    int Count(int severity) {
+        int count = 0;
+        for (const auto & line : Lines()) {
+            count += line.first == severity ? 1 : 0;
+        }
+        return count;
+    }
+
+private:
+    static RegistrationLog *& Instance() {
+        static RegistrationLog * instance = nullptr;
+        return instance;
+    }
+
+    static void Handle(const rcutils_log_location_t * location, int severity, const char * name,
+                       rcutils_time_point_value_t timestamp, const char * format, va_list * args) {
+        RegistrationLog * self = Instance();
+        if (self == nullptr) {
+            return;
+        }
+        va_list copy;
+        va_copy(copy, *args);
+        char text[1024];
+        std::vsnprintf(text, sizeof(text), format, copy);
+        va_end(copy);
+        if (std::string(text).find("Arming authority: PX4 arming check") != std::string::npos ||
+            std::string(text).find("Arming authority: registered PX4") != std::string::npos) {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            self->lines_.emplace_back(severity, text);
+        }
+        if (self->previous_ != nullptr) {
+            self->previous_(location, severity, name, timestamp, format, args);
+        }
+    }
+
+    rcutils_logging_output_handler_t previous_ = nullptr;
+    std::mutex mutex_;
+    std::vector<std::pair<int, std::string>> lines_;
+};
+
 }  // namespace
 
 TEST_F(ArmingAuthorityTest, DeniesArmingWhileAHoldIsActiveAndReportsItsReason) {
@@ -426,6 +488,46 @@ TEST_F(ArmingAuthorityTest, ARefusedRegistrationIsRetried) {
     fake_->accept_registrations(true);
     ASSERT_TRUE(waitForStatus([](const auto & s) { return s.px4_registered; }));
     EXPECT_GE(fake_->registrations(), 2);
+}
+
+// W7 early pass 2, soak: PX4 SITL that was just starting did not answer the
+// first registration, and that expected start-up retry was logged as an ERROR.
+TEST_F(ArmingAuthorityTest, ARegistrationRefusedWhilePx4StartsIsNotAnError) {
+    RegistrationLog log;
+    fake_->accept_registrations(false);
+    ArmingAuthority::Options options;
+    options.registration_grace = 20s;
+    startAuthority(options);
+    fake_->CreateRequestPublisher();
+    ASSERT_TRUE(waitForStatus([this](const auto & s) {
+        return fake_->registrations() >= 2 && !s.px4_registered;
+    }));
+    fake_->accept_registrations(true);
+    ASSERT_TRUE(waitForStatus([](const auto & s) { return s.px4_registered; }));
+    EXPECT_EQ(log.Count(RCUTILS_LOG_SEVERITY_ERROR), 0);
+    EXPECT_EQ(log.Count(RCUTILS_LOG_SEVERITY_WARN), 0);
+    EXPECT_EQ(log.Count(RCUTILS_LOG_SEVERITY_INFO), 2);  // not registered yet (once), registered
+}
+
+TEST_F(ArmingAuthorityTest, ARegistrationStillRefusedAfterTheGraceIsAnError) {
+    RegistrationLog log;
+    fake_->accept_registrations(false);
+    ArmingAuthority::Options options;
+    options.registration_grace = 1500ms;
+    startAuthority(options);
+    fake_->CreateRequestPublisher();
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (log.Count(RCUTILS_LOG_SEVERITY_ERROR) == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(50ms);
+    }
+    EXPECT_EQ(log.Count(RCUTILS_LOG_SEVERITY_ERROR), 1);
+    ASSERT_FALSE(log.Lines().empty());
+    EXPECT_EQ(log.Lines().front().first, RCUTILS_LOG_SEVERITY_INFO);
+    // Further refusals of the same kind are not logged again.
+    std::this_thread::sleep_for(1s);
+    EXPECT_EQ(log.Count(RCUTILS_LOG_SEVERITY_ERROR), 1);
+    fake_->accept_registrations(true);
+    ASSERT_TRUE(waitForStatus([](const auto & s) { return s.px4_registered; }));
 }
 
 TEST_F(ArmingAuthorityTest, StoppingWithdrawsTheRegistration) {

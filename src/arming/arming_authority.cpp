@@ -351,20 +351,49 @@ bool ArmingAuthority::registerWithPx4() {
     if (!registered) {
         checks.reset();
         px4_node.reset();
-        if (failure != last_registration_failure_) {
+        const auto now = Clock::now();
+        if (!registration_failing_since_.has_value()) {
+            registration_failing_since_ = now;
+        }
+        const double failing_s = seconds(now - *registration_failing_since_);
+        if (failing_s < seconds(options_.registration_grace)) {
+            // A PX4 that is just starting does not answer yet: expected.
+            if (failure != last_registration_failure_) {
+                RCLCPP_INFO(
+                    node_->get_logger(),
+                    "Arming authority: PX4 arming check '%s' is not registered yet: %s; trying again every %.0f s "
+                    "(an ERROR if it still fails after %.0f s).",
+                    options_.registration_name.c_str(),
+                    failure.c_str(),
+                    seconds(options_.registration_retry),
+                    seconds(options_.registration_grace)
+                );
+                last_registration_failure_ = failure;
+            }
+        } else if (!registration_failure_escalated_ || failure != last_registration_failure_) {
             RCLCPP_ERROR(
                 node_->get_logger(),
-                "Arming authority: PX4 arming check '%s' is not registered: %s; trying again every %.0f s. "
-                "Until it is, PX4 does not deny arming for III's holds.",
+                "Arming authority: PX4 arming check '%s' is not registered after %.0f s: %s; trying again every "
+                "%.0f s. Until it is, PX4 does not deny arming for III's holds.",
                 options_.registration_name.c_str(),
+                failing_s,
                 failure.c_str(),
                 seconds(options_.registration_retry)
             );
+            registration_failure_escalated_ = true;
             last_registration_failure_ = failure;
         }
         setPx4State(false, "not registered: " + failure + "; retrying");
         return false;
     }
+    const double failed_for_s = registration_failing_since_.has_value()
+        ? seconds(Clock::now() - *registration_failing_since_)
+        : 0.0;
+    const std::string after_retries = failed_for_s > 0.0
+        ? " after " + std::to_string(static_cast<int>(failed_for_s)) + " s of retries"
+        : "";
+    registration_failing_since_.reset();
+    registration_failure_escalated_ = false;
 
     px4_executor_ = std::make_unique<rclcpp::executors::SingleThreadedExecutor>();
     px4_executor_->add_node(px4_node);
@@ -375,9 +404,10 @@ bool ArmingAuthority::registerWithPx4() {
     const auto holds = registry_.Active(Clock::now());
     RCLCPP_INFO(
         node_->get_logger(),
-        "Arming authority: registered PX4 arming check '%s'; PX4 denies arming while a hold is active "
+        "Arming authority: registered PX4 arming check '%s'%s; PX4 denies arming while a hold is active "
         "(%zu active now%s%s).",
         options_.registration_name.c_str(),
+        after_retries.c_str(),
         holds.size(),
         holds.empty() ? "" : ": ",
         describeHolds(holds).c_str()
