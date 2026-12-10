@@ -17,16 +17,19 @@ constexpr std::chrono::seconds kRequestTimeout{5};
 ArmingHoldClient::ArmingHoldClient(const std::string & node_name, const std::string & node_namespace)
     : ArmingHoldClient(node_name, node_namespace, Options{}) {}
 
+rclcpp::NodeOptions ArmingHoldClient::NodeOptions() {
+    return rclcpp::NodeOptions()
+        .use_global_arguments(false)
+        .start_parameter_services(false)
+        .start_parameter_event_publisher(false);
+}
+
 ArmingHoldClient::ArmingHoldClient(
     const std::string & node_name,
     const std::string & node_namespace,
     Options options
 ) : options_(std::move(options)) {
-    node_ = std::make_shared<rclcpp::Node>(
-        node_name,
-        node_namespace,
-        rclcpp::NodeOptions().start_parameter_services(false).start_parameter_event_publisher(false)
-    );
+    node_ = std::make_shared<rclcpp::Node>(node_name, node_namespace, NodeOptions());
     client_ = node_->create_client<SetArmingHold>(options_.hold_service);
     executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
     executor_->add_node(node_);

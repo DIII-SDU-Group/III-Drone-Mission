@@ -57,6 +57,15 @@ namespace arming {
     public:
         static constexpr const char * kHoldService = "/arming_authority/hold";
 
+        /**
+         * @brief The options of the client's own node. It ignores the
+         * process's global arguments: a launch-time `__node:=` remap of the
+         * owner (mission_executor) would otherwise rename it too, and two
+         * nodes of one name share one rosout publisher ("Publisher already
+         * registered for node name"), whose logs stop when either goes.
+         */
+        static rclcpp::NodeOptions NodeOptions();
+
         struct Options {
             std::string hold_service = kHoldService;
             // The ttl asked for; the authority cuts it to its maximum.

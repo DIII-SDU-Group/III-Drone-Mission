@@ -192,6 +192,15 @@ TEST_F(ArmingHoldClientTest, AHoldWaitsForAnAuthorityThatIsStarting) {
 }
 
 // The fail-safe policy of a ground-only operation (mission selection).
+TEST(ArmingHoldClientNodeTest, TheClientNodeKeepsItsOwnName) {
+    // SIM rehearsal 2026-12-10: the mission executor's `__node:=` remap renamed
+    // the hold client's node to mission_executor as well.
+    const rclcpp::NodeOptions options = ArmingHoldClient::NodeOptions();
+    EXPECT_FALSE(options.use_global_arguments());
+    EXPECT_FALSE(options.start_parameter_services());
+    EXPECT_FALSE(options.start_parameter_event_publisher());
+}
+
 TEST(ArmingHoldClientRefusalTest, OnlyAnAcceptedHoldLetsAGroundOnlyOperationRun) {
     ArmingHoldClient::Placement accepted;
     accepted.accepted = true;
