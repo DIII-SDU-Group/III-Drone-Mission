@@ -156,6 +156,8 @@ namespace mission {
         void registerMissionSwitchMode();
 
         iii_drone::px4::ModeProvider::SharedPtr mode_provider_;
+        // The px4_mode node every provider of this executor registers on.
+        rclcpp::Node::SharedPtr px4_mode_node_;
 
         iii_drone::px4::GenericModeExecutor::SharedPtr generic_mode_executor_;
 
