@@ -83,7 +83,7 @@
             />
 
             <!-- <Action 
-                ID="Sleep" 
+                ID="VehicleSleep" 
                 name="sleep" 
                 msec="10000"
             />
@@ -124,7 +124,7 @@
             />
 
             <Action 
-                ID="Sleep" 
+                ID="VehicleSleep" 
                 name="sleep" 
                 msec="10000"
             /> -->

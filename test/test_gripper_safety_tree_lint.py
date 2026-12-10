@@ -253,3 +253,20 @@ def test_the_lint_catches_an_unguarded_disarm_and_open(tmp_path: Path):
     assert preceded_only_by(nodes["disarm"], parents, {"VerifyGripperClosed"}) != ""
     assert preceded_only_by(nodes["open"], parents, {"CableReleaseGate"}) == ""
     assert preceded_only_by(nodes["open_again"], parents, {"CableReleaseGate"}) != ""
+
+
+def test_no_tree_times_a_wait_on_the_wall_clock():
+    """BT.CPP's Delay and Sleep run on the wall clock: a window that judges the
+    vehicle or the world (a retried check, a settle time) would be cut short in
+    a simulation slower than real time. Trees use VehicleDelay and VehicleSleep
+    (the vehicle's time: simulation time in SIM, steady on the aircraft)."""
+    found = []
+    for path in tree_files():
+        root, _ = parse(path)
+        for element in root.iter():
+            if element.tag in {"Delay", "Sleep"} or (
+                element.tag in {"Action", "Decorator"} and element.attrib.get("ID") in {"Delay", "Sleep"}
+            ):
+                found.append(f"{path.name}: {element.tag} {element.attrib.get('name', '')}")
+    assert not found, found
+

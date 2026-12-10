@@ -18,7 +18,7 @@
             <SetBlackboard name="set_takeoff_altitude" output_key="takeoff_altitude" value="3.0"/>
 
             <RetryUntilSuccessful name="store_mission_origin_retry" num_attempts="20">
-                <Decorator ID="Delay" name="delay_store_mission_origin" delay_msec="250">
+                <Decorator ID="VehicleDelay" name="delay_store_mission_origin" delay_msec="250">
                     <Condition
                         ID="StoreMissionOrigin"
                         name="store_mission_origin"
