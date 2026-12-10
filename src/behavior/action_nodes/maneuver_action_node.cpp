@@ -165,6 +165,7 @@ std::optional<BT::NodeStatus> ManeuverActionNode<ActionT>::injectFaultInsteadOfD
 
 template <typename ActionT>
 void ManeuverActionNode<ActionT>::halt() {
+    waiting_for_recovery_since_.reset();
     if (injected_abort_pending_) {
         injected_abort_pending_ = false;
         return;
@@ -184,11 +185,56 @@ BT::NodeStatus ManeuverActionNode<ActionT>::tick() {
         ManeuverActionNode<ActionT>::setOutput("terminal_state", std::string("ACTION_ABORTED"));
         return BT::NodeStatus::FAILURE;
     }
-    const bool dispatching = this->status() == BT::NodeStatus::IDLE;
-    if (dispatching) {
+    const bool was_waiting = waiting_for_recovery_since_.has_value();
+    const bool dispatching = this->status() == BT::NodeStatus::IDLE || was_waiting;
+    if (dispatching && !was_waiting) {
         if (const auto injected = injectFaultInsteadOfDispatch()) {
             return *injected;
         }
+    }
+    if (dispatching && maneuver_reference_client_->BoundedRecoveryOwnsStream()) {
+        // A bounded recovery (reference-loss stop and rebase) owns the
+        // stream: wait for it, bounded, instead of failing the dispatch (SIM
+        // 2026-12-10: a takeoff retry was refused this way and the tree took
+        // no failure branch of its own). The recovery ends in the resumed
+        // maneuver, a hover, or the mode's failure path.
+        const auto now = std::chrono::steady_clock::now();
+        int wait_ms = kBoundedRecoveryWaitMs;
+        ManeuverActionNode<ActionT>::getInput("bounded_recovery_wait_ms", wait_ms);
+        if (!waiting_for_recovery_since_) {
+            waiting_for_recovery_since_ = now;
+            RCLCPP_INFO(  // log: edge waiting_for_recovery_since_
+                node_ptr_->get_logger(),
+                "ManeuverActionNode::tick(): %s: a bounded recovery owns the reference stream; waiting up to %d ms "
+                "before dispatching",
+                name_.c_str(), wait_ms
+            );
+        }
+        if (now - *waiting_for_recovery_since_ < std::chrono::milliseconds(wait_ms)) {
+            return BT::NodeStatus::RUNNING;
+        }
+        waiting_for_recovery_since_.reset();
+        RCLCPP_ERROR(  // log: once-per-goal
+            node_ptr_->get_logger(),
+            "ManeuverActionNode::tick(): %s: a bounded recovery still owns the reference stream after %d ms; "
+            "not dispatching",
+            name_.c_str(), wait_ms
+        );
+        ManeuverActionNode<ActionT>::setOutput("terminal_state", std::string("HANDOFF_PREPARATION_FAILED"));
+        return BT::NodeStatus::FAILURE;
+    }
+    if (was_waiting) {
+        const double waited_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - *waiting_for_recovery_since_).count();
+        waiting_for_recovery_since_.reset();
+        RCLCPP_INFO(  // log: edge waiting_for_recovery_since_
+            node_ptr_->get_logger(),
+            "ManeuverActionNode::tick(): %s: the bounded recovery released the stream after %.1f s; dispatching",
+            name_.c_str(), waited_s
+        );
+        // The node returned RUNNING while it waited: back to IDLE so the
+        // action node dispatches its goal now.
+        this->resetStatus();
     }
     return iii_drone::mission::guardMissionDispatch(
         dispatching,
@@ -576,6 +622,8 @@ BT::PortsList ManeuverActionNode<ActionT>::providedManeuverActionNodePorts(BT::P
 
     BT::PortsList ports =ManeuverActionNode<ActionT>::providedBasicPorts({
         InputPort<int>("stop_maneuver_after_timeout_ms", -1, "Stop maneuver after timeout in milliseconds, -1 for immediate stop"),
+        InputPort<int>("bounded_recovery_wait_ms", kBoundedRecoveryWaitMs,
+            "How long the dispatch waits for a bounded recovery that owns the reference stream"),
         OutputPort<std::string>("terminal_state", "Final ROS action result or action-node error state")
     });
 

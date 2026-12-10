@@ -438,6 +438,51 @@ TEST(ManeuverActionNodeHandoff, FailedBeginReturnsFailureWithoutGoalDispatch) {
     EXPECT_EQ(fixture.server.goal_requests.load(), 0U);
 }
 
+// SIM 2026-12-10 (int2): a cable takeoff retry dispatched while a bounded
+// recovery owned the reference stream was refused at once. The dispatch now
+// waits for the recovery, then sends its goal.
+TEST(ManeuverActionNodeHandoff, DispatchWaitsForABoundedRecoveryThenSendsItsGoal) {
+    RclcppContext context;
+    Fixture fixture(true);
+    fixture.makeActivePredecessor();
+    fixture.client->reference_mode_.Store(ManeuverReferenceClient::REFERENCE_LOSS_STOP);
+    HandoffActionNode action("recovery_wait", fixture.config(), fixture.params(), fixture.client, false);
+
+    for (int tick = 0; tick < 5; ++tick) {
+        EXPECT_EQ(action.tick(), BT::NodeStatus::RUNNING);
+        fixture.server.spin();
+    }
+    EXPECT_EQ(fixture.server.goal_requests.load(), 0U);
+    EXPECT_FALSE(fixture.client->pending_goal_handoff_);
+
+    // The recovery ends in a hover and frees the stream.
+    fixture.client->SetReferenceModeHover(true);
+    EXPECT_EQ(action.tick(), BT::NodeStatus::RUNNING);
+    ASSERT_TRUE(fixture.client->pending_goal_handoff_);
+    EXPECT_TRUE(fixture.tickUntilGoalResponse(action));
+    EXPECT_EQ(fixture.server.goal_requests.load(), 1U);
+}
+
+// A recovery that outlasts the wait fails the dispatch cleanly (the tree's
+// own failure branch), with no goal and no handoff.
+TEST(ManeuverActionNodeHandoff, DispatchFailsCleanlyWhenABoundedRecoveryOutlastsItsWait) {
+    RclcppContext context;
+    Fixture fixture(true);
+    fixture.makeActivePredecessor();
+    fixture.client->reference_mode_.Store(ManeuverReferenceClient::REFERENCE_LOSS_STOP);
+    auto config = fixture.config();
+    config.input_ports["bounded_recovery_wait_ms"] = "200";
+    HandoffActionNode action("recovery_wait_expires", config, fixture.params(), fixture.client, false);
+
+    EXPECT_EQ(action.tick(), BT::NodeStatus::RUNNING);
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    EXPECT_EQ(action.tick(), BT::NodeStatus::FAILURE);
+    fixture.server.spin();
+    EXPECT_EQ(fixture.server.goal_requests.load(), 0U);
+    EXPECT_FALSE(fixture.client->pending_goal_handoff_);
+    EXPECT_EQ(config.blackboard->get<std::string>("terminal_state"), "HANDOFF_PREPARATION_FAILED");
+}
+
 TEST(ManeuverActionNodeHandoff, RejectionAndHaltRoutePendingOwnershipToPhaseSpecificCleanup) {
     RclcppContext context;
     Fixture rejected(false);
