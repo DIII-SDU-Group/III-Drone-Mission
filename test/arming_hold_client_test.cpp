@@ -9,12 +9,15 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 #include <rclcpp/rclcpp.hpp>
 
 #include <iii_drone_mission/arming/arming_authority.hpp>
 #include <iii_drone_mission/arming/arming_hold_client.hpp>
+#include <iii_drone_interfaces/srv/set_arming_hold.hpp>
 
 #include "ros_test_isolation.hpp"
 
@@ -220,3 +223,55 @@ TEST(ArmingHoldClientRefusalTest, OnlyAnAcceptedHoldLetsAGroundOnlyOperationRun)
 }
 
 }  // namespace
+
+
+// W7 precheck: the authority refused a hold of mission_executor/mission_selection/1
+// with an empty reason. Acquire() created the owner's entry before Hold() gave it
+// its reason, and the refresh thread could send it in between. Every request the
+// client sends, first placement or refresh, carries the hold's reason.
+TEST(ArmingHoldClientReasonTest, EveryHoldRequestCarriesItsReason) {
+    iii_drone_test::IsolatedInit();
+    using SetArmingHold = iii_drone_interfaces::srv::SetArmingHold;
+    auto server_node = std::make_shared<rclcpp::Node>("recording_authority", "/test");
+    std::mutex mutex;
+    std::vector<std::string> hold_reasons;
+    auto service = server_node->create_service<SetArmingHold>(
+        "/test/recording_hold",
+        [&](const std::shared_ptr<SetArmingHold::Request> request, std::shared_ptr<SetArmingHold::Response> response) {
+            if (request->op == SetArmingHold::Request::OP_HOLD) {
+                std::lock_guard<std::mutex> lock(mutex);
+                hold_reasons.push_back(request->reason);
+            }
+            response->accepted = true;
+            response->ttl_s = request->ttl_s;
+        });
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(server_node);
+    std::atomic<bool> spinning{true};
+    std::thread spin([&]() { while (spinning) executor.spin_some(5ms); });
+    {
+        ArmingHoldClient::Options options;
+        options.hold_service = "/test/recording_hold";
+        // An entry not yet sent is sent at the refresh thread's next pass whatever
+        // the refresh period: a 1 ms poll gives it every chance to come first.
+        options.refresh = 10s;
+        options.poll = 1ms;
+        options.reply_timeout = 3000ms;
+        ArmingHoldClient client("reason_test_client", "/test", options);
+        int not_accepted = 0;
+        for (int i = 0; i < 200; ++i) {
+            const auto operation = client.Acquire("mission_executor/mission_selection", "mission selection being applied", 10s);
+            not_accepted += operation.placement.accepted ? 0 : 1;
+            client.Release(operation.owner);
+        }
+        EXPECT_EQ(not_accepted, 0);
+    }
+    spinning = false;
+    spin.join();
+    std::lock_guard<std::mutex> lock(mutex);
+    ASSERT_GE(hold_reasons.size(), 200U);
+    for (const auto & reason : hold_reasons) {
+        EXPECT_EQ(reason, "mission selection being applied");
+    }
+    rclcpp::shutdown();
+}
