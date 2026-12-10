@@ -45,7 +45,11 @@ namespace arming {
      * the executor that serves the holds: registering blocks while PX4 is
      * absent. When PX4 stops asking (a PX4 reboot, a DDS agent restart) for
      * px4_lost_after, the registration is dropped and made again once PX4 is
-     * back; the holds are kept meanwhile. A hold only gates arming: PX4
+     * back; the holds are kept meanwhile. A registration PX4 does not take
+     * (PX4 still starting, all its external slots taken) is retried every
+     * registration_retry; it is logged at INFO for registration_grace (a
+     * PX4 that is just starting does not answer yet) and as an ERROR once
+     * it still fails after that. A hold only gates arming: PX4
      * applies a generic check's failure to its arming bits, never to a mode
      * that runs, so nothing here can disarm or change the mode of a flying
      * aircraft.
@@ -80,6 +84,9 @@ namespace arming {
             // drops a silent generic check after about 12 s.
             std::chrono::milliseconds px4_lost_after{10000};
             std::chrono::milliseconds registration_retry{5000};
+            // How long a registration may keep failing before it is an ERROR:
+            // PX4 SITL needs about 10 s after its DDS topics appear to answer.
+            std::chrono::milliseconds registration_grace{30000};
             std::chrono::milliseconds px4_absent_poll{1000};
             std::chrono::milliseconds status_period{1000};
             std::chrono::milliseconds expiry_period{250};
@@ -157,6 +164,10 @@ namespace arming {
         std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> px4_executor_;
         Clock::time_point px4_registered_at_{};
         std::string last_registration_failure_;
+        // Since when the registration fails (reset by a registration), and
+        // whether that already was an ERROR.
+        std::optional<Clock::time_point> registration_failing_since_;
+        bool registration_failure_escalated_ = false;
         // The owners PX4 was last told about (answers run on one thread).
         std::set<std::string> denied_owners_;
 
