@@ -533,10 +533,14 @@ TEST_F(ArmingAuthorityTest, ARegistrationStillRefusedAfterTheGraceIsAnError) {
 TEST_F(ArmingAuthorityTest, StoppingWithdrawsTheRegistration) {
     startAuthority({});
     registerWithFakePx4();
+    RegistrationLog log;
     authority_->Stop();
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     while (fake_->unregistrations() < 1 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(20ms);
     }
     EXPECT_GE(fake_->unregistrations(), 1);
+    // Every III shutdown stops it: the withdrawal is not a warning.
+    EXPECT_EQ(log.Count(RCUTILS_LOG_SEVERITY_WARN), 0);
+    EXPECT_EQ(log.Count(RCUTILS_LOG_SEVERITY_INFO), 1);
 }
