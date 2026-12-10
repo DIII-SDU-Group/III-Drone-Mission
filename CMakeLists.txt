@@ -547,6 +547,12 @@ if(BUILD_TESTING)
     PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
   )
 
+  # Lifecycle publishers are checked with is_activated() before publishing.
+  ament_add_pytest_test(iii_drone_mission_lifecycle_publish_guard_test
+    test/test_lifecycle_publish_guard.py
+    PYTHON_EXECUTABLE "${Python3_EXECUTABLE}"
+  )
+
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_specification_test
     test/mission_specification_test.cpp
   )

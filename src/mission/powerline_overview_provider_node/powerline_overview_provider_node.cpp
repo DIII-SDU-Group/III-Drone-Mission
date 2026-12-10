@@ -417,7 +417,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
 
             sensor_msgs::msg::PointCloud2 stored_pl_points_msg = pc_adapter.ToMsg();
 
-            stored_powerline_points_pub_->publish(stored_pl_points_msg);
+            if (stored_powerline_points_pub_->is_activated()) stored_powerline_points_pub_->publish(stored_pl_points_msg);
 
             plane_t proj_plane = stored_pl_adapter.projection_plane();
             vector_t pl_dir = proj_plane.normal;
@@ -436,7 +436,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
             pl_pose_msg.header.frame_id = "world";
             pl_pose_msg.pose = poseMsgFromPose(pl_pose);
 
-            stored_powerline_pose_pub_->publish(pl_pose_msg);
+            if (stored_powerline_pose_pub_->is_activated()) stored_powerline_pose_pub_->publish(pl_pose_msg);
 
         }
     );
