@@ -7,6 +7,16 @@
 #include <cmath>
 #include <deque>
 
+namespace {
+// The tree ticks at its own rate: a log on a path that repeats while the tree
+// retries is throttled on this steady clock (docs/logging-conventions.md).
+rclcpp::Clock & LogThrottleClock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
+}
+}  // namespace
+
+
 using iii_drone::types::point_t;
 
 namespace iii_drone {
@@ -70,7 +80,7 @@ BT::NodeStatus StoreMissionOriginConditionNode::onTick(
     const float yaw = static_cast<float>(state.yaw());
     const float ground = awareness.ground_altitude_estimate();
     if (!std::isfinite(position[0]) || !std::isfinite(position[1]) || !std::isfinite(yaw) || !std::isfinite(ground)) {
-        RCLCPP_WARN(logger(), "StoreMissionOrigin: the vehicle state is not finite yet");
+        RCLCPP_WARN_THROTTLE(logger(), LogThrottleClock(), 2000, "StoreMissionOrigin: the vehicle state is not finite yet");
         return BT::NodeStatus::FAILURE;
     }
     point_t origin;
@@ -79,7 +89,7 @@ BT::NodeStatus StoreMissionOriginConditionNode::onTick(
     origin[2] = ground;
     setOutput("origin", origin);
     setOutput("origin_yaw", WrapYaw(yaw));
-    RCLCPP_INFO(
+    RCLCPP_INFO(  // log: once-per-goal
         logger(),
         "StoreMissionOrigin: origin (%.2f, %.2f, %.2f) m, heading %.3f rad; the vehicle is %.2f m above it",
         origin[0], origin[1], origin[2], WrapYaw(yaw), position[2] - ground

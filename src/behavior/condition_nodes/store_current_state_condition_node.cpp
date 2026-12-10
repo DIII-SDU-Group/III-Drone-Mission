@@ -44,7 +44,7 @@ BT::NodeStatus StoreCurrentStateConditionNode::onTick(const std::shared_ptr<px4_
     auto & injector = iii_drone::mission::FaultInjector::Instance();
     if (injector.AnyArmed()) {
         if (const auto effect = injector.Take(iii_drone::mission::FaultKind::CurrentStateUnavailable)) {
-            RCLCPP_WARN(
+            RCLCPP_WARN(  // log: once-per-goal
                 logger(),
                 "FAULT INJECTION current_state_unavailable: %s: the vehicle state is withheld (%d)",
                 name().c_str(),
@@ -54,7 +54,7 @@ BT::NodeStatus StoreCurrentStateConditionNode::onTick(const std::shared_ptr<px4_
         }
     }
 
-    RCLCPP_INFO(logger(), "StoreCurrentStateConditionNode::onTick(): Received message");
+    RCLCPP_INFO(logger(), "StoreCurrentStateConditionNode::onTick(): Received message");  // log: once-per-goal
 
     VehicleOdometryAdapter adapter(*msg);
 

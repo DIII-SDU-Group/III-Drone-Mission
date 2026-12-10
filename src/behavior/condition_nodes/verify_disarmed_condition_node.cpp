@@ -7,6 +7,16 @@
 using namespace iii_drone::behavior;
 using namespace BT;
 
+namespace {
+// The tree ticks at its own rate: a log on a path that repeats while the tree
+// retries is throttled on this steady clock (docs/logging-conventions.md).
+rclcpp::Clock & LogThrottleClock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
+}
+}  // namespace
+
+
 /*****************************************************************************/
 // Implementation
 /*****************************************************************************/
@@ -34,7 +44,7 @@ NodeStatus VerifyDisarmedConditionNode::onTick(const std::shared_ptr<px4_msgs::m
     }
 
     if (last_msg->arming_state != px4_msgs::msg::VehicleStatus::ARMING_STATE_ARMED) {
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: once-per-goal
             node_ptr_->get_logger(),
             "VerifyDisarmedConditionNode::onTick(): Vehicle is disarmed, arming_state=%u",
             last_msg->arming_state
@@ -42,8 +52,8 @@ NodeStatus VerifyDisarmedConditionNode::onTick(const std::shared_ptr<px4_msgs::m
         return NodeStatus::SUCCESS;
     }
 
-    RCLCPP_INFO(
-        node_ptr_->get_logger(),
+    RCLCPP_INFO_THROTTLE(
+        node_ptr_->get_logger(), LogThrottleClock(), 2000,
         "VerifyDisarmedConditionNode::onTick(): Vehicle is still armed"
     );
 

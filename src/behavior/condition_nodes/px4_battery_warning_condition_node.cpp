@@ -7,6 +7,16 @@
 using namespace iii_drone::behavior;
 using namespace BT;
 
+namespace {
+// The tree ticks at its own rate: a log on a path that repeats while the tree
+// retries is throttled on this steady clock (docs/logging-conventions.md).
+rclcpp::Clock & LogThrottleClock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
+}
+}  // namespace
+
+
 /*****************************************************************************/
 // Implementation
 /*****************************************************************************/
@@ -43,7 +53,7 @@ NodeStatus PX4BatteryWarningConditionNode::onTick(
 ) {
     if (!last_msg) {
         if (!missing_reported_) {
-            RCLCPP_WARN(
+            RCLCPP_WARN(  // log: edge missing_reported_
                 node_ptr_->get_logger(),
                 "PX4BatteryWarningConditionNode::onTick(): %s: no PX4 battery status yet",
                 name().c_str()
@@ -60,8 +70,8 @@ NodeStatus PX4BatteryWarningConditionNode::onTick(
         return NodeStatus::FAILURE;
     }
 
-    RCLCPP_WARN(
-        node_ptr_->get_logger(),
+    RCLCPP_WARN_THROTTLE(
+        node_ptr_->get_logger(), LogThrottleClock(), 10000,
         "PX4BatteryWarningConditionNode::onTick(): %s: PX4 battery warning %u at %.2f V, %.0f %% remaining",
         name().c_str(),
         static_cast<unsigned int>(last_msg->warning),

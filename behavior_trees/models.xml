@@ -114,6 +114,7 @@
         <Action ID="UpdatePowerlineOverview">
         </Action>
         <Condition ID="VerifyGripperClosed">
+            <input_port name="reuse_confirmed_latch" type="bool" default="false">Accept a latch confirmed (and held without a loss) before this check began</input_port>
         </Condition>
         <Condition ID="VerifyPowerlineDetected">
             <input_port name="required_n_lines" type="unsigned int"/>

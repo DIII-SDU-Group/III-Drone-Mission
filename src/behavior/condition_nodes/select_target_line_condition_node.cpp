@@ -11,6 +11,16 @@ using namespace iii_drone::types;
 
 using namespace BT;
 
+namespace {
+// The tree ticks at its own rate: a log on a path that repeats while the tree
+// retries is throttled on this steady clock (docs/logging-conventions.md).
+rclcpp::Clock & LogThrottleClock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
+}
+}  // namespace
+
+
 /*****************************************************************************/
 // Implementation
 /*****************************************************************************/
@@ -52,8 +62,8 @@ NodeStatus SelectTargetLineConditionNode::onTick(const std::shared_ptr<iii_drone
     }
 
     if (IsHeldPowerlineEstimate(last_msg->estimate)) {
-        RCLCPP_WARN(
-            node_->get_logger(),
+        RCLCPP_WARN_THROTTLE(
+            node_->get_logger(), LogThrottleClock(), 2000,
             "SelectTargetLineConditionNode::onTick(): The PL mapper's lines are %s, not measured; no target selected.",
             PowerlineEstimateLabel(last_msg->estimate).c_str()
         );
@@ -84,7 +94,7 @@ NodeStatus SelectTargetLineConditionNode::onTick(const std::shared_ptr<iii_drone
 
             } catch (tf2::TransformException & ex) {
 
-                RCLCPP_ERROR(node_->get_logger(), "SelectTargetLineConditionNode::onTick(): Transform error: %s", ex.what());
+                RCLCPP_ERROR_THROTTLE(node_->get_logger(), LogThrottleClock(), 2000, "SelectTargetLineConditionNode::onTick(): Transform error: %s", ex.what());
                 return NodeStatus::FAILURE;
 
             }
@@ -269,7 +279,7 @@ SelectTargetLineConditionNode::select_target_line_method_t SelectTargetLineCondi
 
     } else {
 
-        RCLCPP_ERROR(node_->get_logger(), "SelectTargetLineConditionNode::getSelectTargetLineMethod(): Invalid select_target_line_method parameter: %s", select_target_line_method_str.c_str());
+        RCLCPP_ERROR_THROTTLE(node_->get_logger(), LogThrottleClock(), 10000, "SelectTargetLineConditionNode::getSelectTargetLineMethod(): Invalid select_target_line_method parameter: %s", select_target_line_method_str.c_str());
         return select_target_line_method_t::SELECT_TARGET_LINE_METHOD_RANDOM_ABOVE;
 
     }

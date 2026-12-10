@@ -10,6 +10,16 @@ using namespace iii_drone::types;
 using namespace iii_drone::math;
 using namespace BT;
 
+namespace {
+// The tree ticks at its own rate: a log on a path that repeats while the tree
+// retries is throttled on this steady clock (docs/logging-conventions.md).
+rclcpp::Clock & LogThrottleClock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
+}
+}  // namespace
+
+
 
 /*****************************************************************************/
 // Implementation
@@ -136,8 +146,8 @@ bool TargetProvider::getFlyToCableTarget(
 
     } catch (tf2::TransformException & e) {
 
-        RCLCPP_ERROR(
-            node_->get_logger(),
+        RCLCPP_ERROR_THROTTLE(
+            node_->get_logger(), LogThrottleClock(), 2000,
             "TargetProvider::getFlyToCableTarget(): Failed to transform gripper quaternion to drone frame: %s",
             e.what()
         );
