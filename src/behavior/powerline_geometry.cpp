@@ -4,7 +4,10 @@
 
 #include <iii_drone_mission/behavior/powerline_geometry.hpp>
 
+#include <iii_drone_core/utils/math.hpp>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -39,6 +42,10 @@ namespace {
         const double absolute_dot = std::abs(lhs_normalized->dot(*rhs_normalized));
         const double clamped_dot = std::clamp(absolute_dot, 0.0, 1.0);
         return std::acos(clamped_dot);
+    }
+
+    double WrapToPi(double angle) {
+        return std::atan2(std::sin(angle), std::cos(angle));
     }
 
 } // namespace
@@ -128,6 +135,66 @@ std::optional<double> iii_drone::behavior::powerline_geometry::ComputePowerlineA
             ? forward_error
             : reverse_error
     );
+}
+
+std::optional<double> iii_drone::behavior::powerline_geometry::ComputeCableFacingYaw(
+    const vector_t & cross_corridor_no_z,
+    bool positive_side_is_entry
+) {
+    vector_t toward_cable = cross_corridor_no_z;
+    toward_cable[2] = 0.0;
+    const auto normalized_toward_cable = normalized(toward_cable);
+    if (!normalized_toward_cable) {
+        return std::nullopt;
+    }
+
+    // The approach point is displaced outward from the selected conductor.
+    // From the positive side, the conductor is therefore in the negative
+    // cross-corridor direction; from the negative side it is positive.
+    if (positive_side_is_entry) {
+        toward_cable *= -1.0;
+    }
+    return std::atan2(toward_cable[1], toward_cable[0]);
+}
+
+double iii_drone::behavior::powerline_geometry::FoldCableAxisYaw(
+    double cable_facing_yaw,
+    double reference_yaw
+) {
+    const double facing_error = WrapToPi(cable_facing_yaw - reference_yaw);
+    if (std::abs(facing_error) <= M_PI_2 + kCableAxisYawTieToleranceRad) {
+        return WrapToPi(cable_facing_yaw);
+    }
+    return WrapToPi(cable_facing_yaw + M_PI);
+}
+
+std::optional<iii_drone::behavior::powerline_geometry::SensingPositionYaw>
+iii_drone::behavior::powerline_geometry::ComputeSensingPositionYaw(
+    const vector_t & cross_corridor_no_z,
+    bool positive_side_is_entry,
+    double reference_yaw
+) {
+    const auto raw_yaw = ComputeCableFacingYaw(
+        cross_corridor_no_z,
+        positive_side_is_entry
+    );
+    if (!raw_yaw) {
+        return std::nullopt;
+    }
+    return SensingPositionYaw{
+        .raw_yaw = *raw_yaw,
+        .folded_yaw = FoldCableAxisYaw(*raw_yaw, reference_yaw)
+    };
+}
+
+double iii_drone::behavior::powerline_geometry::WrapCableAxisYawError(double angle) {
+    angle = WrapToPi(angle);
+    if (angle > M_PI_2) {
+        angle -= M_PI;
+    } else if (angle < -M_PI_2) {
+        angle += M_PI;
+    }
+    return angle;
 }
 
 std::optional<point_t> iii_drone::behavior::powerline_geometry::SelectHighestPoint(
@@ -285,6 +352,113 @@ CorridorClassification iii_drone::behavior::powerline_geometry::ClassifyCorridor
     return classification;
 }
 
+std::optional<point_t> iii_drone::behavior::powerline_geometry::OutsideCorridorClearancePoint(
+    const point_t & outer_point,
+    const point_t & middle_point,
+    const vector_t & cross_corridor_no_z,
+    bool positive_side,
+    double inside_corridor_threshold_m,
+    double completion_tolerance_m,
+    double horizontal_clearance_m
+) {
+    if (!outer_point.allFinite() || !middle_point.allFinite() ||
+        !cross_corridor_no_z.allFinite() ||
+        !std::isfinite(inside_corridor_threshold_m) || inside_corridor_threshold_m < 0.0 ||
+        !std::isfinite(completion_tolerance_m) || completion_tolerance_m < 0.0 ||
+        !std::isfinite(horizontal_clearance_m) || horizontal_clearance_m < 0.0) {
+        return std::nullopt;
+    }
+    const auto cross = normalized(xyOnly(cross_corridor_no_z));
+    if (!cross) return std::nullopt;
+    const double sign = positive_side ? 1.0 : -1.0;
+    const double outer_projection = (outer_point - middle_point).dot(*cross);
+    const double outside_magnitude = std::max(
+        sign * outer_projection + horizontal_clearance_m,
+        inside_corridor_threshold_m + 2.0 * std::max(completion_tolerance_m, 0.01) + 0.01
+    );
+    return point_t(outer_point + (sign * outside_magnitude - outer_projection) * (*cross));
+}
+
+InsideCorridorRoute iii_drone::behavior::powerline_geometry::BuildInsideCorridorReturnRoute(
+    const point_t & start_position,
+    const point_t & middle_point,
+    const point_t & entry_under_point,
+    const point_t & positive_outer_point,
+    const point_t & negative_outer_point,
+    const vector_t & cross_corridor_no_z,
+    bool positive_side_is_entry,
+    double inside_corridor_threshold_m,
+    double completion_tolerance_m,
+    double horizontal_clearance_m
+) {
+    InsideCorridorRoute route;
+    const auto axes_cross = normalized(cross_corridor_no_z);
+    if (!axes_cross || !std::isfinite(inside_corridor_threshold_m) ||
+        !std::isfinite(completion_tolerance_m) || !std::isfinite(horizontal_clearance_m)) {
+        route.kind = InsideCorridorRouteKind::top_clearance;
+        return route;
+    }
+
+    const auto classification = ClassifyCorridor(
+        start_position,
+        middle_point,
+        *axes_cross,
+        positive_outer_point,
+        negative_outer_point,
+        inside_corridor_threshold_m
+    );
+    const bool start_is_same_side_exterior = positive_side_is_entry
+        ? classification.on_positive_outer_side
+        : classification.on_negative_outer_side;
+    const bool start_is_opposite_side_exterior = positive_side_is_entry
+        ? classification.on_negative_outer_side
+        : classification.on_positive_outer_side;
+    if (start_is_opposite_side_exterior) {
+        route.kind = InsideCorridorRouteKind::top_clearance;
+        return route;
+    }
+
+    point_t middle_under = middle_point;
+    middle_under[2] = entry_under_point[2];
+    if (!start_is_same_side_exterior) {
+        route.kind = InsideCorridorRouteKind::direct;
+        route.waypoints = {start_position, middle_under, entry_under_point};
+        route.return_waypoints.assign(route.waypoints.rbegin(), route.waypoints.rend());
+        return route;
+    }
+
+    route.kind = InsideCorridorRouteKind::same_side_exterior_clearance;
+    const double entry_outer_projection = positive_side_is_entry
+        ? classification.positive_outer_cross_dot
+        : classification.negative_outer_cross_dot;
+    const double direction = positive_side_is_entry ? 1.0 : -1.0;
+    const double strict_outside_projection = inside_corridor_threshold_m +
+        2.0 * std::max(completion_tolerance_m, 0.01) + 0.01;
+    const double required_outer_projection = std::abs(entry_outer_projection) + horizontal_clearance_m;
+    const double outside_magnitude = std::max(required_outer_projection, strict_outside_projection);
+    const double start_projection = classification.start_cross_dot;
+    const double outside_start_projection = direction * std::max(
+        direction * start_projection,
+        outside_magnitude
+    );
+    const double lateral_offset = outside_start_projection - start_projection;
+
+    point_t outside_at_start_altitude = start_position;
+    outside_at_start_altitude += lateral_offset * (*axes_cross);
+    point_t outside_at_entry_altitude = outside_at_start_altitude;
+    outside_at_entry_altitude[2] = entry_under_point[2];
+
+    route.outside_boundary_index = 2;
+    route.waypoints = {
+        start_position,
+        outside_at_start_altitude,
+        outside_at_entry_altitude,
+        entry_under_point
+    };
+    route.return_waypoints.assign(route.waypoints.rbegin(), route.waypoints.rend());
+    return route;
+}
+
 bool iii_drone::behavior::powerline_geometry::PylonSpanMatchesPowerlineDirection(
     const point_t & pylon_a,
     const point_t & pylon_b,
@@ -296,3 +470,155 @@ bool iii_drone::behavior::powerline_geometry::PylonSpanMatchesPowerlineDirection
 
     return acuteAngleBetween(span_direction, powerline_direction_no_z) <= max_mismatch_rad;
 }
+
+double iii_drone::behavior::powerline_geometry::TopConductorSagRise(
+    const point_t & top_point,
+    const std::optional<point_t> & pylon_a,
+    const std::optional<point_t> & pylon_b,
+    double sag_ratio,
+    double unknown_span_sag_m
+) {
+    const double unknown = std::max(0.0, unknown_span_sag_m);
+    if (!pylon_a || !pylon_b || !std::isfinite(sag_ratio)) {
+        return unknown;
+    }
+    vector_t span_vector = *pylon_b - *pylon_a;
+    span_vector[2] = 0.0;
+    const double span = span_vector.norm();
+    if (!std::isfinite(span) || span < 1e-3) {
+        return unknown;
+    }
+    const double sag = std::max(0.0, sag_ratio) * span;
+    vector_t from_a = top_point - *pylon_a;
+    from_a[2] = 0.0;
+    const double station = from_a.dot(span_vector) / span;
+    if (!std::isfinite(station) || station < 0.0 || station > span) {
+        return std::max(sag, unknown);
+    }
+    return sag;
+}
+
+double iii_drone::behavior::powerline_geometry::TopCrossingAltitude(
+    const point_t & top_point,
+    const std::optional<point_t> & pylon_a,
+    const std::optional<point_t> & pylon_b,
+    double sag_ratio,
+    double unknown_span_sag_m,
+    double top_clearance_m
+) {
+    return top_point[2]
+        + TopConductorSagRise(top_point, pylon_a, pylon_b, sag_ratio, unknown_span_sag_m)
+        + top_clearance_m;
+}
+
+std::optional<BlendedCorner> iii_drone::behavior::powerline_geometry::ComputeBlendedCorner(
+    const point_t & previous,
+    const point_t & corner,
+    const point_t & next,
+    double blend_radius_m
+) {
+    if (!previous.allFinite() || !corner.allFinite() || !next.allFinite() ||
+        !std::isfinite(blend_radius_m) || blend_radius_m < 0.0) {
+        return std::nullopt;
+    }
+    const vector_t incoming = corner - previous;
+    const vector_t outgoing = next - corner;
+    constexpr double kEpsilon = 1.0e-6;  // As WaypointPathPlanner.
+    if (incoming.norm() <= kEpsilon || outgoing.norm() <= kEpsilon) {
+        return std::nullopt;
+    }
+    const double entry_distance = std::min(blend_radius_m, 0.45 * incoming.norm());
+    const double exit_distance = std::min(blend_radius_m, 0.45 * outgoing.norm());
+    return BlendedCorner{
+        corner - entry_distance * incoming.normalized(),
+        corner,
+        corner + exit_distance * outgoing.normalized(),
+    };
+}
+
+bool iii_drone::behavior::powerline_geometry::BlendedCornerIsCorridorSafe(
+    const BlendedCorner & corner,
+    const point_t & middle_point,
+    const vector_t & cross_corridor_no_z,
+    double inside_corridor_threshold_m,
+    double minimum_over_corridor_z
+) {
+    const auto cross = normalized(xyOnly(cross_corridor_no_z));
+    if (!cross || !middle_point.allFinite() || !std::isfinite(inside_corridor_threshold_m)) {
+        return false;
+    }
+    const std::array<point_t, 3> vertices{corner.entry, corner.corner, corner.exit};
+    bool all_positive = true;
+    bool all_negative = true;
+    bool all_above = std::isfinite(minimum_over_corridor_z);
+    for (const auto & vertex : vertices) {
+        if (!vertex.allFinite()) return false;
+        const double lateral = (xyOnly(vertex) - xyOnly(middle_point)).dot(*cross);
+        all_positive = all_positive && lateral >= inside_corridor_threshold_m;
+        all_negative = all_negative && lateral <= -inside_corridor_threshold_m;
+        all_above = all_above && vertex[2] >= minimum_over_corridor_z - 1.0e-9;
+    }
+    // Both regions are convex, so the triangle (and the curve) stays inside.
+    return all_positive || all_negative || all_above;
+}
+
+std::vector<int> iii_drone::behavior::powerline_geometry::CorridorStopIndices(
+    const std::optional<point_t> & start,
+    const std::vector<point_t> & waypoints,
+    double blend_radius_m,
+    const point_t & middle_point,
+    const vector_t & cross_corridor_no_z,
+    double inside_corridor_threshold_m,
+    double minimum_over_corridor_z
+) {
+    std::vector<int> stops;
+    for (std::size_t index = 0; index + 1 < waypoints.size(); ++index) {
+        std::optional<point_t> previous;
+        if (index > 0) previous = waypoints[index - 1];
+        else previous = start;
+        std::optional<BlendedCorner> corner;
+        if (previous) {
+            corner = ComputeBlendedCorner(
+                *previous, waypoints[index], waypoints[index + 1], blend_radius_m);
+        }
+        if (!corner || !BlendedCornerIsCorridorSafe(
+                *corner, middle_point, cross_corridor_no_z,
+                inside_corridor_threshold_m, minimum_over_corridor_z)) {
+            stops.push_back(static_cast<int>(index));
+        }
+    }
+    return stops;
+}
+
+namespace iii_drone {
+namespace behavior {
+namespace powerline_geometry {
+
+std::optional<double> CableAxisWorldYaw(
+    const iii_drone::types::quaternion_t & world_orientation
+) {
+    if (!world_orientation.allFinite() || world_orientation.norm() < 1e-6F) {
+        return std::nullopt;
+    }
+    const iii_drone::types::vector_t axis =
+        iii_drone::math::quatToMat(world_orientation) * iii_drone::types::vector_t(1, 0, 0);
+    if (!axis.allFinite() || std::hypot(axis(0), axis(1)) < 1e-3) {
+        return std::nullopt;
+    }
+    return std::atan2(axis(1), axis(0));
+}
+
+bool CableAxisWithinCorridor(
+    double cable_axis_yaw,
+    double corridor_axis_yaw,
+    double tolerance_rad
+) {
+    if (!std::isfinite(cable_axis_yaw) || !std::isfinite(corridor_axis_yaw) || !std::isfinite(tolerance_rad)) {
+        return false;
+    }
+    return std::abs(WrapCableAxisYawError(cable_axis_yaw - corridor_axis_yaw)) <= tolerance_rad;
+}
+
+}  // namespace powerline_geometry
+}  // namespace behavior
+}  // namespace iii_drone

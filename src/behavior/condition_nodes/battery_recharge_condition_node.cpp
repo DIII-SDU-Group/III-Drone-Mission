@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/condition_nodes/battery_recharge_condition_node.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 
 using namespace iii_drone::behavior;
 using namespace iii_drone::configuration;
@@ -20,21 +21,14 @@ ShouldRechargeBatteryLowConditionNode::ShouldRechargeBatteryLowConditionNode(
 ) : SyncActionNode(name, config),
     node_(node),
     configuration_(configuration),
-    latest_voltage_receive_time_(0, 0, node_->get_clock()->get_clock_type()),
+    battery_voltage_(
+        *node_,
+        "/payload/charger_gripper/battery_voltage",
+        rclcpp::QoS(rclcpp::KeepLast(1)).best_effort()
+    ),
     low_voltage_since_(0, 0, node_->get_clock()->get_clock_type()),
     last_stale_retry_time_(0, 0, node_->get_clock()->get_clock_type())
 {
-    battery_voltage_sub_ = node_->create_subscription<std_msgs::msg::Float32>(
-        "/payload/charger_gripper/battery_voltage",
-        rclcpp::QoS(rclcpp::KeepLast(1)).best_effort(),
-        [this](const std_msgs::msg::Float32::SharedPtr msg) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            latest_voltage_ = msg->data;
-            latest_voltage_receive_time_ = node_->get_clock()->now();
-            has_voltage_ = true;
-            stale_failure_count_ = 0;
-        }
-    );
 }
 
 PortsList ShouldRechargeBatteryLowConditionNode::providedPorts() {
@@ -79,6 +73,7 @@ bool ShouldRechargeBatteryLowConditionNode::boolParameterOr(
 }
 
 NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
+    // Read at every tick, so an operator change applies to the next one.
     bool bypass = boolParameterOr("/mission/bypass_battery_checks", false);
     getInput("bypass_battery_checks", bypass);
     if (bypass) {
@@ -111,7 +106,34 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
 
     const rclcpp::Time now = node_->get_clock()->now();
 
-    std::lock_guard<std::mutex> lock(mutex_);
+    auto voltage = battery_voltage_.latest();
+    // Fault injection (fault-* missions only; nothing is armed otherwise): a
+    // missing charger voltage, or a fresh low one.
+    bool injected_low_voltage = false;
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed()) {
+        if (injector.Take(iii_drone::mission::FaultKind::BatteryVoltageMissing)) {
+            RCLCPP_WARN_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 5000,
+                "FAULT INJECTION battery_voltage_missing: the charger battery voltage is withheld"
+            );
+            voltage.reset();
+        } else if (const auto effect = injector.Take(iii_drone::mission::FaultKind::BatteryVoltageLow)) {
+            RCLCPP_WARN_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 5000,
+                "FAULT INJECTION battery_voltage_low: reporting %.2f V to the battery check",
+                effect->value
+            );
+            std_msgs::msg::Float32 injected;
+            injected.data = static_cast<float>(effect->value);
+            voltage = decltype(battery_voltage_)::Sample{injected, now, last_voltage_sequence_ + 1};
+            injected_low_voltage = true;
+        }
+    }
+    if (voltage && voltage->sequence != last_voltage_sequence_) {
+        last_voltage_sequence_ = voltage->sequence;
+        stale_failure_count_ = 0;
+    }
     auto should_count_stale_retry = [&]() {
         if (last_stale_retry_time_.nanoseconds() == 0 ||
             (now - last_stale_retry_time_).seconds() >= retry_interval_s)
@@ -122,14 +144,16 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
         return false;
     };
 
-    if (!has_voltage_) {
+    if (!voltage) {
         if (!should_count_stale_retry()) {
             return NodeStatus::FAILURE;
         }
         ++stale_failure_count_;
         if (stale_failure_count_ >= static_cast<unsigned int>(retry_count)) {
-            RCLCPP_ERROR(
-                node_->get_logger(),
+            // Every check fails while the voltage is missing (5 Hz): at most
+            // one error every 5 s, with the running count.
+            RCLCPP_ERROR_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 5000,
                 "ShouldRechargeBatteryLowConditionNode::tick(): No charger battery voltage received after %u checks spaced by %.3fs",
                 stale_failure_count_,
                 retry_interval_s
@@ -138,15 +162,15 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
         return NodeStatus::FAILURE;
     }
 
-    const double age_s = (now - latest_voltage_receive_time_).seconds();
+    const double age_s = (now - voltage->receive_time).seconds();
     if (age_s > timeout_s) {
         if (!should_count_stale_retry()) {
             return NodeStatus::FAILURE;
         }
         ++stale_failure_count_;
         if (stale_failure_count_ >= static_cast<unsigned int>(retry_count)) {
-            RCLCPP_ERROR(
-                node_->get_logger(),
+            RCLCPP_ERROR_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 5000,
                 "ShouldRechargeBatteryLowConditionNode::tick(): Charger battery voltage stale age=%.3fs timeout=%.3fs after %u checks spaced by %.3fs",
                 age_s,
                 timeout_s,
@@ -159,7 +183,7 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
 
     stale_failure_count_ = 0;
     last_stale_retry_time_ = rclcpp::Time(0, 0, node_->get_clock()->get_clock_type());
-    if (latest_voltage_ >= threshold_v) {
+    if (voltage->message.data >= threshold_v) {
         low_voltage_since_ = rclcpp::Time(0, 0, node_->get_clock()->get_clock_type());
         return NodeStatus::FAILURE;
     }
@@ -174,12 +198,18 @@ NodeStatus ShouldRechargeBatteryLowConditionNode::tick() {
         return NodeStatus::FAILURE;
     }
 
-    RCLCPP_WARN(
+    RCLCPP_INFO(  // log: once-per-goal (the recharge starts)
         node_->get_logger(),
         "ShouldRechargeBatteryLowConditionNode::tick(): Battery low %.2f V below %.2f V for %.2f s",
-        latest_voltage_,
+        voltage->message.data,
         threshold_v,
         low_duration_s
     );
+    if (injected_low_voltage) {
+        // The recharge it was armed for starts now; the inspection resumes
+        // on the real voltage.
+        injector.Spend(iii_drone::mission::FaultKind::BatteryVoltageLow);
+        RCLCPP_WARN(node_->get_logger(), "FAULT INJECTION battery_voltage_low: recharge triggered, fault spent");  // log: once (the injected fault is spent)
+    }
     return NodeStatus::SUCCESS;
 }

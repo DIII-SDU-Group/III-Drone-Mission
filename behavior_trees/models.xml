@@ -25,9 +25,8 @@
             <input_port name="target_yaw" type="float"/>
             <input_port name="repeat" type="bool" default="true"/>
             <input_port name="blend_radius_m" type="float" default="0.0"/>
-            <input_port name="nominal_speed_m_s" type="float" default="0.0"/>
-            <input_port name="max_acceleration_m_s2" type="float" default="0.0"/>
-            <input_port name="max_jerk_m_s3" type="float" default="0.0"/>
+            <input_port name="final_yaw" type="float"/>
+            <input_port name="stop_at_indices" type="std::vector&lt;int, std::allocator&lt;int&gt; &gt;"/>
             <input_port name="selected_route" type="std::string"/>
             <input_port name="loop_route_offset" type="int" default="0"/>
             <output_port name="resume_valid" type="bool"/>
@@ -39,6 +38,7 @@
         </Action>
         <Action ID="GetPowerlineOverview">
             <output_port name="stored_powerline" type="iii_drone_interfaces::msg::Powerline_&lt;std::allocator&lt;void&gt; &gt;"/>
+            <output_port name="stored_powerline_origin" type="iii_drone_interfaces::msg::LocalFrameOrigin_&lt;std::allocator&lt;void&gt; &gt;"/>
         </Action>
         <Action ID="GripperCommand">
             <input_port name="gripper_command" type="iii_drone::behavior::gripper_command_t"/>
@@ -67,35 +67,33 @@
         <Action ID="PLMapperCommand">
             <input_port name="pl_mapper_command" type="iii_drone::behavior::pl_mapper_command_t"/>
         </Action>
-        <Action ID="StartRosbagRecording">
-            <input_port name="recording_id" type="std::string" default=""/>
-            <input_port name="output_dir" type="std::string" default=""/>
-            <input_port name="all_topics" type="bool" default="true"/>
-            <input_port name="topics" type="std::string" default=""/>
-            <input_port name="include_hidden_topics" type="bool" default="true"/>
-            <input_port name="owner" type="std::string" default="behavior_tree"/>
-        </Action>
-        <Action ID="StopRosbagRecording">
-            <input_port name="recording_id" type="std::string" default=""/>
-            <input_port name="timeout_sec" type="double" default="10"/>
-        </Action>
-        <Decorator ID="RosbagRecordingScope">
-            <input_port name="recording_id" type="std::string" default=""/>
-            <input_port name="output_dir" type="std::string" default=""/>
-            <input_port name="all_topics" type="bool" default="true"/>
-            <input_port name="topics" type="std::string" default=""/>
-            <input_port name="include_hidden_topics" type="bool" default="true"/>
-            <input_port name="owner" type="std::string" default="behavior_tree"/>
-            <input_port name="stop_timeout_sec" type="double" default="10"/>
-        </Decorator>
         <Action ID="PowerlineWaypointProvider">
             <output_port name="waypoints_return" type="std::shared_ptr&lt;std::deque&lt;Eigen::Matrix&lt;float, 3, 1, 0, 3, 1&gt;, std::allocator&lt;Eigen::Matrix&lt;float, 3, 1, 0, 3, 1&gt; &gt; &gt; &gt;"/>
+            <output_port name="depart_outside_boundary_index" type="int"/>
+            <output_port name="return_outside_boundary_index" type="int"/>
+            <output_port name="depart_stop_indices" type="std::vector&lt;int, std::allocator&lt;int&gt; &gt;"/>
+            <output_port name="return_stop_indices" type="std::vector&lt;int, std::allocator&lt;int&gt; &gt;"/>
             <input_port name="start_state" type="iii_drone::control::State"/>
             <output_port name="waypoints_depart" type="std::shared_ptr&lt;std::deque&lt;Eigen::Matrix&lt;float, 3, 1, 0, 3, 1&gt;, std::allocator&lt;Eigen::Matrix&lt;float, 3, 1, 0, 3, 1&gt; &gt; &gt; &gt;"/>
             <output_port name="waypoint_target_yaw" type="float"/>
+            <output_port name="cable_facing_yaw" type="float"/>
+            <output_port name="corridor_axis_yaw" type="double"/>
             <output_port name="powerline_overview_required_line_id" type="int"/>
             <input_port name="stored_powerline" type="iii_drone_interfaces::msg::Powerline_&lt;std::allocator&lt;void&gt; &gt;"/>
+            <input_port name="stored_powerline_origin" type="iii_drone_interfaces::msg::LocalFrameOrigin_&lt;std::allocator&lt;void&gt; &gt;"/>
         </Action>
+        <Action ID="PartitionPointQueue">
+            <input_port name="queue"/>
+            <input_port name="boundary_index" type="int"/>
+            <output_port name="before"/>
+            <output_port name="through"/>
+            <output_port name="after"/>
+            <output_port name="boundary"/>
+            <output_port name="has_boundary" type="bool"/>
+        </Action>
+        <Condition ID="QueueHasPoints">
+            <input_port name="queue"/>
+        </Condition>
         <Condition ID="PublishPowerlineWaypoints">
             <input_port name="target_yaw" type="float"/>
             <input_port name="waypoints" type="std::shared_ptr&lt;std::deque&lt;Eigen::Matrix&lt;float, 3, 1, 0, 3, 1&gt;, std::allocator&lt;Eigen::Matrix&lt;float, 3, 1, 0, 3, 1&gt; &gt; &gt; &gt;"/>
@@ -120,6 +118,7 @@
         <Condition ID="VerifyPowerlineDetected">
             <input_port name="required_n_lines" type="unsigned int"/>
             <input_port name="powerline_overview" type="iii_drone_interfaces::msg::Powerline_&lt;std::allocator&lt;void&gt; &gt;"/>
+            <input_port name="powerline_overview_origin" type="iii_drone_interfaces::msg::LocalFrameOrigin_&lt;std::allocator&lt;void&gt; &gt;"/>
             <input_port name="stored_pylon_overview" type="iii_drone_interfaces::msg::PylonOverview_&lt;std::allocator&lt;void&gt; &gt;"/>
             <input_port name="max_pylon_direction_mismatch_rad" type="double" default="0.35"/>
             <input_port name="powerline_overview_required_line_id" type="int" default="-1"/>

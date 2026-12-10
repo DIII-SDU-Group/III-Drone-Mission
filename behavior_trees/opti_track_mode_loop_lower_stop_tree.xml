@@ -1,0 +1,34 @@
+<root BTCPP_format="4" main_tree_to_execute="OptiTrackModeLoopLowerStop">
+    <!-- OT Lower Stop-and-Go (mission opti-track-mode-loop).
+
+         Stop-and-go around the rectangle at the lower altitude
+         (1.2 m): stop and hover 1 s at every corner, ending at A.
+         Next mode: OT Upper Stop-and-Go. -->
+    <BehaviorTree ID="OptiTrackModeLoopLowerStop">
+        <Sequence name="otl_lower_stop_sequence">
+
+            <!-- Geometry: rectangle corners A (+x,+y), B (-x,+y), C (-x,-y),
+                 D (+x,-y) in the world frame (metres) at this mode's
+                 altitude, heading fixed at yaw 0 (radians). Every mode tree
+                 of this mission carries the same corners. Adapt to the cage
+                 here. -->
+            <SetBlackboard name="set_corner_a" output_key="corner_a" value="0.4,0.6,1.2"/>
+            <SetBlackboard name="set_corner_b" output_key="corner_b" value="-0.4,0.6,1.2"/>
+            <SetBlackboard name="set_corner_c" output_key="corner_c" value="-0.4,-0.6,1.2"/>
+            <SetBlackboard name="set_corner_d" output_key="corner_d" value="0.4,-0.6,1.2"/>
+            <SetBlackboard name="set_yaw_zero" output_key="yaw_zero" value="0"/>
+
+            <Action ID="FlyToPosition" name="leg_1_to_corner_a" frame_id="world" target_position="{corner_a}" target_yaw="{yaw_zero}"/>
+            <Action ID="Hover" name="hover_after_leg_1" duration_s="1" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="leg_2_to_corner_b" frame_id="world" target_position="{corner_b}" target_yaw="{yaw_zero}"/>
+            <Action ID="Hover" name="hover_after_leg_2" duration_s="1" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="leg_3_to_corner_c" frame_id="world" target_position="{corner_c}" target_yaw="{yaw_zero}"/>
+            <Action ID="Hover" name="hover_after_leg_3" duration_s="1" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="leg_4_to_corner_d" frame_id="world" target_position="{corner_d}" target_yaw="{yaw_zero}"/>
+            <Action ID="Hover" name="hover_after_leg_4" duration_s="1" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="leg_5_to_corner_a" frame_id="world" target_position="{corner_a}" target_yaw="{yaw_zero}"/>
+            <Action ID="Hover" name="hover_after_leg_5" duration_s="1" sustain_action="true"/>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

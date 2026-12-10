@@ -1,16 +1,6 @@
 <root BTCPP_format="4" main_tree_to_execute="ReachCable">
      <BehaviorTree ID="ReachCable">
-        <Decorator
-            ID="RosbagRecordingScope"
-            name="reach_cable_rosbag_recording_scope"
-            all_topics="false"
-            topics="/fmu/out/vehicle_status_v1,/fmu/out/vehicle_odometry,/fmu/out/vehicle_land_detected,/fmu/in/trajectory_setpoint,/control/maneuver_controller/reference,/control/maneuver_controller/reference_mode,/mission_executor/maneuver_reference_client/reference_mode,/perception/pl_mapper/powerline,/payload/charger_gripper/gripper_status,/payload/charger_gripper/sim_state,/tf,/tf_static"
-            include_hidden_topics="false"
-            owner="reach_cable"
-            stop_timeout_sec="10.0"
-        >
-            <SubTree ID="ReachCableCore"/>
-        </Decorator>
+        <SubTree ID="ReachCableCore"/>
      </BehaviorTree>
 
      <BehaviorTree ID="ReachCableCore">
@@ -34,11 +24,34 @@
                 initial_yaw="{@initial_yaw}"
             />
 
-            <SubTree 
-                ID="LandOnCableCoreTree"
-                start_position="{start_position}"
-                start_yaw="{start_yaw}"
-            />
+            <!-- A landing that fails secures the gripper and fails into Hold:
+                 it is disarmed (opened) only when the board reports it open in
+                 flight, otherwise it stays armed. -->
+            <Fallback name="land_on_cable_or_secure_gripper_and_hold">
+                <SubTree 
+                    ID="LandOnCableCoreTree"
+                    start_position="{start_position}"
+                    start_yaw="{start_yaw}"
+                />
+                <SubTree ID="SecureGripperAfterFailedLanding"/>
+            </Fallback>
+
+            <!-- R2: land (and later disarm) on the cable only after
+                 CableLanding succeeded (Core: a confirmed latch and a staged
+                 thrust reduction the conductor carried) and with the latch
+                 confirmed and held since this tree started (no OPEN frame, no
+                 silent board after confirmation). Not held: no Land on the
+                 cable; the mode fails into Hold. The executor refuses a Land
+                 on the cable without a held latch as well, and aborts a
+                 running one into Hold on a latch loss. -->
+            <RetryUntilSuccessful name="verify_gripper_latched_before_land_retry" num_attempts="30">
+                <Decorator ID="Delay" name="delay_verify_gripper_latched_before_land" delay_msec="100">
+                    <Condition
+                        ID="VerifyGripperClosed"
+                        name="verify_gripper_latched_before_land"
+                    />
+                </Decorator>
+            </RetryUntilSuccessful>
 
             <Action 
                 ID="ModeExecutorAction" 
@@ -46,11 +59,42 @@
                 action_request_type="2"
             />
 
-            <RetryUntilSuccessful name="wait_disarmed_retry_until_successful" num_attempts="20">
-                <Decorator ID="Delay" name="delay_wait_disarmed" delay_msec="500">
+            <!-- PX4 Land completes when its land detector reports landed: the
+                 gripper holds the vehicle on the conductor. PX4 disarms on its
+                 own (COM_DISARM_LAND); the mission may only add a disarm that
+                 PX4 itself accepts when landed (never forced), and only with
+                 the gripper still latched. If the gripper let go, PX4 Land
+                 takes the vehicle down to the ground and disarms it there. -->
+            <RetryUntilSuccessful name="disarmed_by_px4_landing_retry" num_attempts="20">
+                <Decorator ID="Delay" name="delay_disarmed_by_px4_landing" delay_msec="500">
+                    <Fallback name="disarmed_or_disarm_latched_on_cable">
+                        <Condition
+                            ID="VerifyDisarmed"
+                            name="verify_disarmed"
+                        />
+                        <Sequence name="disarm_latched_on_cable_sequence">
+                            <Condition
+                                ID="VerifyGripperClosed"
+                                name="verify_gripper_latched_before_disarm"
+                            />
+                            <Action
+                                ID="ModeExecutorAction"
+                                name="disarm_on_cable"
+                                action_request_type="4"
+                            />
+                        </Sequence>
+                    </Fallback>
+                </Decorator>
+            </RetryUntilSuccessful>
+
+            <!-- Reach Cable ends disarmed on the cable with the gripper
+                 latched; a vehicle that came down to the ground fails here and
+                 never reaches Cable Charging or Leave Cable. -->
+            <RetryUntilSuccessful name="verify_gripper_latched_after_disarm_retry" num_attempts="30">
+                <Decorator ID="Delay" name="delay_verify_gripper_latched_after_disarm" delay_msec="100">
                     <Condition
-                        ID="VerifyDisarmed"
-                        name="verify_disarmed"
+                        ID="VerifyGripperClosed"
+                        name="verify_gripper_latched_after_disarm"
                     />
                 </Decorator>
             </RetryUntilSuccessful>
@@ -64,6 +108,7 @@
                 ID="GetPowerlineOverview"
                 name="get_powerline_overview"
                 stored_powerline="{@stored_powerline}"
+                stored_powerline_origin="{@stored_powerline_origin}"
             />
 
             <Fallback name="optional_get_pylon_overview_fallback">
@@ -79,48 +124,46 @@
                 ID="PowerlineWaypointProvider"
                 name="fly_to_powerline_waypoint_provider"
                 stored_powerline="{@stored_powerline}"
+                stored_powerline_origin="{@stored_powerline_origin}"
                 stored_pylon_overview="{@stored_pylon_overview}"
                 start_state="{initial_state}"
                 waypoints_depart="{waypoints}"
                 waypoints_return="{@waypoints_return}"
+                depart_outside_boundary_index="{outside_boundary_index}"
+                return_outside_boundary_index="{@return_outside_boundary_index}"
+                depart_stop_indices="{depart_stop_indices}"
+                return_stop_indices="{@return_stop_indices}"
                 waypoint_target_yaw="{waypoint_target_yaw}"
+                cable_facing_yaw="{cable_facing_yaw}"
+                corridor_axis_yaw="{@corridor_axis_yaw}"
                 powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
             />
 
-            <Action
+            <Condition
                 ID="PublishPowerlineWaypoints"
                 name="publish_powerline_waypoints"
                 waypoints="{waypoints}"
                 target_yaw="{waypoint_target_yaw}"
             />
 
+            <!-- One blended path over the whole departure route, through the
+                 corridor boundary to the sensing point below the target
+                 conductor: no stop at the boundary, and the turn to the cable
+                 axis (cable_facing_yaw, folded to the nearer axis direction,
+                 at most 90 degrees) is flown along the last segment instead
+                 of a separate yaw maneuver. A corner whose blend would cut
+                 into the corridor stops instead (depart_stop_indices). The
+                 path flies at the configured interpolation limits. -->
             <Action
-                ID="SplitPointQueue"
-                name="split_depart_waypoints"
-                queue="{waypoints}"
-                prefix="{blend_waypoints}"
-                last="{final_waypoint}"
-            />
-
-            <LoopPoint queue="{blend_waypoints}" value="{waypoint}">
-                <Decorator ID="Delay" name="delay_between_waypoints" delay_msec="100">
-                    <Action
-                        ID="FlyToPosition"
-                        name="fly_to_position"
-                        target_position="{waypoint}"
-                        target_yaw="{waypoint_target_yaw}"
-                        frame_id="world"
-                        blend_to_next="true"
-                    />
-                </Decorator>
-            </LoopPoint>
-
-            <Action
-                ID="FlyToPosition"
-                name="fly_to_final_depart_waypoint"
-                target_position="{final_waypoint}"
-                target_yaw="{waypoint_target_yaw}"
+                ID="FollowWaypointPath"
+                name="follow_departure_route_to_sensing_position"
                 frame_id="world"
+                waypoints="{waypoints}"
+                repeat="false"
+                repeat_from_index="0"
+                target_yaw="{waypoint_target_yaw}"
+                final_yaw="{cable_facing_yaw}"
+                stop_at_indices="{depart_stop_indices}"
             />
         </Sequence>
      </BehaviorTree>
@@ -148,13 +191,14 @@
                     stop_maneuver_after_timeout_ms="29900"
                 />
 
-                <RetryUntilSuccessful name="detect_powerline_retry_until_successful" num_attempts="9">
+                <RetryUntilSuccessful name="detect_powerline_retry_until_successful" num_attempts="24">
                     <Decorator ID="Delay" name="delay_while_waiting_for_powerline" delay_msec="1000">
                         <Condition 
                             ID="VerifyPowerlineDetected" 
                             name="verify_powerline_detected" 
                             required_n_lines="2"
                             powerline_overview="{@stored_powerline}"
+                            powerline_overview_origin="{@stored_powerline_origin}"
                             stored_pylon_overview="{@stored_pylon_overview}"
                             powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
                             line_match_distance_threshold_m="0.45"
@@ -174,6 +218,16 @@
                 >
                     <Fallback name="landing_maneuver_fallback">
                         <Sequence name="landing_attempt_sequence">
+                            <!-- Each attempt reacts only to its own landing
+                                 result: an ACTION_ABORTED left by an earlier
+                                 attempt must not run another CableTakeoff
+                                 retry when this attempt fails before its
+                                 CableLanding. -->
+                            <Script
+                                name="reset_landing_terminal_state_for_attempt"
+                                code="landing_terminal_state := 'NOT_STARTED'"
+                            />
+
                             <RetryUntilSuccessful name="recover_until_live_cable_yaw_settles" num_attempts="3">
                                 <Fallback name="live_cable_yaw_with_perception_recovery">
                                     <Sequence name="acquire_stable_live_cable_yaw">
@@ -182,6 +236,7 @@
                                             name="verify_powerline_detected_before_landing_attempt"
                                             required_n_lines="2"
                                             powerline_overview="{@stored_powerline}"
+                                            powerline_overview_origin="{@stored_powerline_origin}"
                                             stored_pylon_overview="{@stored_pylon_overview}"
                                             powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
                                             line_match_distance_threshold_m="0.45"
@@ -201,6 +256,7 @@
                                                     settling_max_yaw_deviation_rad="0.08"
                                                     settling_min_samples="6"
                                                     target_yaw="{target_alignment_yaw}"
+                                                    corridor_axis_yaw="{@corridor_axis_yaw}"
                                                 />
                                             </Decorator>
                                         </RetryUntilSuccessful>
@@ -227,6 +283,7 @@
                                                         name="verify_powerline_detected_after_direction_reset"
                                                         required_n_lines="2"
                                                         powerline_overview="{@stored_powerline}"
+                                                        powerline_overview_origin="{@stored_powerline_origin}"
                                                         stored_pylon_overview="{@stored_pylon_overview}"
                                                         powerline_overview_required_line_id="{@powerline_overview_required_line_id}"
                                                         line_match_distance_threshold_m="0.45"
@@ -283,6 +340,19 @@
                                 gripper_command="1"
                             />
 
+                            <!-- R1: the charger/gripper node confirms it sends
+                                 CLOSE (the gripper is armed) before the landing;
+                                 Core refuses the landing otherwise too. -->
+                            <RetryUntilSuccessful name="verify_gripper_close_commanded_retry" num_attempts="30">
+                                <Decorator ID="Delay" name="delay_verify_gripper_close_commanded" delay_msec="100">
+                                    <Condition
+                                        ID="VerifyGripperCommanded"
+                                        name="verify_gripper_close_commanded"
+                                        command="close"
+                                    />
+                                </Decorator>
+                            </RetryUntilSuccessful>
+
                             <Action
                                 ID="CableLanding"
                                 name="cable_landing"
@@ -292,7 +362,7 @@
                         </Sequence>
 
                         <Sequence name="cable_takeoff_after_aborted_landing_sequence">
-                            <Condition
+                            <Action
                                 ID="StringEquals"
                                 name="landing_aborted_check"
                                 value="{landing_terminal_state}"
@@ -318,14 +388,11 @@
                             </Decorator>
                         </Sequence>
 
-                        <RetryUntilSuccessful name="verify_gripper_closed_after_landing_failure_retry_until_successful" num_attempts="10">
-                            <Decorator ID="Delay" name="delay_verify_gripper_closed_after_landing_failure" delay_msec="100">
-                                <Condition
-                                    ID="VerifyGripperClosed"
-                                    name="verify_gripper_closed_after_landing_failure"
-                                />
-                            </Decorator>
-                        </RetryUntilSuccessful>
+                        <!-- A landing that did not succeed is never taken as a
+                             landing because the board reports CLOSED: only a
+                             CableLanding success (a confirmed latch and a
+                             conductor that carries the aircraft) leads to
+                             Land on the cable (flight review 2026-12-08, S1). -->
                     </Fallback>
 
                 </Decorator>
@@ -343,6 +410,9 @@
                     reset="false"
                 />
 
+                <!-- Keep pushing up against the conductor after CLOSED to seat
+                     the gripper (/behavior/hover_on_cable_target_z_velocity,
+                     0.1 m/s), until PX4 Land takes over. -->
                 <Action ID="HoverOnCable" name="hover_on_cable"
                     target_cable_id="{@target_cable_id}"
                     duration_s="10."
@@ -355,16 +425,47 @@
                     msec="1000"
                 />
 
-                <!-- <RetryUntilSuccessful name="gripper_closed_retry" num_attempts="5">
-                    <Delay name="delay_gripper_closed" delay_msec="1000">
-                        <Condition
-                            ID="VerifyGripperClosed"
-                            name="verify_gripper_closed"
-                        />
-                    </Delay>
-                </RetryUntilSuccessful> -->
-
             </Sequence>
         </Sequence>
     </BehaviorTree>
+
+     <!-- After a failed cable landing (or any failure of the landing subtree):
+          the gripper is disarmed (opened) only when the board has reported it
+          OPEN for two board periods without a CLOSED frame (a gripper that
+          just latched is never opened) and PX4 reports the vehicle in flight
+          with thrust. Otherwise it stays armed. Always fails: Hold. -->
+     <BehaviorTree ID="SecureGripperAfterFailedLanding">
+        <Sequence name="secure_gripper_after_failed_landing_sequence">
+            <Action
+                ID="LogMessage"
+                name="log_landing_failed"
+                message="Reach Cable: the cable landing failed; disarming (opening) the gripper only if the board reports it open while the vehicle is in flight, then Hold."
+                log_level="3"
+            />
+            <Fallback name="open_unlatched_gripper_or_keep_it_armed">
+                <Sequence name="open_unlatched_gripper_in_flight_sequence">
+                    <RetryUntilSuccessful name="gripper_unlatched_in_flight_retry" num_attempts="40">
+                        <Decorator ID="Delay" name="delay_gripper_unlatched_in_flight" delay_msec="100">
+                            <Condition
+                                ID="GripperUnlatchedInFlight"
+                                name="gripper_unlatched_in_flight_after_failed_landing"
+                            />
+                        </Decorator>
+                    </RetryUntilSuccessful>
+                    <Action
+                        ID="GripperCommand"
+                        name="gripper_command_open_after_failed_landing"
+                        gripper_command="0"
+                    />
+                </Sequence>
+                <Action
+                    ID="LogMessage"
+                    name="log_gripper_stays_armed"
+                    message="Reach Cable: the gripper stays armed (closed command): it may be latched, or the vehicle is not for sure in flight. Holding."
+                    log_level="3"
+                />
+            </Fallback>
+            <AlwaysFailure name="reach_cable_failed_hold"/>
+        </Sequence>
+     </BehaviorTree>
  </root>

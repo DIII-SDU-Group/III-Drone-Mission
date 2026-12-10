@@ -2,6 +2,7 @@
 // Includes
 /*****************************************************************************/
 
+#include <iii_drone_mission/behavior/powerline_estimate_gate.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/select_target_line_condition_node.hpp>
 
 using namespace iii_drone::behavior;
@@ -47,6 +48,15 @@ NodeStatus SelectTargetLineConditionNode::onTick(const std::shared_ptr<iii_drone
 
     if (last_msg->lines.size() == 0) {
         RCLCPP_DEBUG(node_->get_logger(), "SelectTargetLineConditionNode::onTick(): No lines in powerline message.");
+        return NodeStatus::FAILURE;
+    }
+
+    if (IsHeldPowerlineEstimate(last_msg->estimate)) {
+        RCLCPP_WARN(
+            node_->get_logger(),
+            "SelectTargetLineConditionNode::onTick(): The PL mapper's lines are %s, not measured; no target selected.",
+            PowerlineEstimateLabel(last_msg->estimate).c_str()
+        );
         return NodeStatus::FAILURE;
     }
 

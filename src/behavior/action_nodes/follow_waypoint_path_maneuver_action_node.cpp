@@ -1,10 +1,16 @@
 #include <iii_drone_mission/behavior/action_nodes/follow_waypoint_path_maneuver_action_node.hpp>
+#include <iii_drone_mission/mission/mission_exit.hpp>
 
 #include <iii_drone_core/adapters/reference_adapter.hpp>
 #include <iii_drone_core/utils/types.hpp>
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 using namespace iii_drone::behavior;
 using namespace iii_drone::control;
+using namespace iii_drone::control::maneuver;
 using namespace iii_drone::types;
 
 FollowWaypointPathManeuverActionNode::FollowWaypointPathManeuverActionNode(
@@ -28,9 +34,14 @@ BT::PortsList FollowWaypointPathManeuverActionNode::providedPorts() {
         BT::InputPort<float>("target_yaw"),
         BT::InputPort<bool>("repeat", true, "Repeat from repeat_from_index."),
         BT::InputPort<float>("blend_radius_m", 0.0F, "Non-positive uses configured radius."),
-        BT::InputPort<float>("nominal_speed_m_s", 0.0F, "Non-positive uses configured speed."),
-        BT::InputPort<float>("max_acceleration_m_s2", 0.0F, "Non-positive uses configured acceleration."),
-        BT::InputPort<float>("max_jerk_m_s3", 0.0F, "Non-positive uses configured jerk."),
+        BT::InputPort<float>(
+            "final_yaw",
+            "Optional: the yaw at the last waypoint of a non-repeating path, flown along its last segment."
+        ),
+        BT::InputPort<std::vector<int>>(
+            "stop_at_indices",
+            "Optional: waypoints the path stops at instead of blending through."
+        ),
         BT::InputPort<std::string>("selected_route", "", "Canonical inspection route name."),
         BT::InputPort<int>("loop_route_offset", 0, "Canonical offset of waypoint zero."),
         BT::OutputPort<bool>("resume_valid"),
@@ -42,7 +53,7 @@ BT::PortsList FollowWaypointPathManeuverActionNode::providedPorts() {
     });
 }
 
-bool FollowWaypointPathManeuverActionNode::setGoal(Goal & goal) {
+bool FollowWaypointPathManeuverActionNode::setManeuverGoal(Goal & goal) {
     BT::SharedQueue<point_t> waypoints;
     int repeat_from_index = 0;
     float target_yaw = 0.0F;
@@ -58,9 +69,23 @@ bool FollowWaypointPathManeuverActionNode::setGoal(Goal & goal) {
         return false;
     }
     getInput("repeat", goal.repeat);
-    getInput("nominal_speed_m_s", goal.nominal_speed_m_s);
-    getInput("max_acceleration_m_s2", goal.max_acceleration_m_s2);
-    getInput("max_jerk_m_s3", goal.max_jerk_m_s3);
+    // The path flies at the configured interpolation limits; speed,
+    // acceleration and jerk are not mission inputs.
+    goal.use_final_yaw = false;
+    goal.final_yaw = 0.0F;
+    if (config().input_ports.count("final_yaw") != 0) {
+        float final_yaw = 0.0F;
+        if (!getInput("final_yaw", final_yaw) || !std::isfinite(final_yaw) || goal.repeat) {
+            return false;
+        }
+        goal.use_final_yaw = true;
+        goal.final_yaw = final_yaw;
+    }
+    std::vector<int> stop_at_indices;
+    if (config().input_ports.count("stop_at_indices") != 0 &&
+        !getInput("stop_at_indices", stop_at_indices)) {
+        return false;
+    }
     if (repeat_from_index < 0 || repeat_from_index >= static_cast<int>(waypoints->size())) {
         return false;
     }
@@ -74,13 +99,13 @@ bool FollowWaypointPathManeuverActionNode::setGoal(Goal & goal) {
         iii_drone_interfaces::msg::Waypoint waypoint;
         waypoint.position = pointMsgFromPoint(waypoints->at(index));
         waypoint.yaw = target_yaw;
-        const bool prefix_stop =
-            index < static_cast<std::size_t>(repeat_from_index) &&
-            index + 1 == static_cast<std::size_t>(repeat_from_index);
-        const bool final_stop = !goal.repeat && index + 1 == waypoints->size();
-        waypoint.transition_mode = prefix_stop || final_stop
-            ? iii_drone_interfaces::msg::Waypoint::TRANSITION_STOP
-            : iii_drone_interfaces::msg::Waypoint::TRANSITION_BLEND;
+        waypoint.transition_mode = FollowWaypointPathTransitionMode(
+            index,
+            waypoints->size(),
+            goal.repeat,
+            static_cast<std::size_t>(repeat_from_index),
+            stop_at_indices
+        );
         waypoint.blend_radius_m = blend_radius;
         waypoint.speed_limit_m_s = 0.0F;
         goal.waypoints.push_back(waypoint);
@@ -119,4 +144,37 @@ Reference FollowWaypointPathManeuverActionNode::getFinalReference(
     const BT::RosActionNode<Action>::WrappedResult & result
 ) const {
     return iii_drone::adapters::ReferenceAdapter(result.result->target_reference).reference();
+}
+
+bool FollowWaypointPathManeuverActionNode::shouldStopManeuverOnSuccessfulResult(
+    const typename BT::RosActionNode<Action>::WrappedResult &
+) const {
+    const auto retention = retainCompletedTerminalHoldForCurrentGoal(500);
+    if (retention == ManeuverReferenceClient::TerminalHoldRetention::Failed) {
+        markSuccessfulResultOwnershipFailed();
+        RCLCPP_ERROR(node_ptr_->get_logger(),
+            "FollowWaypointPath terminal hold ownership could not be verified");
+    }
+    return retention == ManeuverReferenceClient::TerminalHoldRetention::NoOffer;
+}
+
+void FollowWaypointPathManeuverActionNode::onHalt() {
+    if (!hasCurrentGoalIdentity()) return;
+    if (iii_drone::mission::missionExitClosedDispatch()) {
+        // Mission Exit: PX4 owns the vehicle and Core retires every owner of
+        // this consumer; there is no terminal hold to retain or prove.
+        RCLCPP_INFO(node_ptr_->get_logger(),
+            "FollowWaypointPath halt for Mission Exit; terminal hold released to PX4");
+        clearLocalGoalBookkeeping();
+        return;
+    }
+    // RosActionNode::halt() has already waited for cancel and result. Core
+    // retains the finite stop only after its ACK and measured-motion proof.
+    const auto retention = retainCompletedTerminalHoldForCurrentGoal(500);
+    if (retention != ManeuverReferenceClient::TerminalHoldRetention::Retained) {
+        RCLCPP_ERROR(node_ptr_->get_logger(),
+            "FollowWaypointPath halt has no proved, owned finite terminal hold");
+        reportTerminalRetentionFailureForCurrentGoal();
+    }
+    clearLocalGoalBookkeeping();
 }

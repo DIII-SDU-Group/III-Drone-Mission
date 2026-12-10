@@ -1,0 +1,33 @@
+# Field flight-basics mission (real, sim, hil; needs no payload, perception
+# or overview). Every target is an offset from the mission origin that the
+# first mode captures (StoreMissionOrigin): the point on the ground under the
+# vehicle when the mission starts - the take-off point for a mission that takes
+# off - and the vehicle's heading then. Offsets are forward,left,up in metres
+# in that heading frame; up is above the take-off point's ground (the maneuver
+# controller's ground altitude estimate). Not absolute cage coordinates: the
+# outdoor world-frame origin is the EKF origin.
+#
+# Conservative by design: about 3 m above the take-off point (never below
+# 3.0 m, never above 4.0 m), every target within 2.5 m horizontally of the
+# origin, FlyToPosition and waypoint paths at the parameter set's trajectory
+# interpolation limits (/control/trajectory_interpolator/interpolation_*).
+# The safety pilot stays on the RC; a mode change or stick movement
+# ends the mission.
+#
+# Field Hover: hold the takeover position for 10 s, move vertically to 3 m
+# above the take-off point's ground, straight above the handover point, climb
+# to 4 m, return to 3 m, then end in /mission/mission_done_select_mode
+# (PX4 Hold).
+#
+# Precondition: the pilot hands over from a steady hover (armed, airborne)
+# with clear space of 2 m around and 2 m above the vehicle; III Mission on the
+# RC switch's Mission position starts it.
+required_capabilities: []
+
+executor_owned_mode: "field_hover"
+
+entries:
+  - key: "field_hover"
+    mode_name: "Field Hover"
+    behavior_tree_xml_file: "behavior_trees/field_hover_tree.xml"
+    allow_activate_when_disarmed: false

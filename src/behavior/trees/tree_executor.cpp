@@ -3,7 +3,12 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/trees/tree_executor.hpp>
+#include <iii_drone_mission/behavior/behavior_node_registry.hpp>
+#include <iii_drone_core/diagnostics/hil_trace.hpp>
 
+#include <chrono>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 
 using namespace iii_drone::behavior;
@@ -34,11 +39,6 @@ TreeExecutor::TreeExecutor(
     runtime_intent_buffer_(runtime_intent_buffer)
 {
 
-    wordexp_t wordexp_result;
-    wordexp(tree_xml_file_.c_str(), &wordexp_result, 0);
-    tree_xml_file_ = wordexp_result.we_wordv[0];
-    wordfree(&wordexp_result);
-
     RCLCPP_DEBUG(node_->get_logger(), "TreeExecutor::TreeExecutor(): Initializing %s.", tree_name.c_str());
 
 }
@@ -57,6 +57,7 @@ void TreeExecutor::FinalizeInitialization() {
 
     registerNodes();
 
+    std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
     local_blackboard_ = BT::Blackboard::create(global_blackboard_);
 
 }
@@ -65,9 +66,12 @@ void TreeExecutor::Deinitialize() {
 
     RCLCPP_DEBUG(node_->get_logger(), "TreeExecutor::Deinitialize(): Deinitializing %s.", tree_name_.c_str());
 
-    StopExecution();
+    StopExecution(true, "TREE_DEINITIALIZE");
 
-    local_blackboard_.reset();
+    {
+        std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
+        local_blackboard_.reset();
+    }
 
     unregisterNodes();
 
@@ -96,22 +100,67 @@ void TreeExecutor::StartExecution() {
     running_ = true;
     finished_ = false;
     success_ = false;
+    stop_requested_ = false;
+    started_ = true;
+    if (maneuver_reference_client_) maneuver_reference_client_->ResetTerminalRetentionFailure();
+    ++execution_generation_;
 
     RCLCPP_INFO(node_->get_logger(), "TreeExecutor::StartExecution(): Starting execution of %s.", tree_name_.c_str());
 
     execute_thread_ = std::thread(&TreeExecutor::execute, this);
 
+    auto event = iii_drone::diagnostics::HilTrace::event("behavior_tree_worker_started");
+    event.text("tree", tree_name_);
+    event.commit();
+
 }
 
-void TreeExecutor::StopExecution(bool wait) {
+void TreeExecutor::StopExecution(bool wait, const char * diagnostic_reason) {
+
+    const auto stop_start = std::chrono::steady_clock::now();
+    auto entry = iii_drone::diagnostics::HilTrace::event("tree_stop_entry");
+    entry.text("tree", tree_name_);
+    entry.boolean("wait", wait);
+    entry.boolean("running", running_);
+    entry.boolean("finished", finished_);
+    entry.boolean("joinable", execute_thread_.joinable());
+    entry.text("diagnostic_reason", diagnostic_reason == nullptr ? "UNSPECIFIED" : diagnostic_reason);
+    entry.commit();
 
     std::lock_guard<std::mutex> lock(execute_thread_mutex_);
 
+    stop_requested_ = true;
     running_ = false;
 
     if (wait && execute_thread_.joinable()) {
+        auto before_join = iii_drone::diagnostics::HilTrace::event("tree_stop_before_join");
+        before_join.text("tree", tree_name_);
+        before_join.commit();
+        const auto join_start = std::chrono::steady_clock::now();
         execute_thread_.join();
+        const auto join_end = std::chrono::steady_clock::now();
+        auto after_join = iii_drone::diagnostics::HilTrace::event("tree_stop_after_join");
+        after_join.text("tree", tree_name_);
+        after_join.number(
+            "join_duration_ns",
+            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                join_end - join_start).count()));
+        after_join.commit();
     }
+
+    const auto stop_end = std::chrono::steady_clock::now();
+    auto exit = iii_drone::diagnostics::HilTrace::event("tree_stop_exit");
+    exit.text("tree", tree_name_);
+    exit.boolean("wait", wait);
+    exit.boolean("running", running_);
+    exit.boolean("finished", finished_);
+    exit.boolean("stop_requested", stop_requested_);
+    exit.text("diagnostic_reason", diagnostic_reason == nullptr ? "UNSPECIFIED" : diagnostic_reason);
+    exit.number(
+        "duration_ns",
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            stop_end - stop_start).count()));
+    exit.commit();
 
 }
 
@@ -127,11 +176,63 @@ bool TreeExecutor::success() const {
     return success_;
 }
 
+bool TreeExecutor::stopping() const {
+    return ExecutionStopping(started_, running_, finished_);
+}
+
+void TreeExecutor::ResetLocalBlackboard() {
+    std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
+    local_blackboard_ = BT::Blackboard::create(global_blackboard_);
+}
+
+BT::Blackboard::Ptr TreeExecutor::local_blackboard() const {
+    std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
+    return local_blackboard_;
+}
+
 const BT::BehaviorTreeFactory & TreeExecutor::factory() const {
     return factory_;
 }
 
+void TreeExecutor::onLeafStatus(const BT::TreeNode & node, BT::NodeStatus new_status) {
+    if (new_status != BT::NodeStatus::FAILURE) {
+        return;
+    }
+    const auto type = node.type();
+    if (type != BT::NodeType::ACTION && type != BT::NodeType::CONDITION) {
+        return;
+    }
+    const std::string leaf = node.fullPath() + " (" + node.registrationName() + ")";
+    bool log = false;
+    {
+        std::lock_guard<std::mutex> lock(leaf_failure_mutex_);
+        last_failed_leaf_ = leaf;
+        const auto now = std::chrono::steady_clock::now();
+        auto & last = leaf_failure_logged_[node.UID()];
+        // A retry loop re-fails the same leaf: one line per node per 2 s.
+        if (last == std::chrono::steady_clock::time_point{} || now - last >= std::chrono::seconds(2)) {
+            last = now;
+            log = true;
+        }
+    }
+    if (!log) {
+        return;
+    }
+    // A failing condition is control flow (a Fallback's test); a failing
+    // action is a step that did not succeed.
+    if (type == BT::NodeType::ACTION) {
+        RCLCPP_WARN(  // log: throttled per node UID, 2 s
+            node_->get_logger(), "Tree %s: %s FAILURE", tree_name_.c_str(), leaf.c_str());
+    } else {
+        RCLCPP_DEBUG(node_->get_logger(), "Tree %s: %s FAILURE", tree_name_.c_str(), leaf.c_str());
+    }
+}
+
 void TreeExecutor::execute() {
+
+    auto worker_entry = iii_drone::diagnostics::HilTrace::event("behavior_tree_worker_entry");
+    worker_entry.text("tree", tree_name_);
+    worker_entry.commit();
 
     unsigned int tick_period_ms = configurator_->GetParameter("/behavior/tick_period_ms").as_int();
 
@@ -139,15 +240,67 @@ void TreeExecutor::execute() {
 
     BT::NodeStatus status = BT::NodeStatus::RUNNING;
     bool execution_exception = false;
-    bool tree_created = false;
+    bool halt_exception = false;
+    const uint64_t tree_generation = execution_generation_;
+    auto tree_started = std::chrono::steady_clock::now();
 
     try {
 
         RCLCPP_DEBUG(node_->get_logger(), "TreeExecutor::execute(): Creating tree for %s.", tree_name_.c_str());
 
-        tree_ = factory_.createTreeFromFile(tree_xml_file_, local_blackboard_);
-        tree_created = true;
+        BT::Blackboard::Ptr blackboard;
+        {
+            std::lock_guard<std::mutex> blackboard_lock(local_blackboard_mutex_);
+            blackboard = local_blackboard_;
+        }
+        tree_ = factory_.createTreeFromFile(tree_xml_file_, blackboard);
 
+        status_subscribers_.clear();
+        {
+            std::lock_guard<std::mutex> lock(leaf_failure_mutex_);
+            leaf_failure_logged_.clear();
+            last_failed_leaf_.clear();
+        }
+        // Every tree: leaf failures are logged (onLeafStatus); reach_cable
+        // also records each status transition into the HIL trace.
+        const bool hil_trace = tree_name_ == "reach_cable";
+        if (tree_.rootNode() != nullptr) {
+            const BT::TreeNode * root_node = tree_.rootNode();
+            BT::applyRecursiveVisitor(
+                tree_.rootNode(),
+                [this, tree_generation, root_node, hil_trace](BT::TreeNode * node) {
+                    status_subscribers_.push_back(node->subscribeToStatusChange(
+                        [this, tree_generation, root_node, hil_trace](
+                            BT::TimePoint,
+                            const BT::TreeNode & changed_node,
+                            BT::NodeStatus previous_status,
+                            BT::NodeStatus new_status
+                        ) {
+                            onLeafStatus(changed_node, new_status);
+                            if (!hil_trace) {
+                                return;
+                            }
+                            auto transition = iii_drone::diagnostics::HilTrace::event(
+                                "behavior_tree_status_transition"
+                            );
+                            transition.text("tree", tree_name_);
+                            transition.number("tree_generation", tree_generation);
+                            transition.text("node", changed_node.name());
+                            transition.text("full_path", changed_node.fullPath());
+                            transition.text("registration", changed_node.registrationName());
+                            transition.number("node_uid", changed_node.UID());
+                            transition.number("node_type", static_cast<int>(changed_node.type()));
+                            transition.text("previous_status", BT::toStr(previous_status, false));
+                            transition.text("new_status", BT::toStr(new_status, false));
+                            transition.boolean("root", &changed_node == root_node);
+                            transition.commit();
+                        }
+                    ));
+                }
+            );
+        }
+
+        tree_started = std::chrono::steady_clock::now();
         status = tree_.tickOnce(); 
 
         while (running_ && status == BT::NodeStatus::RUNNING) {
@@ -183,46 +336,92 @@ void TreeExecutor::execute() {
 
     }
 
-    if (tree_created) {
+    // BT::Tree's destructor performs the complete halt traversal.  Do not
+    // call haltTree() here as well: the old implementation halted every node
+    // once explicitly and then a second time from the Tree destructor during
+    // the assignment below.  That duplicate traversal can re-enter ROS/BT
+    // cleanup paths and corrupt the process heap after repeated cycles.
+    // Do not publish completion until the BT tree has been destroyed.  The
+    // PX4 mode executor uses finished() as the handoff gate; publishing it
+    // before tree_ teardown lets the successor mode construct a new tree
+    // while this worker is still destroying ROS action nodes/subscriptions,
+    // which can corrupt the process heap during repeated HIL cycles.
+    const bool running_before_teardown = running_;
+    const bool stop_requested = stop_requested_;
+    const bool execution_success =
+        !execution_exception && status == BT::NodeStatus::SUCCESS && running_before_teardown;
 
-        try {
-
-            tree_.haltTree();
-
-        } catch (const std::exception & e) {
-
-            execution_exception = true;
-            status = BT::NodeStatus::FAILURE;
-
-            RCLCPP_ERROR(
-                node_->get_logger(),
-                "TreeExecutor::execute(): Tree %s threw during halt: %s",
-                tree_name_.c_str(),
-                e.what()
-            );
-
-        } catch (...) {
-
-            execution_exception = true;
-            status = BT::NodeStatus::FAILURE;
-
-            RCLCPP_ERROR(
-                node_->get_logger(),
-                "TreeExecutor::execute(): Tree %s threw an unknown exception during halt.",
-                tree_name_.c_str()
-            );
-
-        }
-
+    std::string exit_reason = "OTHER";
+    if (execution_exception) {
+        exit_reason = "EXECUTION_EXCEPTION";
+    } else if (status == BT::NodeStatus::SUCCESS && running_before_teardown) {
+        exit_reason = "ROOT_SUCCESS";
+    } else if (status == BT::NodeStatus::FAILURE) {
+        exit_reason = "ROOT_FAILURE";
+    } else if (!running_before_teardown || stop_requested) {
+        exit_reason = "EXTERNAL_STOP";
     }
 
+    {
+        std::string last_failed_leaf;
+        {
+            std::lock_guard<std::mutex> lock(leaf_failure_mutex_);
+            last_failed_leaf = last_failed_leaf_;
+        }
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "Tree %s finished %s after %.1f s; last failed leaf: %s",
+            tree_name_.c_str(),
+            exit_reason.c_str(),
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - tree_started).count(),
+            last_failed_leaf.empty() ? "none" : last_failed_leaf.c_str()
+        );
+    }
+
+    auto teardown_begin = iii_drone::diagnostics::HilTrace::event("behavior_tree_teardown_begin");
+    teardown_begin.text("tree", tree_name_);
+    teardown_begin.number("tree_generation", tree_generation);
+    teardown_begin.text("root_status_before_halt", BT::toStr(status, false));
+    teardown_begin.boolean("running_before_teardown", running_before_teardown);
+    teardown_begin.boolean("execution_exception", execution_exception);
+    teardown_begin.boolean("stop_requested", stop_requested);
+    teardown_begin.commit();
+    try {
+        tree_ = BT::Tree();
+    } catch (...) {
+        halt_exception = true;
+        auto teardown_exception = iii_drone::diagnostics::HilTrace::event(
+            "behavior_tree_teardown_exception"
+        );
+        teardown_exception.text("tree", tree_name_);
+        teardown_exception.number("tree_generation", tree_generation);
+        teardown_exception.commit();
+        throw;
+    }
+    auto teardown_end = iii_drone::diagnostics::HilTrace::event("behavior_tree_teardown_end");
+    teardown_end.text("tree", tree_name_);
+    teardown_end.number("tree_generation", tree_generation);
+    teardown_end.commit();
+    status_subscribers_.clear();
+
+    const bool terminal_retention_failed = maneuver_reference_client_ &&
+        maneuver_reference_client_->TerminalRetentionFailed();
+    if (terminal_retention_failed) exit_reason = "TERMINAL_RETENTION_FAILED";
+    success_ = execution_success && !terminal_retention_failed;
+    running_ = false;
     finished_ = true;
 
-    success_ = !execution_exception && status == BT::NodeStatus::SUCCESS && running_;
-
-    running_ = false;
-
-    tree_ = BT::Tree();
+    auto worker_exit = iii_drone::diagnostics::HilTrace::event("behavior_tree_worker_exit");
+    worker_exit.text("tree", tree_name_);
+    worker_exit.number("tree_generation", tree_generation);
+    worker_exit.boolean("success", success_);
+    worker_exit.text("root_status", BT::toStr(status, false));
+    worker_exit.boolean("running_before_teardown", running_before_teardown);
+    worker_exit.boolean("stop_requested", stop_requested);
+    worker_exit.boolean("execution_exception", execution_exception);
+    worker_exit.boolean("halt_exception", halt_exception);
+    worker_exit.text("exit_reason", halt_exception ? "HALT_EXCEPTION" : exit_reason);
+    worker_exit.commit();
 
 }
 
@@ -237,6 +436,10 @@ void TreeExecutor::registerNodes() {
     std::chrono::milliseconds wait_for_server_timeout(wait_for_server_timeout_ms);
 
     std::shared_ptr<rclcpp::Node> node = node_->shared_from_this();
+
+    // The current PX4 origin for the use-time check of stored overviews
+    // (transient local, published on change and at 1 Hz).
+    world_origin_ = MakeWorldOriginCache(*node_);
 
     {
         BT::RosNodeParams params;
@@ -395,7 +598,8 @@ void TreeExecutor::registerNodes() {
         factory_.registerNodeType<VerifyPowerlineDetectedConditionNode>(
             "VerifyPowerlineDetected",
             params,
-            tf_buffer_
+            tf_buffer_,
+            world_origin_
         );
     }
 
@@ -477,11 +681,20 @@ void TreeExecutor::registerNodes() {
     }
 
     {
+        // One awareness subscription for the life of this executor: the
+        // provider reads it synchronously right after each tree is built.
+        combined_drone_awareness_ = std::make_shared<
+            PowerlineWaypointProviderActionNode::CombinedDroneAwarenessCache>(
+                *node_,
+                "/control/maneuver_controller/combined_drone_awareness",
+                rclcpp::QoS(1));
         factory_.registerNodeType<PowerlineWaypointProviderActionNode>(
             "PowerlineWaypointProvider",
             tf_buffer_,
             node_,
-            configurator_->GetConfiguration("powerline_waypoint_provider_action_node")
+            configurator_->GetConfiguration("powerline_waypoint_provider_action_node"),
+            combined_drone_awareness_,
+            world_origin_
         );
     }
 
@@ -489,7 +702,8 @@ void TreeExecutor::registerNodes() {
         factory_.registerNodeType<PhaseWaypointProviderActionNode>(
             "PhaseWaypointProvider",
             node_,
-            configurator_->GetConfiguration("phase_waypoint_provider_action_node")
+            configurator_->GetConfiguration("phase_waypoint_provider_action_node"),
+            world_origin_
         );
     }
 
@@ -502,6 +716,21 @@ void TreeExecutor::registerNodes() {
     {
         factory_.registerNodeType<SplitPointQueueActionNode>(
             "SplitPointQueue"
+        );
+    }
+
+    RegisterWaypointQueueNodes(factory_);
+    RegisterMissionOriginOffsetNodes(factory_);
+
+    {
+        BT::RosNodeParams params;
+
+        params.nh = node;
+        params.default_port_value = "/control/maneuver_controller/combined_drone_awareness";
+
+        factory_.registerNodeType<StoreMissionOriginConditionNode>(
+            "StoreMissionOrigin",
+            params
         );
     }
 
@@ -538,6 +767,33 @@ void TreeExecutor::registerNodes() {
     }
 
     {
+        factory_.registerNodeType<WaitForPX4AirborneActionNode>(
+            "WaitForPX4Airborne",
+            node
+        );
+    }
+
+    {
+        // Gripper safety on the cable (gripper_safety.hpp).
+        factory_.registerNodeType<VerifyGripperCommandedConditionNode>(
+            "VerifyGripperCommanded",
+            node
+        );
+        factory_.registerNodeType<CableReleaseGateActionNode>(
+            "CableReleaseGate",
+            node
+        );
+        factory_.registerNodeType<GuardCableReleaseDecorator>(
+            "GuardCableRelease",
+            node
+        );
+        factory_.registerNodeType<GripperUnlatchedInFlightConditionNode>(
+            "GripperUnlatchedInFlight",
+            node
+        );
+    }
+
+    {
         factory_.registerNodeType<CableChargingMonitorActionNode>(
             "CableChargingMonitor",
             node,
@@ -562,12 +818,32 @@ void TreeExecutor::registerNodes() {
         BT::RosNodeParams params;
 
         params.nh = node;
+        params.default_port_value = "/fmu/out/battery_status";
+
+        factory_.registerNodeType<PX4BatteryWarningConditionNode>(
+            "PX4BatteryWarning",
+            params
+        );
+    }
+
+    {
+        factory_.registerNodeType<InjectFaultActionNode>(
+            "InjectFault",
+            node
+        );
+    }
+
+    {
+        BT::RosNodeParams params;
+
+        params.nh = node;
         params.default_port_value = "/perception/pl_mapper/powerline";
 
         factory_.registerNodeType<GetGripperAlignmentYawConditionNode>(
             "GetGripperAlignmentYaw",
             params,
-            tf_buffer_
+            tf_buffer_,
+            configurator_->GetConfiguration("get_gripper_alignment_yaw_condition_node")
         );
     }
 
@@ -595,6 +871,15 @@ void TreeExecutor::registerNodes() {
     {
         factory_.registerNodeType<ApplyPendingIntentUpdatesActionNode>(
             "ApplyPendingIntentUpdates",
+            runtime_intent_buffer_,
+            global_blackboard_,
+            node
+        );
+    }
+
+    {
+        factory_.registerNodeType<ServeRuntimeIntentActionNode>(
+            "ServeRuntimeIntent",
             runtime_intent_buffer_,
             global_blackboard_,
             node
@@ -651,45 +936,6 @@ void TreeExecutor::registerNodes() {
     }
 
     {
-        BT::RosNodeParams params;
-
-        params.nh = node;
-        params.default_port_value = "/mission/rosbag_recorder/start_recording";
-        params.server_timeout = server_timeout;
-        params.wait_for_server_timeout = wait_for_server_timeout;
-
-        factory_.registerNodeType<StartRosbagRecordingActionNode>(
-            "StartRosbagRecording",
-            params
-        );
-    }
-
-    {
-        BT::RosNodeParams params;
-
-        params.nh = node;
-        params.default_port_value = "/mission/rosbag_recorder/stop_recording";
-        params.server_timeout = server_timeout;
-        params.wait_for_server_timeout = wait_for_server_timeout;
-
-        factory_.registerNodeType<StopRosbagRecordingActionNode>(
-            "StopRosbagRecording",
-            params
-        );
-    }
-
-    {
-        factory_.registerNodeType<RosbagRecordingScopeDecorator>(
-            "RosbagRecordingScope",
-            node,
-            "/mission/rosbag_recorder/start_recording",
-            "/mission/rosbag_recorder/stop_recording",
-            server_timeout,
-            wait_for_server_timeout
-        );
-    }
-
-    {
         factory_.registerNodeType<StringEqualsConditionNode>(
             "StringEquals"
         );
@@ -700,6 +946,8 @@ void TreeExecutor::registerNodes() {
             "RetryUntilSuccessfulOnAborted"
         );
     }
+
+    ValidateRuntimeBehaviorFactory(factory_);
 
 }
 

@@ -34,6 +34,13 @@ bool GetPylonOverviewActionNode::setRequest(Request::SharedPtr & request) {
 }
 
 NodeStatus GetPylonOverviewActionNode::onResponseReceived(const Response::SharedPtr & response) {
+    if (response->success && response->valid && !response->stored_pylon_overview.world_origin.valid) {
+        RCLCPP_ERROR(
+            node_ptr_->get_logger(),
+            "GetPylonOverviewActionNode::onResponseReceived(): The pylon overview came without a valid PX4 origin; refusing it"
+        );
+        return NodeStatus::FAILURE;
+    }
     if (!response->success || !response->valid) {
         RCLCPP_WARN(
             node_ptr_->get_logger(),

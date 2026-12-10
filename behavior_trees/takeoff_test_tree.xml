@@ -2,28 +2,13 @@
      <BehaviorTree ID="Takeoff">
         <Sequence name="takeoff_sequence">
 
+            <!-- No disarm here: the mission never forces a disarm, and after
+                 the previous landing PX4 has disarmed on its land detector
+                 (COM_DISARM_LAND). -->
             <Action 
                 ID="LogMessage" 
                 name="log"
-                message="Takeoff behavior tree started. Force disarming."
-                log_level="0"
-            />
-
-            <RetryUntilSuccessful name="disarm_retry" num_attempts="5">
-                <Delay name="delay_disarm" delay_msec="1000">
-                    <Action 
-                        ID="ModeExecutorAction" 
-                        name="disarm" 
-                        action_request_type="4"
-                        force_disarm="true"
-                    />
-                </Delay>
-            </RetryUntilSuccessful>
-
-            <Action 
-                ID="LogMessage" 
-                name="log"
-                message="Disarming completed. Sleeping."
+                message="Takeoff behavior tree started. Sleeping."
                 log_level="0"
             />
 
