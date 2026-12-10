@@ -131,6 +131,9 @@ namespace powerline_overview_provider_node {
 
         utils::Atomic<iii_drone_interfaces::msg::Powerline> latest_powerline_;
         overview_gnss::Px4FrameMonitor px4_frame_;
+        // Whether this activation saw PX4's origin yet: the first is INFO,
+        // a change after it a WARN.
+        bool px4_origin_seen_{false};
 
         std::string profile_;
         std::filesystem::path persistence_path_;

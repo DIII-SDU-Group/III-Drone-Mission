@@ -234,6 +234,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
         rclcpp::CallbackGroupType::MutuallyExclusive, false);
     rclcpp::SubscriptionOptions sensor_options;
     sensor_options.callback_group = sensor_callback_group_;
+    px4_origin_seen_ = false;
     vehicle_local_position_sub_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
         "/fmu/out/vehicle_local_position",
         rclcpp::SensorDataQoS(),
@@ -242,11 +243,15 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
             if (px4_frame_.onLocalPosition(*msg, std::chrono::steady_clock::now())) {
                 std::string reason;
                 const auto origin = px4_frame_.currentOrigin(std::chrono::steady_clock::now(), reason);
-                RCLCPP_WARN(  // log: edge (the PX4 origin changed)
-                    get_logger(),
-                    "PylonOverviewProviderNode: PX4 origin is now %s; stored endpoints are projected into it on every read",
-                    origin.has_value() ? origin->describe().c_str() : reason.c_str()
-                );
+                const std::string described = origin.has_value() ? origin->describe() : reason;
+                if (!px4_origin_seen_) {
+                    px4_origin_seen_ = true;
+                    RCLCPP_INFO(  // log: edge px4_origin_seen_
+                        get_logger(), "PylonOverviewProviderNode: PX4 origin %s; stored endpoints are projected into it on every read", described.c_str());
+                } else {
+                    RCLCPP_WARN(  // log: edge (the PX4 origin changed)
+                        get_logger(), "PylonOverviewProviderNode: PX4 origin changed to %s; stored endpoints are projected into it on every read", described.c_str());
+                }
             }
         },
         sensor_options

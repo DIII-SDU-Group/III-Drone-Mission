@@ -76,6 +76,9 @@ namespace pylon_overview_provider_node {
         std::string profile_;
         std::filesystem::path persistence_path_;
         iii_drone::mission::overview_gnss::Px4FrameMonitor px4_frame_;
+        // Whether this activation saw PX4's origin yet: the first is INFO,
+        // a change after it a WARN.
+        bool px4_origin_seen_{false};
         // Odometry and the stationary dwell. Guarded by odometry_mutex_.
         mutable std::mutex odometry_mutex_;
         std::optional<px4_msgs::msg::VehicleOdometry> latest_vehicle_odometry_;
