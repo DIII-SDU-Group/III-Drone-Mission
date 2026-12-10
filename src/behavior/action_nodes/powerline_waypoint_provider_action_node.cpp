@@ -17,6 +17,16 @@ using namespace iii_drone::types;
 using namespace iii_drone::configuration;
 using namespace iii_drone::math;
 using namespace BT;
+
+namespace {
+// The tree ticks at its own rate: a log on a path that repeats while the tree
+// retries is throttled on this steady clock (docs/logging-conventions.md).
+rclcpp::Clock & LogThrottleClock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
+}
+}  // namespace
+
 namespace pl_geom = iii_drone::behavior::powerline_geometry;
 
 /*****************************************************************************/
@@ -95,8 +105,8 @@ double PowerlineWaypointProviderActionNode::minimumWaypointZ() const {
         ? awareness->message.ground_altitude_estimate
         : std::numeric_limits<double>::quiet_NaN();
     if (!std::isfinite(ground_altitude_estimate)) {
-        RCLCPP_WARN(
-            node_->get_logger(),
+        RCLCPP_WARN_THROTTLE(
+            node_->get_logger(), LogThrottleClock(), 5000,
             "PowerlineWaypointProviderActionNode::minimumWaypointZ(): No combined drone awareness ground estimate available; using legacy absolute minimum z %.3f",
             fallback_minimum_z
         );

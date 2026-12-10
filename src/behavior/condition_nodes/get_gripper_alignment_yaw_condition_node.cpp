@@ -19,6 +19,16 @@ using namespace iii_drone::math;
 
 using namespace BT;
 
+namespace {
+// The tree ticks at its own rate: a log on a path that repeats while the tree
+// retries is throttled on this steady clock (docs/logging-conventions.md).
+rclcpp::Clock & LogThrottleClock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
+}
+}  // namespace
+
+
 using iii_drone::behavior::powerline_geometry::WrapCableAxisYawError;
 
 namespace {
@@ -158,8 +168,8 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
             target_line = powerline_adapter.single_line_adapters().front();
         }
     } catch (std::runtime_error & ex) {
-        RCLCPP_ERROR(
-            node_->get_logger(),
+        RCLCPP_ERROR_THROTTLE(
+            node_->get_logger(), LogThrottleClock(), 2000,
             "GetGripperAlignmentYawConditionNode::onTick(): Could not select target line: %s",
             ex.what()
         );
@@ -178,8 +188,8 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
             "cable_gripper"
         );
     } catch (tf2::TransformException & ex) {
-        RCLCPP_ERROR(
-            node_->get_logger(),
+        RCLCPP_ERROR_THROTTLE(
+            node_->get_logger(), LogThrottleClock(), 2000,
             "GetGripperAlignmentYawConditionNode::onTick(): Could not transform cable quaternion to gripper frame: %s",
             ex.what()
         );
@@ -194,8 +204,8 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
             tf2::TimePointZero
         );
     } catch (tf2::TransformException & ex) {
-        RCLCPP_ERROR(
-            node_->get_logger(),
+        RCLCPP_ERROR_THROTTLE(
+            node_->get_logger(), LogThrottleClock(), 2000,
             "GetGripperAlignmentYawConditionNode::onTick(): Could not transform drone to world frame: %s",
             ex.what()
         );
@@ -219,8 +229,8 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
             line_axis_yaw = powerline_geometry::CableAxisWorldYaw(
                 quaternionFromQuaternionMsg(world_q_cable_msg.quaternion));
         } catch (tf2::TransformException & ex) {
-            RCLCPP_ERROR(
-                node_->get_logger(),
+            RCLCPP_ERROR_THROTTLE(
+                node_->get_logger(), LogThrottleClock(), 2000,
                 "GetGripperAlignmentYawConditionNode::onTick(): Could not transform cable quaternion to world frame: %s",
                 ex.what()
             );
@@ -304,8 +314,8 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
         target_line.frame_id().c_str()
     );
 
-    RCLCPP_INFO(
-        node_->get_logger(),
+    RCLCPP_INFO_THROTTLE(
+        node_->get_logger(), LogThrottleClock(), 1000,
         "GetGripperAlignmentYawConditionNode::onTick(): Target line id=%d frame=%s orientation_source=settled_live_perception samples=%zu span_s=%.2f max_deviation_rad=%.3f current_yaw=%f raw_gripper_yaw_error=%f yaw_error=%f target_yaw=%f",
         target_line.id(),
         target_line.frame_id().c_str(),

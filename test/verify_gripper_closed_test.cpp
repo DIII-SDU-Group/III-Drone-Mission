@@ -79,6 +79,7 @@ protected:
 
     void TearDown() override {
         condition_.reset();
+        iii_drone::behavior::gripper_safety::SharedGripperBoard::Clear();
         publisher_.reset();
         node_.reset();
         rclcpp::shutdown();
@@ -89,11 +90,12 @@ protected:
         GripperStatus message;
         message.gripper_status = value;
         const auto before = condition_->board_history().frames();
+        const auto shared_before = sharedFrames();
         for (int attempt = 0; attempt < 50; ++attempt) {
             publisher_->publish(message);
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             rclcpp::spin_some(node_);
-            if (condition_->board_history().frames() > before) return;
+            if (condition_->board_history().frames() > before && sharedFrames() > shared_before) return;
         }
         FAIL() << "gripper status frame not received";
     }
@@ -107,6 +109,22 @@ protected:
     }
 
     rclcpp::Time now() { return node_->get_clock()->now(); }
+
+    std::uint64_t sharedFrames() {
+        return iii_drone::behavior::gripper_safety::SharedGripperBoard::For(node_, kTopic)->history().frames();
+    }
+
+    // A later check of the same process (Leave Cable), reusing or not.
+    std::unique_ptr<VerifyGripperClosedConditionNode> laterCheck(bool reuse) {
+        BT::RosNodeParams params;
+        params.nh = node_;
+        params.default_port_value = kTopic;
+        BT::NodeConfig config;
+        config.input_ports["reuse_confirmed_latch"] = reuse ? "true" : "false";
+        return std::make_unique<VerifyGripperClosedConditionNode>("verify_gripper_latched_before_arming", config, params);
+    }
+
+    static constexpr const char * kTopic = "/payload/charger_gripper/gripper_status";
 
     rclcpp::Node::SharedPtr node_;
     rclcpp::Publisher<GripperStatus>::SharedPtr publisher_;
@@ -186,4 +204,59 @@ TEST_F(VerifyGripperClosedTest, TickIgnoresTheBaseClassMessage) {
     EXPECT_EQ(condition_->onTick(closed), BT::NodeStatus::FAILURE) << "no frame received yet";
     frame(GripperStatus::GRIPPER_STATUS_OPEN);
     EXPECT_EQ(condition_->onTick(closed), BT::NodeStatus::FAILURE);
+}
+
+// Leave Cable waited about 3 s on the cable re-counting a latch confirmed
+// since the landing (2026-12-10). With reuse_confirmed_latch it is accepted
+// at its first tick; without, the count starts with the check.
+TEST_F(VerifyGripperClosedTest, LeaveCableReusesALatchConfirmedSinceTheLanding) {
+    confirmedLatch();
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::SUCCESS);
+    auto reusing = laterCheck(true);
+    auto counting = laterCheck(false);
+    EXPECT_EQ(reusing->evaluate(now()), BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(counting->evaluate(now()), BT::NodeStatus::FAILURE);
+}
+
+// Reuse never accepts a stale status, and any OPEN frame since the check
+// began refuses for good, a later confirmed run included.
+TEST_F(VerifyGripperClosedTest, ReuseRefusesAStaleStatusAndAnyOpenSinceTheCheckBegan) {
+    confirmedLatch();
+    auto reusing = laterCheck(true);
+    const rclcpp::Time received = now();
+    EXPECT_EQ(reusing->evaluate(received + rclcpp::Duration::from_seconds(2.6)), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(reusing->evaluate(now()), BT::NodeStatus::SUCCESS);
+    frame(GripperStatus::GRIPPER_STATUS_OPEN);
+    EXPECT_EQ(reusing->evaluate(now()), BT::NodeStatus::FAILURE);
+    confirmedLatch();
+    EXPECT_EQ(reusing->evaluate(now()), BT::NodeStatus::FAILURE);
+}
+
+// A latch lost before the check began (the board went OPEN, then a new run
+// is not yet confirmed) is not reused.
+TEST_F(VerifyGripperClosedTest, ReuseNeedsTheLatchHeldNow) {
+    confirmedLatch();
+    frame(GripperStatus::GRIPPER_STATUS_OPEN);
+    auto reusing = laterCheck(true);
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    EXPECT_EQ(reusing->evaluate(now()), BT::NodeStatus::FAILURE);
+}
+
+// The tree re-checks at up to 10 Hz: the outcome is INFO once per change,
+// not once per tick (9 lines/s at Leave Cable, 2026-12-10).
+TEST_F(VerifyGripperClosedTest, TheOutcomeIsLoggedOncePerChange) {
+    ScopedLogCapture logs;
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    for (int tick = 0; tick < 5; ++tick) {
+        EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    for (int tick = 0; tick < 5; ++tick) {
+        EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::SUCCESS);
+    }
+    EXPECT_EQ(logs.count(RCUTILS_LOG_SEVERITY_INFO, "gripper not latched"), 1U);
+    EXPECT_EQ(logs.count(RCUTILS_LOG_SEVERITY_INFO, "gripper latched"), 1U);
 }

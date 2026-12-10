@@ -53,6 +53,20 @@ namespace behavior {
             const BT::RosNodeParams & params
         );
 
+        /**
+         * reuse_confirmed_latch (Leave Cable): also SUCCESS on a latch the
+         * process-wide board (SharedGripperBoard) has seen confirmed and held
+         * without a loss since this node was created, so a latch confirmed
+         * since the landing is not counted again; any OPEN frame or silent
+         * board since then still refuses.
+         */
+        static BT::PortsList providedPorts() {
+            return providedBasicPorts({
+                BT::InputPort<bool>("reuse_confirmed_latch", false,
+                    "Accept a latch confirmed (and held without a loss) before this check began")
+            });
+        }
+
         BT::NodeStatus onTick(const std::shared_ptr<iii_drone_interfaces::msg::GripperStatus> & last_msg) override;
 
         /**
@@ -75,8 +89,14 @@ namespace behavior {
         rclcpp::Node::SharedPtr node_ptr_;
 
         gripper_safety::GripperBoardStatusSubscription board_;
-
+        // The process-wide board, kept from the landing (SharedGripperBoard),
+        // and its loss count when this node was created.
+        std::shared_ptr<gripper_safety::GripperBoardStatusSubscription> shared_board_;
+        std::uint64_t shared_losses_at_start_ = 0;
         std::optional<std::chrono::steady_clock::time_point> missing_since_;
+        // The last outcome logged at INFO: each change is said once.
+        std::optional<bool> last_latched_;
+        void report(bool latched, const std::string & detail);
 
     };
 

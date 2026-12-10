@@ -97,7 +97,7 @@ NodeStatus CableChargingMonitorActionNode::evaluateChargingState() {
 
     if (blackboardBool("charging.interrupt_requested", false)) {
         // An explicit operator intent, not an anomaly.
-        RCLCPP_INFO(node_->get_logger(), "CableChargingMonitorActionNode::evaluateChargingState(): Charging interrupted by runtime intent.");
+        RCLCPP_INFO(node_->get_logger(), "CableChargingMonitorActionNode::evaluateChargingState(): Charging interrupted by runtime intent.");  // log: once-per-goal
         return NodeStatus::SUCCESS;
     }
 
@@ -143,7 +143,7 @@ NodeStatus CableChargingMonitorActionNode::evaluateChargingState() {
     }
 
     if (charger_status->message.charger_status == iii_drone_interfaces::msg::ChargerStatus::CHARGER_STATUS_FULLY_CHARGED) {
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: once-per-goal
             node_->get_logger(),
             "CableChargingMonitorActionNode::evaluateChargingState(): Charger reports fully charged after %.2f s.",
             dwell_s

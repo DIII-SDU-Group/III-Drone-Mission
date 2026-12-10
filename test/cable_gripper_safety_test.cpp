@@ -1129,3 +1129,28 @@ TEST(CableLandPolicy, ALatchLossAbortsTheLand)
     core_silent.core_latched.reset();
     EXPECT_EQ(iii_drone::px4::CableLandAbortReason(core_silent), "") << "only a positive loss aborts";
 }
+
+// A reader that remembers the loss count when it starts (Leave Cable's
+// reuse) sees every confirmed latch lost since: an OPEN frame or a silent
+// board ending a confirmed run; an OPEN before any confirmation is none.
+TEST(GripperBoardHistory, LossesCountEveryConfirmedLatchLost)
+{
+    safety::LatchCriteria criteria;
+    criteria.min_frames = 2;
+    criteria.min_span_s = 1.5;
+    safety::GripperBoardHistory history(criteria);
+    history.OnFrame(false, T(10.0));
+    history.OnFrame(true, T(11.0));
+    EXPECT_EQ(history.Losses(), 0U) << "OPEN before a confirmation";
+    history.OnFrame(true, T(12.0));
+    history.OnFrame(true, T(13.0));
+    EXPECT_TRUE(history.Latched(T(13.0)));
+    EXPECT_EQ(history.Losses(), 0U);
+    history.OnFrame(false, T(14.0));
+    EXPECT_EQ(history.Losses(), 1U) << "OPEN after a confirmation";
+    for (double t = 15.0; t <= 17.0; t += 1.0) history.OnFrame(true, T(t));
+    EXPECT_TRUE(history.Latched(T(17.0)));
+    history.OnFrame(true, T(20.0));
+    EXPECT_EQ(history.Losses(), 2U) << "the board silent for 3 s after a confirmation";
+    EXPECT_FALSE(history.Latched(T(20.0)));
+}
