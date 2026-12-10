@@ -325,6 +325,10 @@ rclcpp::Node::SharedPtr ModeProvider::mode_node() const {
 
 }
 
+rclcpp::Clock::SharedPtr ModeProvider::vehicle_clock() const {
+    return node_->get_clock();
+}
+
 ManeuverReferenceClient::SharedPtr ModeProvider::maneuver_reference_client() const {
 
     return maneuver_reference_client_;

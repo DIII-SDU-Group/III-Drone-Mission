@@ -34,6 +34,7 @@ GenericModeExecutor::GenericModeExecutor(
     owned_mode,
     "/"
 ),  node_(*mode_provider->mode_node()),
+    vehicle_clock_(mode_provider->vehicle_clock()),
     mode_executor_name_(mode_executor_name),
     mission_specification_(mission_specification),
     configuration_(parameters),
@@ -109,7 +110,7 @@ GenericModeExecutor::GenericModeExecutor(
     // The board's gripper frames for a Land on the cable (canLand and the
     // guard that aborts a running Land on the cable when the latch is lost).
     gripper_board_ = std::make_unique<iii_drone::behavior::gripper_safety::GripperBoardStatusSubscription>(
-        node_, "/payload/charger_gripper/gripper_status");
+        node_, "/payload/charger_gripper/gripper_status", vehicle_clock_);
     cable_land_guard_timer_ = node_.create_wall_timer(
         std::chrono::milliseconds(100),
         [this]() { cableLandGuardTick(); }
@@ -119,7 +120,8 @@ GenericModeExecutor::GenericModeExecutor(
     land_detected_ = std::make_unique<iii_drone::behavior::LatestMessageSubscription<px4_msgs::msg::VehicleLandDetected>>(
         node_,
         "/fmu/out/vehicle_land_detected",
-        px4_sub_qos
+        px4_sub_qos,
+        vehicle_clock_
     );
 
     // Mission Exit monitor: an independent callback group so the falling edge
@@ -1848,7 +1850,7 @@ CableLandEvidence GenericModeExecutor::cableLandEvidence() {
 
     if (gripper_board_) {
         const auto board = gripper_board_->history();
-        const auto ros_now = node_.get_clock()->now();
+        const auto ros_now = vehicle_clock_->now();
         evidence.board_closed_frame = board.ClosedFrameFresh(ros_now);
         evidence.board_latch_held = board.Latched(ros_now);
         evidence.board_description = board.Describe(ros_now);
@@ -1965,7 +1967,7 @@ bool GenericModeExecutor::canDisarm(bool force_requested) {
 
     if (land_detected_) {
         if (const auto land = land_detected_->latest()) {
-            if ((node_.get_clock()->now() - land->receive_time).seconds() <= kDisarmLandSampleMaxAgeS) {
+            if ((vehicle_clock_->now() - land->receive_time).seconds() <= kDisarmLandSampleMaxAgeS) {
                 evidence.px4_landed_or_maybe_landed = land->message.landed || land->message.maybe_landed;
             }
         }

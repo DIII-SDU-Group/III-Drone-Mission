@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/mission/mission_executor.hpp>
+#include <iii_drone_mission/utils/sim_time.hpp>
 #include <iii_drone_mission/mission/profile_restrictions.hpp>
 #include <iii_drone_mission/px4/unregistration_pacing.hpp>
 #include <iii_drone_core/diagnostics/hil_trace.hpp>
@@ -75,6 +76,9 @@ MissionExecutor::MissionExecutor(
             managed_parameter_overrides.emplace_back(name, value);
         }
     }
+    // And the executor's use_sim_time: its timeouts judge the (simulated) vehicle.
+    managed_parameter_overrides.push_back(
+        iii_drone::mission::InheritedUseSimTime(*node->get_node_parameters_interface()));
     tree_provider_ = std::make_shared<iii_drone::behavior::TreeProvider>(
         tf_buffer_,
         mission_specification_,

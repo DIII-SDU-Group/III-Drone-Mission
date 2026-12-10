@@ -582,6 +582,9 @@ if(BUILD_TESTING)
   iii_drone_mission_add_isolated_gtest(iii_drone_latest_message_subscription_test
     test/latest_message_subscription_test.cpp
   )
+  iii_drone_mission_add_isolated_gtest(iii_drone_mission_sim_time_test
+    test/sim_time_test.cpp
+  )
   iii_drone_mission_add_isolated_gtest(iii_drone_wait_for_px4_airborne_test
     test/wait_for_px4_airborne_test.cpp
   )
@@ -729,6 +732,11 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_cable_charging_blackboard_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_cable_charging_blackboard_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_cable_charging_blackboard_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_mission_sim_time_test)
+    target_include_directories(iii_drone_mission_sim_time_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_mission_sim_time_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_mission_sim_time_test ${dependencies})
   endif()
   if(TARGET iii_drone_latest_message_subscription_test)
     target_include_directories(iii_drone_latest_message_subscription_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})

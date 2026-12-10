@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/condition_nodes/get_gripper_alignment_yaw_condition_node.hpp>
+#include <iii_drone_core/utils/vehicle_clock.hpp>
 #include <iii_drone_mission/mission/fault_injector.hpp>
 #include <iii_drone_mission/behavior/powerline_geometry.hpp>
 #include <iii_drone_mission/mission/camera_direction_state.hpp>
@@ -272,7 +273,9 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
     getInput("settling_max_yaw_deviation_rad", settling_max_yaw_deviation_rad);
     getInput("settling_min_samples", settling_min_samples);
 
-    const auto now = std::chrono::steady_clock::now();
+    // Perception samples of the (simulated) world: the settling window is in
+    // vehicle time (simulation time under use_sim_time).
+    const auto now = iii_drone::utils::VehicleNow(node_->get_clock());
     const double live_axis_yaw = WrapCableAxisYawError(live_target_yaw);
 
     const auto settled_axis_yaw = yaw_settler_.addSample(

@@ -7,6 +7,8 @@
 /*****************************************************************************/
 // Std:
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -158,6 +160,13 @@ namespace behavior {
      * after it was made, as a subscription of its own would; with
      * transient-local durability it also starts from the last message the
      * shared subscription received, as a late-joining reader would.
+     *
+     * Each cache stamps receive_time on its own clock (receive_clock, default
+     * the node's): a mode node on wall time can judge PX4's samples on the
+     * mission executor's clock, simulation time in SIM. A late joiner's
+     * replayed sample is stamped its clock's now minus the sample's age in
+     * steady time, so under a simulation slower than real time it looks
+     * older, never fresher.
      */
     template <typename MessageT>
     class LatestMessageSubscription {
@@ -172,14 +181,15 @@ namespace behavior {
         LatestMessageSubscription(
             rclcpp::Node & node,
             const std::string & topic,
-            const rclcpp::QoS & qos
+            const rclcpp::QoS & qos,
+            rclcpp::Clock::SharedPtr receive_clock = nullptr
         ) : state_(std::make_shared<State>()) {
             const bool transient_local =
                 qos.get_rmw_qos_profile().durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
-            auto clock = node.get_clock();
+            state_->clock = receive_clock ? receive_clock : node.get_clock();
             topic_ = latest_message_detail::Registry::instance().get(
                 node, topic, std::type_index(typeid(MessageT)), qos,
-                [&node, &topic, &qos, clock, transient_local](latest_message_detail::Registry::Topic & entry) {
+                [&node, &topic, &qos, transient_local](latest_message_detail::Registry::Topic & entry) {
                     auto consumers = std::make_shared<Consumers>();
                     consumers->keep_last = transient_local;
                     entry.consumers = consumers;
@@ -187,9 +197,9 @@ namespace behavior {
                     entry.subscription = node.create_subscription<MessageT>(
                         topic,
                         qos,
-                        [weak_consumers, clock](typename MessageT::ConstSharedPtr message) {
+                        [weak_consumers](typename MessageT::ConstSharedPtr message) {
                             if (auto shared = weak_consumers.lock()) {
-                                shared->deliver(*message, clock->now());
+                                shared->deliver(*message);
                             }
                         }
                     );
@@ -207,6 +217,7 @@ namespace behavior {
         struct State {
             std::mutex mutex;
             std::optional<Sample> sample;
+            rclcpp::Clock::SharedPtr clock;  // stamps receive_time
 
             void store(const MessageT & message, const rclcpp::Time & receive_time) {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -219,24 +230,30 @@ namespace behavior {
             std::mutex mutex;
             std::vector<std::weak_ptr<State>> states;
             bool keep_last = false;
-            std::optional<std::pair<MessageT, rclcpp::Time>> last;
+            // The last message and when it arrived (steady), for late joiners.
+            std::optional<std::pair<MessageT, std::chrono::steady_clock::time_point>> last;
 
             void add(const std::shared_ptr<State> & state) {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (keep_last && last) {
-                    state->store(last->first, last->second);
+                    const rclcpp::Time now = state->clock->now();
+                    const int64_t age_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - last->second).count();
+                    state->store(last->first, rclcpp::Time(
+                        std::max<int64_t>(0, now.nanoseconds() - std::max<int64_t>(0, age_ns)),
+                        now.get_clock_type()));
                 }
                 states.push_back(state);
             }
 
-            void deliver(const MessageT & message, const rclcpp::Time & receive_time) {
+            void deliver(const MessageT & message) {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (keep_last) {
-                    last.emplace(message, receive_time);
+                    last.emplace(message, std::chrono::steady_clock::now());
                 }
                 for (auto it = states.begin(); it != states.end();) {
                     if (auto state = it->lock()) {
-                        state->store(message, receive_time);
+                        state->store(message, state->clock->now());
                         ++it;
                     } else {
                         it = states.erase(it);

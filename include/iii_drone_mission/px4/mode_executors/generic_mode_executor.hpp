@@ -118,6 +118,10 @@ namespace px4 {
     private:
         rclcpp::Node & node_;
 
+        // The executor node's clock (ModeProvider::vehicle_clock): the board
+        // frames and PX4 land samples of canLand/canDisarm are judged on it.
+        rclcpp::Clock::SharedPtr vehicle_clock_;
+
         std::string mode_executor_name_;
 
         iii_drone::mission::MissionSpecification::SharedPtr mission_specification_;
