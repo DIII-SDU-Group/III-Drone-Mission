@@ -869,6 +869,10 @@ TEST(CustomOperationIdentity, RetiredReservationRejectsLateAcceptedCallbackWitho
     }
     gate_cv.notify_all();
     ASSERT_TRUE(waitWithoutSpinning([&] { return fixture.fly_to_position.receivedGoal(); }));
+    // The mode binds the successor when the server's accept response comes
+    // back, just after the server received the goal: wait for the binding
+    // (reading it at once raced the response on a loaded host).
+    EXPECT_TRUE(waitWithoutSpinning([&] { return fixture.mode.activeOperation() == "fly_to_position"; }));
     EXPECT_EQ(fixture.mode.activeOperation(), "fly_to_position");
     EXPECT_FALSE(fixture.hover.receivedGoal());
     fixture.fly_to_position.succeedLatest();
