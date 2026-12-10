@@ -25,7 +25,13 @@ ArmingHoldClient::ArmingHoldClient(
     node_ = std::make_shared<rclcpp::Node>(
         node_name,
         node_namespace,
-        rclcpp::NodeOptions().start_parameter_services(false).start_parameter_event_publisher(false)
+        // Not the process's global remaps: "-r __node:=mission_executor" would
+        // rename this node too (a second /mission/mission_executor node, and
+        // rcl's "Publisher already registered" warning at every start).
+        rclcpp::NodeOptions()
+            .use_global_arguments(false)
+            .start_parameter_services(false)
+            .start_parameter_event_publisher(false)
     );
     client_ = node_->create_client<SetArmingHold>(options_.hold_service);
     executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
