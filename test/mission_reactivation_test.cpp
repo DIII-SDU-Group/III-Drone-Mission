@@ -10,6 +10,7 @@
 
 #include <iii_drone_mission/behavior/trees/tree_executor.hpp>
 #include <iii_drone_mission/mission/mission_exit.hpp>
+#include <iii_drone_mission/px4/modes/mode_provider.hpp>
 #include <iii_drone_mission/px4/modes/mode_start_plan.hpp>
 #include "ros_test_isolation.hpp"
 
@@ -211,5 +212,25 @@ TEST(MissionReactivation, NewRunTreeBlackboardHasNoEntryOfTheEarlierRun) {
         EXPECT_EQ(fresh->parent(), global);
         EXPECT_FALSE(executor.stopping());
     }
+    rclcpp::shutdown();
+}
+
+// W7 precheck: a mission selection built a new ModeProvider, and each made its
+// own px4_mode node; the old node outlived its provider in the graph and rosout
+// warned "Publisher already registered for node name: px4_mode". The mission
+// executor now keeps one node and every provider registers on it.
+TEST(MissionReactivation, EveryModeProviderRegistersOnTheExecutorsOnePx4ModeNode) {
+    int argc = 0;
+    char ** argv = nullptr;
+    iii_drone_test::IsolatedInit(argc, argv);
+    rclcpp::Node::SharedPtr kept = iii_drone::px4::ModeProvider::ModeNode(nullptr);
+    ASSERT_TRUE(kept);
+    EXPECT_STREQ(kept->get_name(), "px4_mode");
+    // Later providers are handed the same node: no second px4_mode node.
+    for (int selection = 0; selection < 3; ++selection) {
+        kept = iii_drone::px4::ModeProvider::ModeNode(kept);
+        EXPECT_EQ(iii_drone::px4::ModeProvider::ModeNode(kept), kept);
+    }
+    EXPECT_EQ(kept.use_count(), 1);
     rclcpp::shutdown();
 }

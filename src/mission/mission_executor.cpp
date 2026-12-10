@@ -191,14 +191,17 @@ void MissionExecutor::Start(
 
     RCLCPP_DEBUG(node_->get_logger(), "MissionExecutor::Start(): Initializing mode provider.");
 
-    // Modes provider
+    // Modes provider, on the one px4_mode node this executor keeps for all
+    // its providers (a mission selection replaces the provider, not the node).
+    px4_mode_node_ = iii_drone::px4::ModeProvider::ModeNode(px4_mode_node_);
     mode_provider_ = std::make_shared<iii_drone::px4::ModeProvider>(
         tree_provider_,
         mission_specification_,
         node_,
         maneuver_reference_client_,
         configurator->GetConfiguration("mode_provider"),
-        lifecycle_activation_generation
+        lifecycle_activation_generation,
+        px4_mode_node_
     );
 
     RCLCPP_DEBUG(node_->get_logger(), "MissionExecutor::Start(): Initializing mode executor.");

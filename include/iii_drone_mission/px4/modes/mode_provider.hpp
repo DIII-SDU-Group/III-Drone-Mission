@@ -61,8 +61,21 @@ namespace px4 {
             rclcpp_lifecycle::LifecycleNode * node,
             iii_drone::control::maneuver::ManeuverReferenceClient::SharedPtr maneuver_reference_client,
             iii_drone::configuration::Configuration::SharedPtr parameters,
-            uint64_t lifecycle_activation_generation
+            uint64_t lifecycle_activation_generation,
+            rclcpp::Node::SharedPtr mode_node = nullptr
         );
+
+        /**
+         * The node the modes are registered on: the given one (the mission
+         * executor keeps one px4_mode node for all its providers), or a new
+         * px4_mode node when none is given.
+         *
+         * A node per provider leaked: rclcpp kept the old node's rcl handle
+         * (and so its name) alive after the provider was gone, so every
+         * mission selection added a /px4_mode node to the graph and rosout
+         * warned "Publisher already registered for node name: 'px4_mode'".
+         */
+        static rclcpp::Node::SharedPtr ModeNode(rclcpp::Node::SharedPtr given);
 
         void Register();
 

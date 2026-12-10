@@ -25,7 +25,8 @@ ModeProvider::ModeProvider(
     rclcpp_lifecycle::LifecycleNode * node,
     iii_drone::control::maneuver::ManeuverReferenceClient::SharedPtr maneuver_reference_client,
     iii_drone::configuration::Configuration::SharedPtr parameters,
-    uint64_t lifecycle_activation_generation
+    uint64_t lifecycle_activation_generation,
+    rclcpp::Node::SharedPtr mode_node
 ) : tree_provider_(tree_provider),
     mission_specification_(mission_specification),
     node_(node),
@@ -34,10 +35,7 @@ ModeProvider::ModeProvider(
 
     RCLCPP_INFO(node_->get_logger(), "ModeProvider::ModeProvider(): Initializing.");
 
-    mode_node_ = std::make_shared<rclcpp::Node>(
-        "px4_mode",
-        rclcpp::NodeOptions().use_global_arguments(false)
-    );
+    mode_node_ = ModeNode(mode_node);
 
     initializeDiagnosticProbes();
     auto set_logger_level = [this](int severity) {
@@ -83,6 +81,16 @@ ModeProvider::ModeProvider(
 
     RCLCPP_INFO(node_->get_logger(), "ModeProvider::ModeProvider(): Initialized.");
 
+}
+
+rclcpp::Node::SharedPtr ModeProvider::ModeNode(rclcpp::Node::SharedPtr given) {
+    if (given != nullptr) {
+        return given;
+    }
+    return std::make_shared<rclcpp::Node>(
+        "px4_mode",
+        rclcpp::NodeOptions().use_global_arguments(false)
+    );
 }
 
 void ModeProvider::Register() {
