@@ -98,7 +98,15 @@ ArmingHoldClient::Operation ArmingHoldClient::Acquire(
     {
         std::lock_guard<std::mutex> lock(mutex_);
         operation.owner = name + "/" + std::to_string(++sequence_);
-        wanted_[operation.owner].deadline = Clock::now() + timeout;
+        // The entry carries its reason from the start and counts as sent: the
+        // refresh thread must not send it before Hold() below does, and never
+        // without its reason (W7 precheck: the authority refused a hold of
+        // mission_executor/mission_selection/1 with an empty reason).
+        auto & wanted = wanted_[operation.owner];
+        wanted.reason = reason;
+        wanted.sent = true;
+        wanted.sent_at = Clock::now();
+        wanted.deadline = wanted.sent_at + timeout;
     }
     operation.placement = Hold(operation.owner, reason);
     if (!operation.placement.accepted) {
@@ -230,6 +238,7 @@ void ArmingHoldClient::run() {
             }
             for (auto & [owner, wanted] : wanted_) {
                 if (wanted.sent && now - wanted.sent_at < options_.refresh) continue;
+                if (wanted.reason.empty()) continue;  // not placed yet: Hold() sends it with its reason
                 wanted.sent = true;
                 wanted.sent_at = now;
                 refresh.emplace_back(owner, wanted.reason);
