@@ -46,6 +46,86 @@ std::map<std::string, std::vector<std::string>> ParseCapabilityLifecycleNodes(
     return providers;
 }
 
+std::map<std::string, std::vector<std::string>> ParseCapabilitySupervisionEntities(
+    const std::vector<std::string> & entries
+)
+{
+    std::map<std::string, std::vector<std::string>> entities;
+    for (const auto & entry : entries) {
+        const auto separator = entry.find('=');
+        if (separator == std::string::npos || separator == 0 || separator + 1 >= entry.size()) {
+            throw std::invalid_argument(
+                std::string(kCapabilitySupervisionEntitiesParameter) + " entry is not capability=entity: " + entry
+            );
+        }
+        const auto capability = entry.substr(0, separator);
+        const auto entity = entry.substr(separator + 1);
+        if (!IsKnownCapability(capability)) {
+            throw std::invalid_argument(
+                "unknown capability in " + std::string(kCapabilitySupervisionEntitiesParameter) + ": " + capability);
+        }
+        auto & listed = entities[capability];
+        if (std::find(listed.begin(), listed.end(), entity) == listed.end()) {
+            listed.push_back(entity);
+        }
+    }
+    return entities;
+}
+
+std::vector<MissingCapability> SupervisionDownCapabilities(
+    const std::vector<std::string> & required,
+    const std::map<std::string, std::vector<std::string>> & entities,
+    const SupervisionHealthSample & sample,
+    std::chrono::steady_clock::time_point now,
+    std::chrono::steady_clock::duration max_age
+)
+{
+    std::vector<MissingCapability> missing;
+    if (!sample.received || now - sample.received_at > max_age) {
+        return missing;
+    }
+    for (const auto & capability : std::set<std::string>(required.begin(), required.end())) {
+        const auto provided = entities.find(capability);
+        if (provided == entities.end()) {
+            continue;
+        }
+        std::string detail;
+        for (const auto & entity : provided->second) {
+            const auto observed = sample.entities.find(entity);
+            if (observed == sample.entities.end() || observed->second.ready) {
+                continue;
+            }
+            detail += (detail.empty() ? "supervision: " : ", ") + entity + ": " +
+                (observed->second.reason.empty() ? std::string("not ready") : observed->second.reason);
+        }
+        if (!detail.empty()) {
+            missing.push_back({capability, detail});
+        }
+    }
+    return missing;
+}
+
+std::vector<MissingCapability> MergeMissingCapabilities(
+    std::vector<MissingCapability> first,
+    const std::vector<MissingCapability> & second
+)
+{
+    for (const auto & item : second) {
+        const auto same = std::find_if(first.begin(), first.end(), [&item](const MissingCapability & existing) {
+            return existing.capability == item.capability;
+        });
+        if (same == first.end()) {
+            first.push_back(item);
+        } else {
+            same->detail += "; " + item.detail;
+        }
+    }
+    std::sort(first.begin(), first.end(), [](const MissingCapability & a, const MissingCapability & b) {
+        return a.capability < b.capability;
+    });
+    return first;
+}
+
 namespace
 {
 
@@ -277,7 +357,44 @@ void CapabilityMonitor::onAnswerFailed(const std::string & node, const std::stri
 std::vector<MissingCapability> CapabilityMonitor::Missing(const std::vector<std::string> & required) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return MissingCapabilities(required, providers_, observations_, std::chrono::steady_clock::now(), kMaxAnswerAge);
+    const auto now = std::chrono::steady_clock::now();
+    // A get_state answer lags supervision by up to a poll period plus the
+    // wrapper's own process monitor: a selection 1 s after a recovery gave up
+    // was accepted (SIM 2026-12-10). Supervision's health decides at once.
+    return MergeMissingCapabilities(
+        MissingCapabilities(required, providers_, observations_, now, kMaxAnswerAge),
+        SupervisionDownCapabilities(required, supervision_entities_, health_, now, kMaxHealthAge));
+}
+
+void CapabilityMonitor::SetSupervisionEntities(std::map<std::string, std::vector<std::string>> entities)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    supervision_entities_ = std::move(entities);
+}
+
+void CapabilityMonitor::OnSupervisionHealth(std::map<std::string, SupervisionEntityObservation> entities)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto & [capability, listed] : supervision_entities_) {
+        for (const auto & entity : listed) {
+            const auto now_entry = entities.find(entity);
+            const auto before_entry = health_.entities.find(entity);
+            const bool down_now = now_entry != entities.end() && !now_entry->second.ready;
+            const bool down_before = health_.received && before_entry != health_.entities.end() &&
+                !before_entry->second.ready;
+            if (down_now && !down_before) {
+                RCLCPP_INFO(  // log: edge down_before
+                    logger_, "capability %s: supervision reports %s down: %s",
+                    capability.c_str(), entity.c_str(), now_entry->second.reason.c_str());
+            } else if (!down_now && down_before) {
+                RCLCPP_INFO(  // log: edge down_before
+                    logger_, "capability %s: supervision reports %s ready again", capability.c_str(), entity.c_str());
+            }
+        }
+    }
+    health_.received = true;
+    health_.received_at = std::chrono::steady_clock::now();
+    health_.entities = std::move(entities);
 }
 
 CapabilityGate & CapabilityGate::Process()
