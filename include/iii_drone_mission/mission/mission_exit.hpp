@@ -213,6 +213,9 @@ namespace mission {
          */
         std::optional<uint8_t> SettlePlMapperAtMissionEnd(std::optional<bool> perched_with_latch);
 
+        /** Whether the mission's last mapper command is not a stop. */
+        bool PlMapperSettlementPending() const;
+
         /**
          * A mission mode is about to start its tree. Refused while a Mission
          * Exit of the active run is in progress (a stale activation processed

@@ -215,6 +215,12 @@ void MissionControl::RecordPlMapperCommand(uint8_t command) {
     last_pl_mapper_command_ = command;
 }
 
+bool MissionControl::PlMapperSettlementPending() const {
+    using Command = iii_drone_interfaces::msg::PLMapperCommand;
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return last_pl_mapper_command_ && *last_pl_mapper_command_ != Command::PL_MAPPER_CMD_STOP;
+}
+
 std::optional<uint8_t> MissionControl::SettlePlMapperAtMissionEnd(std::optional<bool> perched_with_latch) {
     using Command = iii_drone_interfaces::msg::PLMapperCommand;
     std::lock_guard<std::mutex> lock(state_mutex_);

@@ -3,6 +3,7 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/px4/mode_executors/generic_mode_executor.hpp>
+#include <iii_drone_mission/mission/pl_mapper_end_gate.hpp>
 #include <iii_drone_mission/mission/capabilities.hpp>
 
 #include <chrono>
@@ -114,6 +115,24 @@ GenericModeExecutor::GenericModeExecutor(
     cable_land_guard_timer_ = node_.create_wall_timer(
         std::chrono::milliseconds(100),
         [this]() { cableLandGuardTick(); }
+    );
+    custom_operation_status_sub_ = node_.create_subscription<iii_drone_interfaces::msg::CustomOperationModeStatus>(
+        "/mission/custom_operation/mode_status",
+        rclcpp::QoS(1).best_effort().transient_local(),
+        [this](const iii_drone_interfaces::msg::CustomOperationModeStatus::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(end_gate_mutex_);
+            custom_operation_status_ = *msg;
+            custom_operation_status_at_ = std::chrono::steady_clock::now();
+        }
+    );
+    maneuver_queue_sub_ = node_.create_subscription<iii_drone_interfaces::msg::ManeuverQueue>(
+        "/control/maneuver_controller/maneuver_queue",
+        10,
+        [this](const iii_drone_interfaces::msg::ManeuverQueue::SharedPtr msg) {
+            std::lock_guard<std::mutex> lock(end_gate_mutex_);
+            maneuver_queue_ = *msg;
+            maneuver_queue_at_ = std::chrono::steady_clock::now();
+        }
     );
     pl_mapper_end_timer_ = node_.create_wall_timer(
         std::chrono::milliseconds(500),
@@ -2132,9 +2151,9 @@ void GenericModeExecutor::triggerMissionExit(const MissionExitDecision & decisio
         client->ReleaseConsumerControl(reason, decision.px4_nav_state);
     };
     steps.stop_side_effects = [this]() {
-        if (const auto command = MissionControl::Process().SettlePlMapperAtMissionEnd(perchedWithConfirmedLatch())) {
-            sendPlMapperCommand(*command, "Mission Exit: stopping the PL mapper the mission started");
-        }
+        // The mission-end settlement (plMapperEndTick) stops it once nothing
+        // else owns control: an operator who takes over with a Custom
+        // Operation (a cable takeoff) keeps the held line.
     };
     steps.end_run_bookkeeping = [this, decision]() {
         is_active_ = false;
@@ -2233,7 +2252,25 @@ void GenericModeExecutor::plMapperEndTick() {
     // the executor in charge for another ~20 s until the mission-done mode
     // takes over and onDeactivate ends the run).
     auto & mission_control = MissionControl::Process();
-    if (is_active_) {
+    std::optional<std::string> refusal;
+    {
+        // A status older than 3 s is unknown: the mapper is left alone.
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(end_gate_mutex_);
+        const auto custom_operation = now - custom_operation_status_at_ <= std::chrono::seconds(3)
+            ? custom_operation_status_ : std::nullopt;
+        const auto maneuvers = now - maneuver_queue_at_ <= std::chrono::seconds(3)
+            ? maneuver_queue_ : std::nullopt;
+        refusal = iii_drone::mission::PlMapperEndGateRefusal(is_active_, custom_operation, maneuvers);
+        if (refusal && *refusal != last_end_gate_refusal_ && !is_active_ && mission_control.PlMapperSettlementPending()) {
+            RCLCPP_INFO(  // log: edge last_end_gate_refusal_
+                node_.get_logger(),
+                "GenericModeExecutor: the PL mapper the mission commanded is left alone: %s",
+                refusal->c_str());
+        }
+        last_end_gate_refusal_ = refusal.value_or("");
+    }
+    if (refusal) {
         return;
     }
     const std::optional<bool> perched = perchedWithConfirmedLatch();

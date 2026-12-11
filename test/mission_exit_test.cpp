@@ -1,3 +1,4 @@
+#include <iii_drone_mission/mission/pl_mapper_end_gate.hpp>
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -362,4 +363,67 @@ TEST(MissionExit, ObservedHandoverIsRunScopedAndRequestExitRunsTheExecutorProced
     EXPECT_EQ(iii_drone::mission::guardMissionDispatch(
         true, [&ticks]() { ++ticks; return 1; }, []() { return 0; }), 1);
     control.ResetForTest();
+}
+
+// The mission-end settlement leaves the PL mapper to whoever owns control: a
+// cable takeoff from a Custom Operation after reach-cable-simple-test needs the
+// held line until it finishes (coordinator, 2026-12-11).
+TEST(MissionExit, TheMapperIsLeftToACustomOperationOrALineManeuver) {
+    using iii_drone::mission::PlMapperEndGateRefusal;
+    using Status = iii_drone_interfaces::msg::CustomOperationModeStatus;
+    using Maneuver = iii_drone_interfaces::msg::Maneuver;
+    using Queue = iii_drone_interfaces::msg::ManeuverQueue;
+
+    Status idle;
+    idle.operation_state = Status::OPERATION_STATE_IDLE;
+    idle.control_owner = "unknown";
+    Queue no_maneuver;
+    no_maneuver.current_maneuver.maneuver_type = Maneuver::MANEUVER_TYPE_NONE;
+    no_maneuver.current_maneuver.terminated = true;
+
+    // Nothing else owns control: the settlement may run.
+    EXPECT_FALSE(PlMapperEndGateRefusal(false, idle, no_maneuver));
+    // A mission is active.
+    EXPECT_TRUE(PlMapperEndGateRefusal(true, idle, no_maneuver));
+
+    // A Custom Operation cable takeoff in progress: left to it.
+    Status takeoff = idle;
+    takeoff.operation_active = true;
+    takeoff.active_operation = "cable_takeoff";
+    takeoff.operation_state = Status::OPERATION_STATE_ACTIVE;
+    takeoff.control_owner = "custom_operation";
+    Queue cable_takeoff = no_maneuver;
+    cable_takeoff.current_maneuver.maneuver_type = Maneuver::MANEUVER_TYPE_CABLE_TAKEOFF;
+    cable_takeoff.current_maneuver.terminated = false;
+    const auto refusal = PlMapperEndGateRefusal(false, takeoff, cable_takeoff);
+    ASSERT_TRUE(refusal);
+    EXPECT_EQ(*refusal, "the Custom Operation owns control");
+    // The Custom Operation mode active but idle between operations: still its.
+    Status ready = idle;
+    ready.operation_state = Status::OPERATION_STATE_READY;
+    ready.control_owner = "custom_operation";
+    EXPECT_TRUE(PlMapperEndGateRefusal(false, ready, no_maneuver));
+    // The operation over and the mode left, the cable takeoff still finishing.
+    const auto finishing = PlMapperEndGateRefusal(false, idle, cable_takeoff);
+    ASSERT_TRUE(finishing);
+    EXPECT_EQ(*finishing, "a maneuver that uses the line is in progress");
+    // A queued line maneuver counts too; a plain hover does not.
+    Queue queued = no_maneuver;
+    Maneuver hover_on_cable;
+    hover_on_cable.maneuver_type = Maneuver::MANEUVER_TYPE_HOVER_ON_CABLE;
+    queued.scheduled_maneuvers.push_back(hover_on_cable);
+    EXPECT_TRUE(PlMapperEndGateRefusal(false, idle, queued));
+    Queue hover = no_maneuver;
+    hover.current_maneuver.maneuver_type = Maneuver::MANEUVER_TYPE_HOVER;
+    hover.current_maneuver.terminated = false;
+    EXPECT_FALSE(PlMapperEndGateRefusal(false, idle, hover));
+    // The takeoff finished: the settlement runs (and stops the mapper unless
+    // the vehicle is still perched with a latch, SettlePlMapperAtMissionEnd).
+    Queue finished = cable_takeoff;
+    finished.current_maneuver.terminated = true;
+    EXPECT_FALSE(PlMapperEndGateRefusal(false, idle, finished));
+
+    // Unknown (missing or stale) statuses: the mapper is left alone.
+    EXPECT_TRUE(PlMapperEndGateRefusal(false, std::nullopt, no_maneuver));
+    EXPECT_TRUE(PlMapperEndGateRefusal(false, idle, std::nullopt));
 }
