@@ -738,6 +738,8 @@ TEST_F(TreeSafety, ReachCableFailedLandingReleasesReturnsToStagingAndLandsAgain)
     EXPECT_EQ(Position(script, "release_decision_after_failed_cable_landing") + 1,
               Position(script, "gripper_command_open_after_failed_cable_landing"));
     EXPECT_EQ(Position(script, "gripper_command_open_after_failed_cable_landing") + 1,
+              Position(script, "wait_release_confirmed_after_failed_cable_landing"));
+    EXPECT_EQ(Position(script, "wait_release_confirmed_after_failed_cable_landing") + 1,
               Position(script, "return_to_staging_under_cable"));
     EXPECT_EQ(Position(script, "return_to_staging_under_cable") + 1, LastPosition(script, "gripper_command_close"));
     EXPECT_EQ(LastPosition(script, "verify_gripper_close_commanded") + 1, LastPosition(script, "cable_landing"));
