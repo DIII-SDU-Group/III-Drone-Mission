@@ -335,6 +335,30 @@
         "hil"
       ],
       "default_for": []
+    },
+    {
+      "id": "fault-release-confirm-timeout",
+      "specification": "mission_specification/mission_specification_fault_release_confirm_timeout.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
+    },
+    {
+      "id": "fault-open-confirm-timeout",
+      "specification": "mission_specification/mission_specification_fault_open_confirm_timeout.yaml",
+      "classification": "experimental",
+      "status": "active",
+      "profiles": [
+        "real",
+        "sim",
+        "hil"
+      ],
+      "default_for": []
     }
   ]
 }

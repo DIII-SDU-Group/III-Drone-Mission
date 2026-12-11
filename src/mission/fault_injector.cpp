@@ -25,6 +25,8 @@ const std::vector<std::pair<FaultKind, const char *>> & KindNames()
         {FaultKind::GripperCloseNotSent, "gripper_close_not_sent"},
         {FaultKind::CablePushFailed, "cable_push_failed"},
         {FaultKind::ReleaseThrustDrop, "release_thrust_drop"},
+        {FaultKind::ReleaseHoverUnconfirmed, "release_hover_unconfirmed"},
+        {FaultKind::ReleaseOpenUnconfirmed, "release_open_unconfirmed"},
     };
     return names;
 }
