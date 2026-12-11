@@ -398,3 +398,16 @@ def test_no_tree_times_a_wait_on_the_wall_clock():
                 found.append(f"{path.name}: {element.tag} {element.attrib.get('name', '')}")
     assert not found, found
 
+
+
+def test_reach_cable_leaves_the_conductor_only_after_a_confirmed_release():
+    """After the OPEN that follows a failed cable landing, the board must
+    confirm the release before the attempt counts as released (and the
+    aircraft flies back to the staging position)."""
+    for name in ("reach_cable_tree.xml", "reach_cable_tree_simple.xml"):
+        root, parents = parse(TREES / name)
+        released = [node for node in root.iter()
+                    if node.tag == "Script" and "'released'" in node.attrib.get("code", "")]
+        assert len(released) == 1, name
+        problem = preceded_only_by(released[0], parents, {"WaitCableLandingReleaseConfirmed"})
+        assert not problem, f"{name}: {problem}"

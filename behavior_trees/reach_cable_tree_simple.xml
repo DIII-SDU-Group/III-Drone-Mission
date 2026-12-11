@@ -330,6 +330,15 @@
                                         />
                                     </Decorator>
                                 </RetryUntilSuccessful>
+                                <!-- The aircraft leaves the conductor only once the board
+                                     confirms the release (fresh OPEN frames over a board
+                                     period), within /behavior/cable_landing_release_confirm_timeout_s;
+                                     otherwise Hold here: flying away from a gripper that
+                                     still reports CLOSED could drag the conductor. -->
+                                <Action
+                                    ID="WaitCableLandingReleaseConfirmed"
+                                    name="wait_release_confirmed_after_failed_cable_landing"
+                                />
                                 <Script
                                     name="released_after_failed_cable_landing"
                                     code="cable_landing_outcome := 'released'"

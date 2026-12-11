@@ -91,6 +91,7 @@ std::vector<BT::TreeNodeManifest> CustomBehaviorNodeManifests()
         Manifest<CableLandingReleaseDecisionActionNode>("CableLandingReleaseDecision"),
         Manifest<CableLandingAttemptsDecorator>("CableLandingAttempts"),
         Manifest<WaitGripperReleaseConfirmedActionNode>("WaitGripperReleaseConfirmed"),
+        Manifest<WaitGripperReleaseConfirmedActionNode>("WaitCableLandingReleaseConfirmed"),
         Manifest<VehicleDelayDecorator>("VehicleDelay"),
         Manifest<VehicleSleepActionNode>("VehicleSleep"),
         Manifest<VerifyDisarmedConditionNode>("VerifyDisarmed"),

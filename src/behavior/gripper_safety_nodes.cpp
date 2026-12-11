@@ -530,6 +530,23 @@ WaitGripperReleaseConfirmedActionNode::WaitGripperReleaseConfirmedActionNode(
     board_(*node_, "/payload/charger_gripper/gripper_status"),
     start_time_(0, 0, node_->get_clock()->get_clock_type()) {}
 
+WaitGripperReleaseConfirmedActionNode::WaitGripperReleaseConfirmedActionNode(
+    const std::string & name,
+    const NodeConfig & config,
+    rclcpp::Node::SharedPtr node,
+    iii_drone::configuration::Configuration::SharedPtr configuration
+) : WaitGripperReleaseConfirmedActionNode(name, config, std::move(node)) {
+    configuration_ = std::move(configuration);
+}
+
+double WaitGripperReleaseConfirmedActionNode::timeoutS() const {
+    // With a configuration: /behavior/cable_landing_release_confirm_timeout_s,
+    // read at use (every tick).
+    return configuration_
+        ? configuration_->GetParameter(CableLandingReleaseDecisionActionNode::kTimeoutParameter).as_double()
+        : timeout_s_;
+}
+
 PortsList WaitGripperReleaseConfirmedActionNode::providedPorts() {
     return {
         InputPort<int>("timeout_ms", 6000, "Fail when the board does not confirm the release within this time"),
@@ -544,14 +561,16 @@ NodeStatus WaitGripperReleaseConfirmedActionNode::onStart() {
     int settle_ms = 200;
     getInput("timeout_ms", timeout_ms);
     getInput("settle_ms", settle_ms);
-    if (timeout_ms <= 0 || settle_ms < 0 || settle_ms >= timeout_ms) {
+    timeout_s_ = timeout_ms / 1000.0;
+    const double timeout_s = timeoutS();
+    if (!(timeout_s > 0.0) || settle_ms < 0 || !(settle_ms / 1000.0 < timeout_s)) {
         RCLCPP_ERROR(  // log: once-per-goal (returns FAILURE)
             node_->get_logger(),
-            "WaitGripperReleaseConfirmedActionNode::onStart(): %s: need 0 <= settle_ms < timeout_ms, got %d and %d",
-            name().c_str(), settle_ms, timeout_ms);
+            "WaitGripperReleaseConfirmedActionNode::onStart(): %s: need 0 <= settle_ms < the timeout, got %d ms and "
+            "%.1f s",
+            name().c_str(), settle_ms, timeout_s);
         return NodeStatus::FAILURE;
     }
-    timeout_s_ = timeout_ms / 1000.0;
     settle_s_ = settle_ms / 1000.0;
     start_time_ = node_->get_clock()->now();
     confirmed_since_.reset();
@@ -574,12 +593,13 @@ NodeStatus WaitGripperReleaseConfirmedActionNode::onRunning() {
     } else {
         confirmed_since_.reset();
     }
-    if ((now - start_time_).seconds() > timeout_s_) {
+    const double timeout_s = timeoutS();
+    if ((now - start_time_).seconds() > timeout_s) {
         RCLCPP_ERROR(  // log: once-per-goal (returns FAILURE)
             node_->get_logger(),
             "WaitGripperReleaseConfirmedActionNode::onRunning(): %s: the board did not confirm the release "
-            "within %.1f s (%s); no take-off.",
-            name().c_str(), timeout_s_, board.Describe(now).c_str());
+            "within %.1f s (%s); the aircraft does not move away from the conductor.",
+            name().c_str(), timeout_s, board.Describe(now).c_str());
         return NodeStatus::FAILURE;
     }
     return NodeStatus::RUNNING;

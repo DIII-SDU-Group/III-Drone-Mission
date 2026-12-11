@@ -217,6 +217,14 @@ namespace behavior {
      * once with the board's state). Times are the node's clock (simulation
      * time in SIM). The take-off is then requested once, never against an
      * unconfirmed OPEN.
+     *
+     * Registered a second time as WaitCableLandingReleaseConfirmed (Reach
+     * Cable, after the OPEN that follows a failed cable landing) with a
+     * configuration: the timeout is then
+     * /behavior/cable_landing_release_confirm_timeout_s, read at every tick,
+     * and timeout_ms is ignored. The aircraft leaves the conductor (the
+     * FlyToObject back to the staging position) only after the board
+     * confirms the release.
      */
     class WaitGripperReleaseConfirmedActionNode : public BT::StatefulActionNode {
     public:
@@ -224,6 +232,12 @@ namespace behavior {
             const std::string & name,
             const BT::NodeConfig & config,
             rclcpp::Node::SharedPtr node
+        );
+        WaitGripperReleaseConfirmedActionNode(
+            const std::string & name,
+            const BT::NodeConfig & config,
+            rclcpp::Node::SharedPtr node,
+            iii_drone::configuration::Configuration::SharedPtr configuration
         );
 
         static BT::PortsList providedPorts();
@@ -235,6 +249,9 @@ namespace behavior {
     private:
         rclcpp::Node::SharedPtr node_;
         gripper_safety::GripperBoardStatusSubscription board_;
+        double timeoutS() const;
+
+        iii_drone::configuration::Configuration::SharedPtr configuration_;
         rclcpp::Time start_time_;
         std::optional<rclcpp::Time> confirmed_since_;
         double timeout_s_ = 6.0;

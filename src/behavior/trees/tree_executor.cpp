@@ -799,6 +799,11 @@ void TreeExecutor::registerNodes() {
             "WaitGripperReleaseConfirmed",
             node
         );
+        factory_.registerNodeType<WaitGripperReleaseConfirmedActionNode>(
+            "WaitCableLandingReleaseConfirmed",
+            node,
+            configurator_->GetConfiguration("cable_landing_release_decision_action_node")
+        );
         // Delay and Sleep on the vehicle's time (simulation time in SIM).
         factory_.registerNodeType<VehicleDelayDecorator>("VehicleDelay", node);
         factory_.registerNodeType<VehicleSleepActionNode>("VehicleSleep", node);
