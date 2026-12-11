@@ -174,6 +174,28 @@ private:
     }
 };
 
+/**
+ * @brief The reference frame of a Custom Operation object target
+ * (fly_to_object, hover_by_object): the drone frame by default (also for an
+ * empty value), as the mission trees use it. Only the drone frame and frames
+ * fixed to it are accepted (user decision 2026-12-11); "world" and the other
+ * fixed frames of the world tree are refused here with the reason, and Core
+ * refuses any frame its TF tree does not attach to the drone.
+ */
+inline std::string ObjectTargetReferenceFrame(const OperationArgs & args) {
+    std::string frame = args.stringValue("reference_frame_id", "drone");
+    if (frame.empty()) {
+        frame = "drone";
+    }
+    if (frame == "world" || frame == "map" || frame == "ground") {
+        throw std::runtime_error(
+            "reference_frame_id '" + frame + "' is refused: fly_to_object and hover_by_object take only the "
+            "drone frame 'drone' or a frame fixed to it (e.g. cable_gripper); target_transform is the object "
+            "relative to that frame at the target");
+    }
+    return frame;
+}
+
 }  // namespace operations
 }  // namespace mission
 }  // namespace iii_drone

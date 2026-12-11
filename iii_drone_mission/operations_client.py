@@ -241,7 +241,8 @@ class OperationsClient:
             return {
                 "target_type": int(target.get("target_type", Target.TARGET_TYPE_CABLE)),
                 "target_id": int(target["target_id"]),
-                # The drone frame by default, as the trees (was "world").
+                # The drone frame by default, as the trees (was "world"); only
+                # drone-fixed frames are accepted (the Mission node and Core refuse others).
                 "reference_frame_id": target.get("reference_frame_id") or "drone",
                 "target_transform_translation_x": float(translation.get("x", 0.0)),
                 "target_transform_translation_y": float(translation.get("y", 0.0)),
