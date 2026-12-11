@@ -354,8 +354,22 @@ NodeStatus CableLandingReleaseDecisionActionNode::onStart() {
     confirmed_since_.reset();
     last_wait_log_.reset();
 
+    // Fault injection (fault-* missions only): this decision sees neither an
+    // OPEN from the board nor PX4's own-thrust hover, so its deadline elapses
+    // (the gripper is not opened; Hold here).
+    injected_unconfirmed_ = false;
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed() && injector.Take(iii_drone::mission::FaultKind::ReleaseHoverUnconfirmed)) {
+        injected_unconfirmed_ = true;
+        RCLCPP_WARN(  // log: once-per-goal (the injected fault)
+            node_->get_logger(),
+            "FAULT INJECTION release_hover_unconfirmed: %s: ignoring the board's OPEN and PX4's own-thrust hover "
+            "until the deadline (%.1f s).",
+            name().c_str(), timeout_s);
+    }
+
     const auto board = board_.history();
-    if (board.OpenFrameFresh(start_time_)) {
+    if (!injected_unconfirmed_ && board.OpenFrameFresh(start_time_)) {
         RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
             node_->get_logger(),
             "CableLandingReleaseDecisionActionNode::onStart(): %s: the board reports OPEN (%s): the gripper holds "
@@ -374,7 +388,7 @@ NodeStatus CableLandingReleaseDecisionActionNode::onStart() {
 NodeStatus CableLandingReleaseDecisionActionNode::onRunning() {
     const rclcpp::Time now = node_->get_clock()->now();
     const auto board = board_.history();
-    if (board.OpenFrameFresh(now)) {
+    if (!injected_unconfirmed_ && board.OpenFrameFresh(now)) {
         RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
             node_->get_logger(),
             "CableLandingReleaseDecisionActionNode::onRunning(): %s: the board now reports OPEN (%s): the gripper "
@@ -391,7 +405,9 @@ NodeStatus CableLandingReleaseDecisionActionNode::onRunning() {
         return NodeStatus::FAILURE;
     }
 
-    const std::string refusal = ReleaseGuardViolation(px4_.snapshot(), now, hover_thrust_fraction_);
+    const std::string refusal = injected_unconfirmed_
+        ? std::string("FAULT INJECTION release_hover_unconfirmed: own-thrust hover not seen")
+        : ReleaseGuardViolation(px4_.snapshot(), now, hover_thrust_fraction_);
     if (refusal.empty()) {
         if (!confirmed_since_) confirmed_since_ = now;
         if ((now - *confirmed_since_).seconds() >= hold_s_) {
@@ -429,6 +445,7 @@ NodeStatus CableLandingReleaseDecisionActionNode::onRunning() {
 
 void CableLandingReleaseDecisionActionNode::onHalted() {
     confirmed_since_.reset();
+    injected_unconfirmed_ = false;
 }
 
 /*****************************************************************************/
@@ -574,13 +591,26 @@ NodeStatus WaitGripperReleaseConfirmedActionNode::onStart() {
     settle_s_ = settle_ms / 1000.0;
     start_time_ = node_->get_clock()->now();
     confirmed_since_.reset();
+
+    // Fault injection (fault-* missions only): the board's release
+    // confirmation is not seen, so the wait times out.
+    injected_unconfirmed_ = false;
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed() && injector.Take(iii_drone::mission::FaultKind::ReleaseOpenUnconfirmed)) {
+        injected_unconfirmed_ = true;
+        RCLCPP_WARN(  // log: once-per-goal (the injected fault)
+            node_->get_logger(),
+            "FAULT INJECTION release_open_unconfirmed: %s: ignoring the board's release confirmation until the "
+            "timeout (%.1f s).",
+            name().c_str(), timeout_s);
+    }
     return onRunning();
 }
 
 NodeStatus WaitGripperReleaseConfirmedActionNode::onRunning() {
     const rclcpp::Time now = node_->get_clock()->now();
     const auto board = board_.history();
-    if (board.ReleaseConfirmed(now)) {
+    if (!injected_unconfirmed_ && board.ReleaseConfirmed(now)) {
         if (!confirmed_since_) confirmed_since_ = now;
         if ((now - *confirmed_since_).seconds() >= settle_s_) {
             RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
@@ -607,6 +637,7 @@ NodeStatus WaitGripperReleaseConfirmedActionNode::onRunning() {
 
 void WaitGripperReleaseConfirmedActionNode::onHalted() {
     confirmed_since_.reset();
+    injected_unconfirmed_ = false;
 }
 
 } // namespace behavior

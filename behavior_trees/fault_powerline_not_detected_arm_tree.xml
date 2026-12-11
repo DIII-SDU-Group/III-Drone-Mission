@@ -5,8 +5,9 @@
 
          Reach Cable flies to the sensing position below the line, starts the PL
          mapper, hovers 30 s, and VerifyPowerlineDetected fails all 24 retries (1 s
-         apart): the mode fails, the executor selects Hold at the sensing position.
-         No contact.
+         apart): no cable landing attempt starts, the release decision finds the
+         board reporting OPEN and commands the gripper open (it already is), and the
+         mode fails into Hold at the sensing position. No contact.
 
          Every fault is software only, applies only in the mode it names, and
          is cleared when the run ends (completion, Hold or any other mode

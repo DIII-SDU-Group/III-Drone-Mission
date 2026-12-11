@@ -1657,3 +1657,83 @@ TEST_F(TreeSafety, CableLandingReleaseNeverConfirmedFailsAtTheConfiguredDeadline
     fixture.board.Frame(103.1, true);
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::FAILURE);
 }
+
+/*****************************************************************************/
+// Fault injection for the release exercises (fault-release-confirm-timeout,
+// fault-open-confirm-timeout): the real nodes, armed for reach_cable.
+/*****************************************************************************/
+
+namespace
+{
+
+void ArmReachCableFault(FaultKind kind)
+{
+    auto & injector = FaultInjector::Instance();
+    injector.SetPermittedMission("fault-release-confirm-timeout");
+    FaultSpec spec;
+    spec.kind = kind;
+    spec.mode = "reach_cable";
+    spec.duration_s = 60.0;
+    spec.count = 1;
+    std::string error;
+    ASSERT_TRUE(injector.Arm(spec, error)) << error;
+    injector.SetActiveMode("reach_cable");
+}
+
+}  // namespace
+
+// release_hover_unconfirmed: the decision sees neither the board's OPEN nor
+// PX4's own-thrust hover, so it fails at its deadline (the gripper is not
+// opened); the fault is spent, and the next decision is the real one.
+TEST_F(TreeSafety, InjectedReleaseHoverUnconfirmedFailsAtTheDeadline)
+{
+    ReleaseDecisionFixture fixture("release_decision_injected_test", 3.0);
+    ArmReachCableFault(FaultKind::ReleaseHoverUnconfirmed);
+    fixture.board.Frame(100.0, false);
+    fixture.Px4(100.0, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "an OPEN frame does not decide";
+    EXPECT_FALSE(FaultInjector::Instance().AnyArmed()) << "spent at the decision's start";
+    fixture.board.Frame(101.5, false);
+    fixture.Px4(101.5, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "own-thrust hover held 1.5 s is not seen";
+    fixture.board.Frame(103.1, false);
+    fixture.Px4(103.1, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::FAILURE);
+
+    fixture.board.Frame(104.0, false);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS) << "the next decision: the real OPEN";
+}
+
+// release_open_unconfirmed: the board's release confirmation is not seen,
+// so the wait fails at the configured deadline; the next wait is the real one.
+TEST_F(TreeSafety, InjectedReleaseOpenUnconfirmedTimesOut)
+{
+    ReleaseConfirmedFixture fixture("cable_landing_release_injected_test", 3.0);
+    ArmReachCableFault(FaultKind::ReleaseOpenUnconfirmed);
+    fixture.board.Frame(100.0, false);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING);
+    EXPECT_FALSE(FaultInjector::Instance().AnyArmed()) << "spent at the wait's start";
+    fixture.board.Frame(101.0, false);
+    fixture.board.Frame(102.0, false);
+    fixture.board.Set(102.5);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "confirmed OPEN frames are not seen";
+    fixture.board.Frame(103.1, false);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::FAILURE);
+
+    fixture.board.Frame(104.0, false);
+    fixture.board.Frame(105.0, false);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "the next wait: confirmed, not yet held";
+    fixture.board.Set(105.25);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::SUCCESS);
+}
+
+// Not armed for the active mode (leave_cable): the real decision.
+TEST_F(TreeSafety, ReleaseFaultsApplyOnlyInTheirMode)
+{
+    ReleaseDecisionFixture fixture("release_decision_injected_other_mode_test");
+    ArmReachCableFault(FaultKind::ReleaseHoverUnconfirmed);
+    FaultInjector::Instance().SetActiveMode("leave_cable");
+    fixture.board.Frame(100.0, false);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS);
+    EXPECT_TRUE(FaultInjector::Instance().AnyArmed());
+}

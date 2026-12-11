@@ -1,15 +1,16 @@
 # Fault-injection exercise fault-cable-landing-abort (real, sim, hil; experimental):
-# reach cable: every cable landing is reported accepted then aborted without climbing; after each the gripper opens and the next attempt starts from the staging position; after the third, Hold at the staging position.
+# reach cable: the cable landing retries run out; every landing is reported accepted then aborted without climbing; after each the gripper opens and the next attempt starts from the staging position; after the last, Hold at the staging position.
 # 
-# Every landing sends no landing goal and reports ACCEPTED then
-# ACTION_ABORTED (no contact; the first attempt flies the real approach:
-# FlyToObject and HoverByObject 1.5 m below the conductor). After each failed
-# landing the release decision finds the board reporting the gripper OPEN, so
-# the gripper is opened; the next attempt flies back to the staging position
-# (FlyToObject), closes the gripper (verified) and lands again. After the
-# third (cable_landing_max_attempts, default 3) the gripper is opened, the
-# vehicle flies back to the staging position and the mode fails into Hold
-# there.
+# The retries-exhausted exercise. Every landing sends no landing goal and
+# reports ACCEPTED then ACTION_ABORTED (no contact; the first attempt flies
+# the real approach: FlyToObject and HoverByObject 1.5 m below the
+# conductor). After each failed landing the release decision finds the board
+# reporting the gripper OPEN, so the gripper is opened and the board confirms
+# the release; the next attempt flies back to the staging position
+# (FlyToObject), closes the gripper (verified) and lands again. After the last
+# (/behavior/cable_landing_max_attempts, default 3; the fault covers up to 10,
+# the parameter's maximum) the gripper is opened, the vehicle flies back to
+# the staging position and the mode fails into Hold there.
 # 
 # The first mode arms the faults (InjectFault), holds 3 s and hands over to
 # the production modes, whose trees are byte-identical to the production

@@ -1,3 +1,14 @@
+# Cable landing test without the perch (sim; test): Reach Cable's approach
+# and cable landing attempts as in reach_cable_tree.xml (CLOSED-only latch,
+# minimum push, hold check, the release decision and retries from the
+# staging position), without the pylon overview and without PX4 Land: after
+# a successful CableLanding the tree checks the latch (VerifyGripperClosed,
+# current CLOSED run) and completes, and the aircraft keeps hovering on its
+# own thrust with the gripper latched (mission_done_select_mode: Hold at the
+# cable). End it with Open from the GUI's Payload page or with Land (PX4 Land
+# on the cable; PX4 disarms on its land detector). A failed run ends as in
+# Reach Cable: Hold at the staging position after the last attempt, or Hold
+# here when the release is not confirmed.
 # Capabilities beyond flight control (payload, perception, overview): the
 # executor refuses this mission while one of them is not active.
 required_capabilities:

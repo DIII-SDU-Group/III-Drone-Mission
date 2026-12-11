@@ -72,7 +72,7 @@ const FaultKind kAllKinds[] = {
     FaultKind::PowerlineNotDetected, FaultKind::CableYawUnsettled, FaultKind::CableLandingAborted,
     FaultKind::GripperNotClosed, FaultKind::CableTakeoffRejected, FaultKind::CurrentStateUnavailable,
     FaultKind::OperatorIntent, FaultKind::GripperCloseNotSent, FaultKind::CablePushFailed,
-    FaultKind::ReleaseThrustDrop,
+    FaultKind::ReleaseThrustDrop, FaultKind::ReleaseHoverUnconfirmed, FaultKind::ReleaseOpenUnconfirmed,
 };
 
 // The process-wide injector the production nodes consult: every test starts
