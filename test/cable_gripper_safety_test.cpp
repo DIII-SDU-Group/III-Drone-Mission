@@ -972,6 +972,24 @@ TEST_F(TreeSafety, ReachCableSimpleRetriesAndEndsAtTheStagingPosition)
     EXPECT_EQ(script.ticks["hover_on_cable"], 0);
 }
 
+// The simple variant's successful landing: no PX4 Land, the PL mapper
+// stopped (never left frozen: a frozen line follows the aircraft once the
+// operator opens and flies away, and Core then reports it on the cable
+// wherever it is), then the latched check.
+TEST_F(TreeSafety, ReachCableSimpleSuccessStopsTheMapperAndSendsNoLand)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    auto tree = SourceTree(factory, script, "behavior_trees/reach_cable_tree_simple.xml", "ReachCable");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(script.ticks["cable_landing"], 1);
+    EXPECT_EQ(script.ticks["pl_mapper_command_freeze"], 0);
+    EXPECT_EQ(script.ticks["pl_mapper_command_stop"], 1);
+    EXPECT_EQ(Position(script, "cable_landing") + 1, Position(script, "pl_mapper_command_stop"));
+    EXPECT_LT(Position(script, "pl_mapper_command_stop"), Position(script, "verify_gripper_closed"));
+    EXPECT_EQ(script.ticks["land"], 0);
+}
+
 // R1 by fault injection (fault-gripper-close-not-sent), with the real
 // GripperCommand and VerifyGripperCommanded: the close command is reported
 // sent but not sent, the charger/gripper node keeps commanding OPEN, the

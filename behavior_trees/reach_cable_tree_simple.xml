@@ -378,14 +378,21 @@
                 </Switch2>
             </Fallback>
 
+            <!-- No Land in this variant: the latch is the outcome, and the
+                 operator takes over (Open, then fly away, or Land). The PL
+                 mapper is stopped, not frozen: a frozen line stays fixed
+                 relative to the aircraft, so after the operator's Open Core
+                 would keep finding it at the gripper and report the aircraft
+                 on the cable wherever it flies (SIM 2026-12-11: a PX4 takeoff
+                 on the ground refused as 'on cable 3'). Core keeps the
+                 aircraft on the cable by the latched gripper meanwhile. -->
             <Action
                 ID="PLMapperCommand"
-                name="pl_mapper_command_freeze"
-                pl_mapper_command="3"
-                reset="false"
+                name="pl_mapper_command_stop"
+                pl_mapper_command="1"
+                reset="true"
             />
 
-            <!-- No Land in this variant: the latch is the outcome. -->
             <RetryUntilSuccessful name="gripper_closed_retry" num_attempts="30">
                 <Decorator ID="VehicleDelay" name="delay_gripper_closed" delay_msec="100">
                     <Condition

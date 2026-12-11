@@ -184,7 +184,7 @@ selection".
 `powerline-approach-experimental` (real, sim, hil, experimental; needs
 perception and overview, not payload) is the field test's P2 approach: Reach
 Cable's sequence (`powerline_approach_tree.xml`: overview route to the sensing
-position, PL mapper start, 30 s hover, live line match, cable-yaw settling
+position, PL mapper start under a hover hold (up to 30 s), live line match, cable-yaw settling
 with its perception recoveries, FlyToObject and HoverByObject to
 `/behavior/target_cable_distance` below the target conductor) without the
 gripper command and the landing; it then ends in Hold. The departure route is

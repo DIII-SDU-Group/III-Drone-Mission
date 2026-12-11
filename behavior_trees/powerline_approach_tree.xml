@@ -9,10 +9,11 @@
             position below the lines as one blended path (needs the captured
             powerline and pylon overviews; the parameter set's interpolation
             limits), turning to the cable axis on the way in.
-         2. Start the PL mapper (reset), hover 30 s, and confirm the live
-            lines match the overview (24 checks 1 s apart).
+         2. Start the PL mapper (reset) and a hover hold (up to 30 s; the
+            tree does not wait for it), and confirm the live lines match the
+            overview (up to 24 checks 1 s apart).
          3. Wait for a settled live cable yaw, with up to three perception
-            recoveries (mapper reset, 30 s hover, re-detection), and turn the
+            recoveries (mapper reset, hover hold, re-detection), and turn the
             gripper axis to it at the sensing position.
          4. FlyToObject and HoverByObject (10 s) to /behavior/target_cable_distance
             (1.5 m) below the target conductor.

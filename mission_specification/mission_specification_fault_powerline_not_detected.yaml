@@ -1,9 +1,9 @@
 # Fault-injection exercise fault-powerline-not-detected (real, sim, hil; experimental):
-# reach cable: the live line detection is withheld; after the 30 s hover and 24 detection retries the mode fails into Hold below the line.
+# reach cable: the live line detection is withheld; after 24 detection checks 1 s apart under a hover hold the mode fails into Hold below the line.
 # 
 # Reach Cable flies to the sensing position below the line, starts the PL
-# mapper, hovers 30 s, and VerifyPowerlineDetected fails all 24 retries (1 s
-# apart): no cable landing attempt starts, the release decision finds the
+# mapper and a hover hold (up to 30 s, not waited for), and VerifyPowerlineDetected
+# fails all 24 checks (1 s apart) meanwhile: no cable landing attempt starts, the release decision finds the
 # board reporting OPEN and commands the gripper open (it already is), and the
 # mode fails into Hold at the sensing position. No contact.
 # 

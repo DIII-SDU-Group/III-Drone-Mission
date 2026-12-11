@@ -1,8 +1,9 @@
 # Fault-injection exercise fault-cable-yaw-unsettled (real, sim, hil; experimental):
-# reach cable: the live cable yaw never settles; three perception recoveries (mapper reset, 30 s hover, re-detection), then Hold below the line.
+# reach cable: the live cable yaw never settles; three perception recoveries (mapper reset, hover hold, re-detection), then Hold below the line.
 # 
 # Below the line GetGripperAlignmentYaw never settles: each of the 3 tries
-# resets the PL mapper, hovers 30 s and re-detects the line; after the third
+# (5 s of yaw samples) resets the PL mapper, starts a hover hold (up to 30 s,
+# not waited for) and re-detects the line; after the third
 # the landing attempt fails before any approach (no further attempt), the
 # release decision finds the board reporting OPEN and opens the gripper, and
 # the mode fails into Hold at the sensing position. No contact.
