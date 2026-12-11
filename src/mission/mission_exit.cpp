@@ -215,12 +215,19 @@ void MissionControl::RecordPlMapperCommand(uint8_t command) {
     last_pl_mapper_command_ = command;
 }
 
-std::optional<uint8_t> MissionControl::TakePlMapperExitCommand() {
+std::optional<uint8_t> MissionControl::SettlePlMapperAtMissionEnd(std::optional<bool> perched_with_latch) {
     using Command = iii_drone_interfaces::msg::PLMapperCommand;
     std::lock_guard<std::mutex> lock(state_mutex_);
     if (!last_pl_mapper_command_ ||
         *last_pl_mapper_command_ == Command::PL_MAPPER_CMD_STOP) {
         return std::nullopt;
+    }
+    if (*last_pl_mapper_command_ == Command::PL_MAPPER_CMD_FREEZE) {
+        // Frozen lines are right only on the cable: kept while perched with a
+        // confirmed latch, undecided without a fresh awareness.
+        if (!perched_with_latch.has_value() || *perched_with_latch) {
+            return std::nullopt;
+        }
     }
     last_pl_mapper_command_ = Command::PL_MAPPER_CMD_STOP;
     return Command::PL_MAPPER_CMD_STOP;

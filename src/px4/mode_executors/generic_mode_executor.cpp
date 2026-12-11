@@ -115,6 +115,10 @@ GenericModeExecutor::GenericModeExecutor(
         std::chrono::milliseconds(100),
         [this]() { cableLandGuardTick(); }
     );
+    pl_mapper_end_timer_ = node_.create_wall_timer(
+        std::chrono::milliseconds(500),
+        [this]() { plMapperEndTick(); }
+    );
 
     // PX4's land detector for disarm decisions (canDisarm).
     land_detected_ = std::make_unique<iii_drone::behavior::LatestMessageSubscription<px4_msgs::msg::VehicleLandDetected>>(
@@ -2128,7 +2132,7 @@ void GenericModeExecutor::triggerMissionExit(const MissionExitDecision & decisio
         client->ReleaseConsumerControl(reason, decision.px4_nav_state);
     };
     steps.stop_side_effects = [this]() {
-        if (const auto command = MissionControl::Process().TakePlMapperExitCommand()) {
+        if (const auto command = MissionControl::Process().SettlePlMapperAtMissionEnd(perchedWithConfirmedLatch())) {
             sendPlMapperCommand(*command, "Mission Exit: stopping the PL mapper the mission started");
         }
     };
@@ -2214,6 +2218,30 @@ void GenericModeExecutor::completeActionGoalForMissionExit() {
 
 }
 
+std::optional<bool> GenericModeExecutor::perchedWithConfirmedLatch() const {
+    if (combined_drone_awareness_adapter_history_.empty() ||
+        std::chrono::steady_clock::now() - combined_drone_awareness_received_at_.Load() > std::chrono::seconds(2)) {
+        return std::nullopt;
+    }
+    const adapters::CombinedDroneAwarenessAdapter awareness = combined_drone_awareness_adapter_history_[0];
+    return awareness.drone_location() == adapters::DRONE_LOCATION_ON_CABLE && awareness.gripper_latched();
+}
+
+void GenericModeExecutor::plMapperEndTick() {
+    auto & mission_control = MissionControl::Process();
+    if (is_active_ || mission_control.RunActive()) {
+        return;
+    }
+    const std::optional<bool> perched = perchedWithConfirmedLatch();
+    if (const auto command = mission_control.SettlePlMapperAtMissionEnd(perched)) {
+        sendPlMapperCommand(
+            *command,
+            perched.value_or(false)
+                ? "mission ended: stopping the PL mapper the mission left running or paused"
+                : "mission ended: stopping the PL mapper the mission left behind (no confirmed latch on the cable)");
+    }
+}
+
 void GenericModeExecutor::sendPlMapperCommand(uint8_t command, const std::string & reason) {
 
     if (!pl_mapper_command_client_ || !pl_mapper_command_client_->service_is_ready()) {
@@ -2225,6 +2253,9 @@ void GenericModeExecutor::sendPlMapperCommand(uint8_t command, const std::string
         );
         return;
     }
+    // The executor's own commands are the mission's too (a start that stops
+    // the mapper, a mission-end stop): the mission-end settlement sees them.
+    MissionControl::Process().RecordPlMapperCommand(command);
     auto request = std::make_shared<iii_drone_interfaces::srv::PLMapperCommand::Request>();
     request->pl_mapper_cmd.command = command;
     request->pl_mapper_cmd.reset = true;
