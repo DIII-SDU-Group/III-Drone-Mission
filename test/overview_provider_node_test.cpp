@@ -700,7 +700,8 @@ TEST_F(OverviewProviderNodeTest, HeldMapperLinesAreRefusedAndTheMapperKeepsItsSt
     auto response = call<UpdatePowerline>(kUpdatePowerline, request);
     ASSERT_TRUE(response);
     EXPECT_FALSE(response->success);
-    EXPECT_NE(response->message.find("frozen, not measured"), std::string::npos) << response->message;
+    EXPECT_NE(response->message.find("lines are frozen"), std::string::npos) << response->message;
+    EXPECT_NE(response->message.find("not measured"), std::string::npos) << response->message;
     EXPECT_FALSE(std::filesystem::exists(file));
     EXPECT_EQ(mapper.commands(), 0);
 }
