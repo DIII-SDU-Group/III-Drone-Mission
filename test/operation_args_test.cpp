@@ -42,3 +42,18 @@ TEST(OperationArgs, MissingValuesFallBack)
   EXPECT_DOUBLE_EQ(args.nestedDouble({"target_transform", "translation", "z"}, "target_transform_translation_z", 0.0), 0.0);
   EXPECT_EQ(args.stringValue("reference_frame_id", "drone"), "drone");
 }
+
+TEST(OperationArgs, AnObjectTargetIsInTheDroneFrameAndTheWorldFrameIsRefused)
+{
+  using iii_drone::mission::operations::ObjectTargetReferenceFrame;
+  EXPECT_EQ(ObjectTargetReferenceFrame(OperationArgs(R"({"target_id": 3})")), "drone");
+  EXPECT_EQ(ObjectTargetReferenceFrame(OperationArgs(R"({"reference_frame_id": ""})")), "drone");
+  EXPECT_EQ(ObjectTargetReferenceFrame(OperationArgs(R"({"reference_frame_id": "cable_gripper"})")), "cable_gripper");
+  try {
+    ObjectTargetReferenceFrame(OperationArgs(R"({"reference_frame_id": "world"})"));
+    FAIL() << "the world frame was accepted";
+  } catch (const std::runtime_error & error) {
+    EXPECT_NE(std::string(error.what()).find("'world' is refused"), std::string::npos) << error.what();
+    EXPECT_NE(std::string(error.what()).find("only the drone frame"), std::string::npos) << error.what();
+  }
+}
