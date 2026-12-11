@@ -766,6 +766,44 @@ TEST_F(TreeSafety, ReachCableReleaseDeadlineHandsOverHereWithoutOpening)
     EXPECT_TRUE(script.disarm_forced.empty());
 }
 
+// After the OPEN the aircraft leaves the conductor only once the board
+// confirms the release (coordinator decision 2026-12-11): the wait lies
+// between the OPEN and the FlyToObject back to the staging position.
+TEST_F(TreeSafety, ReachCableLeavesTheConductorOnlyAfterTheBoardConfirmsTheRelease)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["cable_landing"] = [](int count) {
+        return count == 1 ? BT::NodeStatus::FAILURE : BT::NodeStatus::SUCCESS;
+    };
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(Position(script, "gripper_command_open_after_failed_cable_landing") + 1,
+              Position(script, "wait_release_confirmed_after_failed_cable_landing"));
+    EXPECT_EQ(Position(script, "wait_release_confirmed_after_failed_cable_landing") + 1,
+              Position(script, "return_to_staging_under_cable"));
+}
+
+// The release is not confirmed in time: no FlyToObject, no further attempt,
+// Hold here; on the first attempt and on the last (no flight to staging).
+TEST_F(TreeSafety, ReachCableUnconfirmedReleaseHandsOverHere)
+{
+    for (const int failing_wait : {1, 3}) {
+        BT::BehaviorTreeFactory factory;
+        NodeScript script;
+        script.outcome["cable_landing"] = Fails;
+        script.outcome["wait_release_confirmed_after_failed_cable_landing"] = [failing_wait](int count) {
+            return count == failing_wait ? BT::NodeStatus::FAILURE : BT::NodeStatus::SUCCESS;
+        };
+        auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+        EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+        EXPECT_EQ(script.ticks["cable_landing"], failing_wait) << failing_wait;
+        EXPECT_EQ(script.ticks["return_to_staging_under_cable"], failing_wait - 1) << failing_wait;
+        EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 0) << failing_wait;
+        EXPECT_EQ(script.ticks["log_hand_over_without_release"], 1) << failing_wait;
+    }
+}
+
 // A refused or failed OPEN after the release decision: as the deadline.
 TEST_F(TreeSafety, ReachCableFailedOpenAfterAFailedLandingHandsOverHere)
 {
@@ -1562,4 +1600,58 @@ TEST_F(TreeSafety, ReleaseDecisionWithoutAFreshFrameWaitsLikeClosed)
     EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING);
     fixture.Px4(101.1, false, 0.5);
     EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS) << "own-thrust hover held 1 s";
+}
+
+// WaitCableLandingReleaseConfirmed, the real node with the configured
+// timeout (/behavior/cable_landing_release_confirm_timeout_s, read at every
+// tick): confirmed by fresh OPEN frames over a board period held 200 ms;
+// a board that keeps reporting CLOSED fails at the deadline.
+namespace
+{
+
+struct ReleaseConfirmedFixture
+{
+    explicit ReleaseConfirmedFixture(const std::string & name, double timeout_s)
+    : node(std::make_shared<rclcpp::Node>(name)),
+      board(node),
+      timeout(timeout_s),
+      wait("wait_release_confirmed_after_failed_cable_landing", BT::NodeConfig(), node,
+           TestConfiguration(
+               "cable_landing_release_decision_action_node",
+               [this](const std::string & parameter) { return rclcpp::Parameter(parameter, timeout); },
+               {{iii_drone::behavior::CableLandingReleaseDecisionActionNode::kTimeoutParameter,
+                 rclcpp::ParameterType::PARAMETER_DOUBLE}})) {}
+
+    rclcpp::Node::SharedPtr node;
+    BoardClock board;
+    double timeout;
+    iii_drone::behavior::WaitGripperReleaseConfirmedActionNode wait;
+};
+
+}  // namespace
+
+TEST_F(TreeSafety, CableLandingReleaseConfirmedByFreshOpenFrames)
+{
+    ReleaseConfirmedFixture fixture("cable_landing_release_confirmed_test", 5.0);
+    fixture.board.Frame(100.0, true);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "CLOSED";
+    fixture.board.Frame(101.0, false);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "one OPEN frame";
+    fixture.board.Frame(102.0, false);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "confirmed, not yet held";
+    fixture.board.Set(102.25);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::SUCCESS);
+}
+
+TEST_F(TreeSafety, CableLandingReleaseNeverConfirmedFailsAtTheConfiguredDeadline)
+{
+    ReleaseConfirmedFixture fixture("cable_landing_release_never_confirmed_test", 3.0);
+    fixture.board.Frame(100.0, true);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING);
+    fixture.board.Frame(101.0, true);
+    fixture.board.Frame(102.0, true);
+    fixture.board.Frame(102.9, true);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "the configured 3 s, not timeout_ms";
+    fixture.board.Frame(103.1, true);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::FAILURE);
 }
