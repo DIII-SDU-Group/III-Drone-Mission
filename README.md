@@ -348,3 +348,7 @@ colcon test-result --verbose
 - keep parsing and validation close to `mission_specification.cpp`
 - prefer explicit defaults for optional mission fields
 - add tests for every new mission-file field, because malformed mission config is expensive to debug at runtime
+
+## License
+
+MIT, see [LICENSE](LICENSE).
