@@ -1349,7 +1349,11 @@ private:
         iii_drone_interfaces::msg::Target target;
         target.target_type = static_cast<uint8_t>(args.intValue("target_type", iii_drone_interfaces::msg::Target::TARGET_TYPE_CABLE));
         target.target_id = args.intValue("target_id", 0);
-        target.reference_frame_id = args.stringValue("reference_frame_id", "world");
+        // The drone frame by default, as the trees' TargetProvider makes it:
+        // target_transform is the object relative to the drone at the target.
+        // (Until 2026-12-11 the default was "world", which Core composed with
+        // the drone's moving pose.) "/tf/drone_frame_id" is the constant "drone".
+        target.reference_frame_id = args.stringValue("reference_frame_id", "drone");
         target.target_transform.translation.x = args.nestedDouble({"target_transform", "translation", "x"}, "target_transform_translation_x", 0.0);
         target.target_transform.translation.y = args.nestedDouble({"target_transform", "translation", "y"}, "target_transform_translation_y", 0.0);
         target.target_transform.translation.z = args.nestedDouble({"target_transform", "translation", "z"}, "target_transform_translation_z", 0.0);
