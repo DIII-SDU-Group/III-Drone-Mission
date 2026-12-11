@@ -296,6 +296,16 @@ namespace px4 {
         CableLandEvidence cableLandEvidence();
         void cableLandGuardTick();
 
+        // N65 (2026-12-11): a mission end leaves no PL mapper the mission
+        // commanded running, paused or frozen, except frozen while the
+        // vehicle is perched with a confirmed latch (then stopped once it is
+        // no longer). Runs whenever no mission is active.
+        rclcpp::TimerBase::SharedPtr pl_mapper_end_timer_;
+        void plMapperEndTick();
+        // Fresh awareness (at most 2 s old): on the cable with a confirmed
+        // latch. No value without fresh awareness.
+        std::optional<bool> perchedWithConfirmedLatch() const;
+
     };
 
 } // namespace px4

@@ -199,10 +199,19 @@ namespace mission {
         void RecordPlMapperCommand(uint8_t command);
 
         /**
-         * The command that returns the PL mapper to the state a completed
-         * Leave Cable leaves it in, if the mission left it otherwise.
+         * The command a mission end (completion, mode failure, Mission Exit,
+         * deactivation) must send to the PL mapper the mission commanded: STOP
+         * (Idle) unless the mission left it stopped, or left it frozen while
+         * the vehicle is perched with a confirmed latch (perched_with_latch
+         * true: kept; the next call after the vehicle leaves the cable stops
+         * it). No value for perched_with_latch (stale awareness): no decision
+         * yet for a frozen mapper. A returned STOP is recorded as sent.
+         *
+         * 2026-12-11 (N65): missions stopped the mapper only on a Mission
+         * Exit; a frozen mapper outlived a completed or failed mission, and
+         * Core counted its drone-fixed line as "on cable" on the ground.
          */
-        std::optional<uint8_t> TakePlMapperExitCommand();
+        std::optional<uint8_t> SettlePlMapperAtMissionEnd(std::optional<bool> perched_with_latch);
 
         /**
          * A mission mode is about to start its tree. Refused while a Mission

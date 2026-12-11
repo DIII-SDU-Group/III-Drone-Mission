@@ -279,16 +279,38 @@ TEST(MissionExit, ModeCompletionIsIgnoredAfterExitAndDeactivationIsDeferred) {
 TEST(MissionExit, PlMapperIsStoppedOnlyWhenTheMissionLeftItRunning) {
     using Command = iii_drone_interfaces::msg::PLMapperCommand;
     MissionControl control;
-    EXPECT_FALSE(control.TakePlMapperExitCommand());
+    EXPECT_FALSE(control.SettlePlMapperAtMissionEnd(false));
     control.RecordPlMapperCommand(Command::PL_MAPPER_CMD_START);
-    ASSERT_TRUE(control.TakePlMapperExitCommand());
-    EXPECT_FALSE(control.TakePlMapperExitCommand());
+    ASSERT_TRUE(control.SettlePlMapperAtMissionEnd(false));
+    EXPECT_FALSE(control.SettlePlMapperAtMissionEnd(false));
+    control.RecordPlMapperCommand(Command::PL_MAPPER_CMD_PAUSE);
+    ASSERT_TRUE(control.SettlePlMapperAtMissionEnd(true));  // a paused mapper is stopped, perched or not
+    control.RecordPlMapperCommand(Command::PL_MAPPER_CMD_STOP);
+    EXPECT_FALSE(control.SettlePlMapperAtMissionEnd(false));
+}
+
+// N65 (2026-12-11): a frozen mapper outlived a completed reach-cable mission;
+// Core then reported "on cable" on the ground. A mission end leaves it frozen
+// only while the vehicle is perched with a confirmed latch, and stops it once
+// the vehicle is no longer perched.
+TEST(MissionExit, AFrozenPlMapperIsKeptOnlyWhilePerchedWithALatch) {
+    using Command = iii_drone_interfaces::msg::PLMapperCommand;
+    MissionControl control;
     control.RecordPlMapperCommand(Command::PL_MAPPER_CMD_FREEZE);
-    const auto command = control.TakePlMapperExitCommand();
+    // Perched with a confirmed latch: kept, as often as it is asked.
+    EXPECT_FALSE(control.SettlePlMapperAtMissionEnd(true));
+    EXPECT_FALSE(control.SettlePlMapperAtMissionEnd(true));
+    // No fresh awareness: no decision yet.
+    EXPECT_FALSE(control.SettlePlMapperAtMissionEnd(std::nullopt));
+    // Off the cable (landed, latch gone): stopped once.
+    const auto command = control.SettlePlMapperAtMissionEnd(false);
     ASSERT_TRUE(command);
     EXPECT_EQ(*command, Command::PL_MAPPER_CMD_STOP);
-    control.RecordPlMapperCommand(Command::PL_MAPPER_CMD_STOP);
-    EXPECT_FALSE(control.TakePlMapperExitCommand());
+    EXPECT_FALSE(control.SettlePlMapperAtMissionEnd(false));
+
+    // Frozen and not perched at the end (a failed landing): stopped at once.
+    control.RecordPlMapperCommand(Command::PL_MAPPER_CMD_FREEZE);
+    ASSERT_TRUE(control.SettlePlMapperAtMissionEnd(false));
 }
 
 TEST(MissionExit, OperatorExitsAreQuietAndFailsafeIsNot) {
