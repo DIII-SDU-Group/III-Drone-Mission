@@ -169,6 +169,9 @@ namespace behavior {
         std::optional<rclcpp::Time> last_wait_log_;
         double hold_s_ = 1.0;
         double hover_thrust_fraction_ = gripper_safety::kReleaseHoverThrustFraction;
+        // Fault injection (release_hover_unconfirmed, fault-* missions only):
+        // this decision sees no OPEN and no own-thrust hover until its deadline.
+        bool injected_unconfirmed_ = false;
     };
 
     /**
@@ -256,6 +259,9 @@ namespace behavior {
         std::optional<rclcpp::Time> confirmed_since_;
         double timeout_s_ = 6.0;
         double settle_s_ = 0.2;
+        // Fault injection (release_open_unconfirmed, fault-* missions only):
+        // this wait does not see the board's release confirmation.
+        bool injected_unconfirmed_ = false;
     };
 
     /**

@@ -46,6 +46,8 @@ const std::map<std::string, std::string> kFaultMissions = {
     {"fault-gripper-close-not-sent", "reach-charge-leave-experimental"},
     {"fault-cable-push-failed", "reach-charge-leave-experimental"},
     {"fault-release-thrust-drop", "reach-charge-leave-experimental"},
+    {"fault-release-confirm-timeout", "reach-charge-leave-experimental"},
+    {"fault-open-confirm-timeout", "reach-charge-leave-experimental"},
 };
 
 // The faults each exercise arms: fault kind @ mode.
@@ -65,6 +67,8 @@ const std::map<std::string, std::multiset<std::string>> kArmedFaults = {
     {"fault-gripper-close-not-sent", {"gripper_close_not_sent@reach_cable"}},
     {"fault-cable-push-failed", {"operator_intent@cable_charging", "cable_push_failed@leave_cable"}},
     {"fault-release-thrust-drop", {"operator_intent@cable_charging", "release_thrust_drop@leave_cable"}},
+    {"fault-release-confirm-timeout", {"cable_landing_aborted@reach_cable", "release_hover_unconfirmed@reach_cable"}},
+    {"fault-open-confirm-timeout", {"cable_landing_aborted@reach_cable", "release_open_unconfirmed@reach_cable"}},
 };
 
 const std::vector<std::string> kNewMissions = {
@@ -73,6 +77,8 @@ const std::vector<std::string> kNewMissions = {
     "fault-cable-yaw-unsettled", "fault-cable-landing-abort", "fault-cable-takeoff-retry",
     "fault-gripper-close-not-sent", "fault-cable-push-failed", "fault-release-thrust-drop",
     "powerline-approach-experimental", "field-endurance-hover",
+    // Cable landing rework (2026-12-11): the release deadline and the OPEN confirmation.
+    "fault-release-confirm-timeout", "fault-open-confirm-timeout",
 };
 
 mission::MissionSpecification Specification(
@@ -108,6 +114,7 @@ struct InjectRecord
     std::string fault;
     std::string mode;
     double duration_s = 0.0;
+    int count = 0;
 };
 
 class RecordingInject : public BT::SyncActionNode
@@ -124,6 +131,7 @@ public:
         record.fault = getInput<std::string>("fault").value();
         record.mode = getInput<std::string>("mode").value();
         record.duration_s = getInput<double>("duration_s").value();
+        record.count = getInput<int>("count").value_or(0);
         records_->push_back(record);
         return BT::NodeStatus::SUCCESS;
     }
@@ -279,6 +287,39 @@ TEST(FieldTestMissions, EachExerciseArmsItsBoundedFaultsForLaterModes)
             EXPECT_NO_THROW(exercise.GetMissionSpecificationEntry(record.mode)) << record.mode;
         }
         EXPECT_EQ(armed, kArmedFaults.at(id));
+    }
+}
+
+// The retries-exhausted exercise aborts every attempt, whatever
+// /behavior/cable_landing_max_attempts says (its maximum is 10); the two
+// release exercises abort only the first landing, so they end after one
+// attempt in the branch they exist for.
+TEST(FieldTestMissions, LandingAbortsCoverTheAttemptsEachExerciseNeeds)
+{
+    const auto catalog = mission::MissionCatalog::LoadInstalled();
+    const std::map<std::string, int> expected = {
+        {"fault-cable-landing-abort", 10},
+        {"fault-release-confirm-timeout", 1},
+        {"fault-open-confirm-timeout", 1},
+    };
+    for (const auto & [id, count] : expected) {
+        SCOPED_TRACE(id);
+        std::vector<InjectRecord> records;
+        BT::BehaviorTreeFactory factory;
+        RegisterArmNodes(factory, &records);
+        auto tree = factory.createTreeFromFile(
+            Specification(catalog, id).GetMissionSpecificationEntry("fault_arm").behavior_tree_xml_file);
+        EXPECT_EQ(tree.tickWhileRunning(), BT::NodeStatus::SUCCESS);
+        bool found = false;
+        for (const auto & record : records) {
+            if (record.fault == "cable_landing_aborted") {
+                found = true;
+                EXPECT_EQ(record.count, count);
+            } else if (record.fault.rfind("release_", 0) == 0) {
+                EXPECT_EQ(record.count, 1) << record.fault;
+            }
+        }
+        EXPECT_TRUE(found);
     }
 }
 

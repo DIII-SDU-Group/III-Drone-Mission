@@ -22,11 +22,13 @@
             />
 
             <!-- Arm only while the gripper holds the conductor: a confirmed
-                 latch (consecutive CLOSED frames at 1 Hz over the minimum
-                 duration, with the charger's power). A latch confirmed since the
-                 landing and held since (no OPEN frame, no silent board) is
-                 reused (reuse_confirmed_latch); otherwise the count starts
-                 with this tree, so up to 8 s. -->
+                 latch from the board's CLOSED flag only (the first fresh
+                 CLOSED frame, or with
+                 /control/maneuver_controller/cable_latch_use_closed_window the
+                 CLOSED window; no charging evidence). A latch confirmed since
+                 the landing and held since (no OPEN frame, no silent board) is
+                 reused (reuse_confirmed_latch); otherwise the latch is judged
+                 from the frames this tree sees, for up to 8 s. -->
             <RetryUntilSuccessful name="verify_gripper_latched_before_arming_retry" num_attempts="80">
                 <Decorator ID="VehicleDelay" name="delay_verify_gripper_latched_before_arming" delay_msec="100">
                     <Condition

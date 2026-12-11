@@ -11,7 +11,8 @@
 // aborted cable landing, a gripper that does not report CLOSED, a rejected
 // cable take-off, a missing vehicle state, an operator intent, a gripper close
 // command that is not sent, a failed release push, a thrust drop after the
-// gripper opened).
+// gripper opened, a release decision or a release confirmation after a failed
+// cable landing that never comes).
 //
 // Opt-in and bounded:
 // - only a mission whose catalog ID starts with "fault-" may arm a fault
@@ -61,6 +62,13 @@ namespace mission {
         // the post-release guard sees PX4's thrust drop before CableTakeoff
         // is accepted.
         ReleaseThrustDrop,
+        // Cable landing rework (2026-12-11): after a failed cable landing the
+        // release decision sees neither an OPEN from the board nor PX4's
+        // own-thrust hover, so its deadline elapses (no OPEN, Hold here);
+        ReleaseHoverUnconfirmed,
+        // the board's release confirmation after an OPEN is not seen, so the
+        // wait for it times out (the aircraft does not leave the conductor).
+        ReleaseOpenUnconfirmed,
     };
 
     /// The InjectFault port name of a kind (e.g. "battery_voltage_low").

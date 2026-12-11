@@ -215,14 +215,16 @@ that input had failed:
 | `charger_status_missing` | CableChargingMonitor | no charger status |
 | `powerline_not_detected` | VerifyPowerlineDetected | the line is not detected |
 | `cable_yaw_unsettled` | GetGripperAlignmentYaw | the live cable yaw does not settle |
-| `cable_landing_aborted` | CableLanding | no goal sent; reports `ACCEPTED`, then `ACTION_ABORTED` |
-| `gripper_not_closed` | VerifyGripperClosed | not CLOSED (Core's on-cable awareness still reads the real status) |
+| `cable_landing_aborted` | CableLanding | no goal sent; reports `ACCEPTED`, then `ACTION_ABORTED` (`fault-cable-landing-abort`: every attempt, the retries run out, Hold at the staging position) |
+| `gripper_not_closed` | VerifyGripperClosed | not CLOSED (Core's on-cable awareness still reads the real status); no exercise arms it since the cable landing rework |
 | `cable_takeoff_rejected` | CableTakeoff | no goal sent; reports `GOAL_REJECTED_BY_SERVER` |
 | `current_state_unavailable` | StoreCurrentState | no vehicle state |
 | `operator_intent` | ApplyPendingIntentUpdates | sets `intent_flag` like a ground intent |
 | `gripper_close_not_sent` | GripperCommand (close) | no close command sent; reported sent (`fault-gripper-close-not-sent`: the close verification refuses the landing) |
 | `cable_push_failed` | CableReleaseGate | the release gate fails (`fault-cable-push-failed`: gripper stays closed, PX4 Land on the cable) |
 | `release_thrust_drop` | GuardCableRelease | PX4's thrust reported below the release fraction after the open (`fault-release-thrust-drop`: re-close, Hold) |
+| `release_hover_unconfirmed` | CableLandingReleaseDecision | neither the board's OPEN nor PX4's own-thrust hover is seen, so the decision's deadline elapses (`fault-release-confirm-timeout`: the gripper is not opened, no further attempt, Hold here) |
+| `release_open_unconfirmed` | WaitGripperReleaseConfirmed, WaitCableLandingReleaseConfirmed | the board's release confirmation is not seen, so the wait times out (`fault-open-confirm-timeout`: no return to the staging position, no further attempt, Hold here) |
 
 Opt-in and bounded:
 
@@ -242,6 +244,12 @@ Opt-in and bounded:
   missions behave as before.
 
 Faults never touch PX4, attitude control, arming or a safety check. The
+board-level latch faults (a false CLOSED flicker, a held latch that fails
+the hold check) cannot be injected on the aircraft: the simulated board fakes
+them in SIM (`fault_false_latch` of `/payload/charger_gripper/sim_board`, the
+W9 items of the SIM regression); the workspace's mission documentation
+(`docs/mission-and-behavior-layer.md`, section 5.4) maps every Reach Cable
+failure branch to the exercise that covers it. The
 missions, their faults and pass criteria are in the field test plan
 (`docs/field-test-2026-12-04.md`, fault-injection catalogue, in the
 workspace).

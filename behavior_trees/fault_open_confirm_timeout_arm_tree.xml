@@ -1,0 +1,29 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultOpenConfirmTimeoutArm">
+    <!-- Fault Open Unconfirmed (mission fault-open-confirm-timeout, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to reach_cable, which runs the production tree unchanged.
+
+         The OPEN-confirmation exercise (cable landing rework). Reach Cable flies
+         the real approach (FlyToObject and HoverByObject 1.5 m below the
+         conductor), closes the gripper (verified), and the first landing reports
+         ACCEPTED then ACTION_ABORTED without a landing goal (no contact). The
+         release decision finds the board reporting OPEN and the gripper is
+         commanded OPEN, but the board's release confirmation is not seen
+         (injected): when /behavior/cable_landing_release_confirm_timeout_s (5 s)
+         elapses the aircraft does not leave (no FlyToObject back to the staging
+         position), no further attempt is made, and the mode fails into Hold where
+         the aircraft is, the gripper commanded OPEN. End it with Land or fly away.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultOpenConfirmTimeoutArm">
+        <Sequence name="fault_open_confirm_timeout_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Open Unconfirmed: arming the fault-injection exercise fault-open-confirm-timeout" log_level="2"/>
+            <InjectFault name="abort_first_cable_landing" fault="cable_landing_aborted" mode="reach_cable" duration_s="900" count="1"/>
+            <InjectFault name="release_open_unconfirmed" fault="release_open_unconfirmed" mode="reach_cable" duration_s="900" count="1"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>
