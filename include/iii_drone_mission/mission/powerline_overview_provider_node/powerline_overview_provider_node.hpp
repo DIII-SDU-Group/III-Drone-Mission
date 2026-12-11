@@ -36,7 +36,6 @@
 /*****************************************************************************/
 // III-Drone-Interfaces:
 
-#include <iii_drone_interfaces/srv/pl_mapper_command.hpp>
 
 #include <iii_drone_interfaces/msg/local_frame_origin.hpp>
 #include <iii_drone_interfaces/msg/powerline.hpp>
@@ -111,9 +110,6 @@ namespace powerline_overview_provider_node {
         );
 
     private:
-        rclcpp::Client<iii_drone_interfaces::srv::PLMapperCommand>::SharedPtr pl_mapper_command_client_;
-
-        rclcpp::CallbackGroup::SharedPtr cb_group_1_;
         // The capture waits for stable mapper samples for up to its timeout:
         // in its own group, Get, Clear and the status keep answering.
         rclcpp::CallbackGroup::SharedPtr capture_cb_group_;

@@ -106,7 +106,6 @@ PowerlineOverviewProviderNode::PowerlineOverviewProviderNode(
 
 	}
 
-    cb_group_1_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     capture_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
     stored_powerline_points_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
@@ -323,12 +322,6 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
         return ret;
     }
 
-    pl_mapper_command_client_ = create_client<iii_drone_interfaces::srv::PLMapperCommand>(
-        "/perception/pl_mapper/pl_mapper_command",
-        rclcpp::ServicesQoS(),
-        cb_group_1_
-    );
-
     sensor_callback_group_ = create_callback_group(
         rclcpp::CallbackGroupType::MutuallyExclusive, false);
     auto sub_options = rclcpp::SubscriptionOptions();
@@ -457,7 +450,6 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Powerl
         return ret;
     }
 
-    pl_mapper_command_client_.reset();
     stopSensorIngress();
     powerline_sub_.reset();
     vehicle_local_position_sub_.reset();
@@ -624,24 +616,9 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
     }
     const auto start_frame = px4_frame_.frameIdentity();
 
-    if (!pl_mapper_command_client_->wait_for_service(std::chrono::seconds(1)))
-    {
-        reject("the PL mapper command service is not available");
-        return;
-    }
-
-    auto plm_cmd_req = std::make_shared<iii_drone_interfaces::srv::PLMapperCommand::Request>();
-
-    plm_cmd_req->pl_mapper_cmd.command = plm_cmd_req->pl_mapper_cmd.PL_MAPPER_CMD_START;
-    plm_cmd_req->pl_mapper_cmd.reset = false;
-
-    auto future = pl_mapper_command_client_->async_send_request(plm_cmd_req);
-
-    if (future.wait_for(std::chrono::seconds(1)) != std::future_status::ready)
-    {
-        reject("the PL mapper did not answer the start command");
-        return;
-    }
+    // Storing the overview only stores it: the PL mapper keeps its state
+    // (user decision 2026-12-11). The capture takes the mapper's measured
+    // lines; the operator, the MCP or a mission starts the mapper before.
 
     rclcpp::Time start_time = rclcpp::Clock().now();
 
@@ -653,7 +630,8 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
     const int64_t request_start_cached_stamp_ns =
         rclcpp::Time(latest_powerline_.Load().stamp).nanoseconds();
     int64_t latest_evaluated_stamp_ns = -1;
-    std::string last_wait_reason = "no fresh powerline sample received";
+    std::string last_wait_reason =
+        "no fresh powerline sample received (is the PL mapper running? Storing the overview does not start it)";
     // Why the samples of this capture were not stored (reported at the timeout).
     std::size_t samples = 0;
     std::size_t too_few_lines = 0;
@@ -671,7 +649,8 @@ void PowerlineOverviewProviderNode::updatePowerlineOverviewCallback(
         const int64_t latest_stamp_ns = rclcpp::Time(latest_pl.stamp).nanoseconds();
 
         if (latest_stamp_ns <= request_start_cached_stamp_ns) {
-            last_wait_reason = "waiting for fresh powerline sample";
+            last_wait_reason =
+                "no fresh powerline sample received (is the PL mapper running? Storing the overview does not start it)";
             rate.sleep();
             continue;
         }
