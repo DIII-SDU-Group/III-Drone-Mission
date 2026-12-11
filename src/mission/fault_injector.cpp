@@ -18,7 +18,6 @@ const std::vector<std::pair<FaultKind, const char *>> & KindNames()
         {FaultKind::PowerlineNotDetected, "powerline_not_detected"},
         {FaultKind::CableYawUnsettled, "cable_yaw_unsettled"},
         {FaultKind::CableLandingAborted, "cable_landing_aborted"},
-        {FaultKind::GripperNotClosed, "gripper_not_closed"},
         {FaultKind::CableTakeoffRejected, "cable_takeoff_rejected"},
         {FaultKind::CurrentStateUnavailable, "current_state_unavailable"},
         {FaultKind::OperatorIntent, "operator_intent"},

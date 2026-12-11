@@ -4,9 +4,9 @@
 # Reach Cable lands, Cable Charging leaves on the injected Leave after 20 s,
 # Leave Cable arms and pushes; the release gate reports the push failed
 # (injected). The gripper stays closed (CLOSE re-sent), a fresh latched CLOSED
-# is verified, PX4 Land takes over on the cable and PX4 disarms on its land
-# detector (or the mission sends a disarm PX4 accepts only when landed; never
-# forced). Leave Cable fails; the vehicle stays disarmed on the cable.
+# is verified, PX4 Land takes over on the cable and only PX4 disarms, on its
+# land detector (the mission sends no disarm and waits for it). Leave Cable
+# fails; the vehicle stays disarmed on the cable.
 # 
 # The first mode arms the faults (InjectFault), holds 3 s and hands over to
 # the production modes, whose trees are byte-identical to the production

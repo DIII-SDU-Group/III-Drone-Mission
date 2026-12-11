@@ -1131,7 +1131,8 @@ TEST_F(TreeSafety, LeaveCableNeverArmsAnAttemptWhoseLatchIsLost)
 }
 
 // Failed push / closed gate: the gripper stays closed, PX4 Land on the
-// cable, at most a non-forced disarm with the gripper latched.
+// cable, and only PX4's land detector disarms: the tree waits for it
+// without a deadline and never sends a disarm.
 TEST_F(TreeSafety, LeaveCableFailedPushStaysClosedAndLandsOnTheCable)
 {
     for (const std::string failing : {"pre_release_push", "release_gate_before_gripper_open", "gripper_command_open"}) {
@@ -1139,19 +1140,24 @@ TEST_F(TreeSafety, LeaveCableFailedPushStaysClosedAndLandsOnTheCable)
         BT::BehaviorTreeFactory factory;
         NodeScript script;
         script.outcome[failing] = Fails;
-        script.outcome["verify_disarmed_after_failed_release"] = Fails;
+        // PX4 has not disarmed for a long while (no deadline), then does.
+        script.outcome["verify_disarmed_after_failed_release"] = [](int count) {
+            return count > 300 ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+        };
         auto tree = ProductionTree(factory, script, "leave_cable", "LeaveCable");
         EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
         EXPECT_EQ(script.ticks["gripper_command_keep_closed_after_failed_release"], 1);
         EXPECT_EQ(script.ticks["land_on_cable_after_failed_release"], 1);
+        EXPECT_EQ(script.ticks["verify_disarmed_after_failed_release"], 301);
         EXPECT_EQ(script.ticks["cable_takeoff"], 0);
-        ASSERT_FALSE(script.disarm_forced.empty());
-        for (const bool forced : script.disarm_forced) {
-            EXPECT_FALSE(forced);
-        }
+        EXPECT_TRUE(script.disarm_forced.empty()) << "the mission never sends a disarm";
+        EXPECT_EQ(script.ticks["disarm_on_cable_after_failed_release"], 0);
         EXPECT_EQ(
             Position(script, "verify_gripper_latched_before_land_after_failed_release") + 1,
             Position(script, "land_on_cable_after_failed_release"));
+        EXPECT_EQ(
+            Position(script, "land_on_cable_after_failed_release") + 1,
+            Position(script, "verify_disarmed_after_failed_release"));
         if (failing != "gripper_command_open") {
             EXPECT_EQ(script.ticks["gripper_command_open"], 0);
         }

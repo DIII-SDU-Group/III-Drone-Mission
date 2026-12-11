@@ -74,7 +74,7 @@
                  thrust and past its post-takeoff lockdown and spool-up, for
                  1 s without interruption. Otherwise (or if the open is
                  refused) the gripper stays closed and the vehicle lands on the
-                 cable under PX4 Land; it is never force-disarmed. -->
+                 cable under PX4 Land; only PX4 disarms it. -->
             <Fallback name="push_and_release_or_stay_on_cable">
                 <Sequence name="push_gate_and_open_sequence">
                     <!-- The push keeps its reference after it is established
@@ -222,15 +222,15 @@
      <!-- The push or the release was not established, or the open was
           refused: the gripper stays closed (re-sent; CLOSE is never refused).
           With a fresh latched CLOSED the vehicle lands on the cable under PX4
-          Land and is disarmed by PX4's land detector (or a disarm PX4 accepts
-          only when landed). Not latched: no Land and no disarm. Always fails:
-          Leave Cable fails into Hold. -->
+          Land and is disarmed only by PX4's land detector (the mission sends
+          no disarm). Not latched: no Land. Always fails: Leave Cable fails
+          into Hold. -->
      <BehaviorTree ID="StayOnCableAfterFailedRelease">
         <Sequence name="stay_on_cable_after_failed_release_sequence">
             <Action
                 ID="LogMessage"
                 name="log_push_failed"
-                message="Leave cable: push or release not established; keeping the gripper closed and landing on the cable under PX4 Land (disarmed by PX4 or by a non-forced disarm once PX4 reports landed)."
+                message="Leave cable: push or release not established; keeping the gripper closed and landing on the cable under PX4 Land (disarmed only by PX4's land detector)."
                 log_level="3"
             />
             <RetryUntilSuccessful name="gripper_keep_closed_retry" num_attempts="3">
@@ -255,32 +255,23 @@
                         name="land_on_cable_after_failed_release"
                         action_request_type="2"
                     />
-                    <RetryUntilSuccessful name="disarmed_by_px4_landing_after_failed_release_retry" num_attempts="20">
-                        <Decorator ID="VehicleDelay" name="delay_disarmed_by_px4_landing_after_failed_release" delay_msec="500">
-                            <Fallback name="disarmed_or_disarm_latched_after_failed_release">
-                                <Condition
-                                    ID="VerifyDisarmed"
-                                    name="verify_disarmed_after_failed_release"
-                                />
-                                <Sequence name="disarm_latched_after_failed_release_sequence">
-                                    <Condition
-                                        ID="VerifyGripperClosed"
-                                        name="verify_gripper_latched_before_disarm_after_failed_release"
-                                    />
-                                    <Action
-                                        ID="ModeExecutorAction"
-                                        name="disarm_on_cable_after_failed_release"
-                                        action_request_type="4"
-                                    />
-                                </Sequence>
-                            </Fallback>
+                    <!-- Only PX4 disarms (its land detector), awaited without
+                         a deadline: the mission never sends a disarm. A latch
+                         loss during the Land switches PX4 to Hold (the mode
+                         executor) and ends the mission. -->
+                    <RetryUntilSuccessful name="wait_for_px4_disarm_after_failed_release_retry" num_attempts="-1">
+                        <Decorator ID="VehicleDelay" name="delay_wait_for_px4_disarm_after_failed_release" delay_msec="500">
+                            <Condition
+                                ID="VerifyDisarmed"
+                                name="verify_disarmed_after_failed_release"
+                            />
                         </Decorator>
                     </RetryUntilSuccessful>
                 </Sequence>
                 <Action
                     ID="LogMessage"
                     name="log_not_latched_no_disarm"
-                    message="Leave cable: the gripper does not report latched; not landing and not disarming. Holding."
+                    message="Leave cable: the gripper does not report latched; not landing. Holding."
                     log_level="3"
                 />
             </Fallback>

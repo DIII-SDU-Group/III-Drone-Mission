@@ -216,7 +216,6 @@ that input had failed:
 | `powerline_not_detected` | VerifyPowerlineDetected | the line is not detected |
 | `cable_yaw_unsettled` | GetGripperAlignmentYaw | the live cable yaw does not settle |
 | `cable_landing_aborted` | CableLanding | no goal sent; reports `ACCEPTED`, then `ACTION_ABORTED` (`fault-cable-landing-abort`: every attempt, the retries run out, Hold at the staging position) |
-| `gripper_not_closed` | VerifyGripperClosed | not CLOSED (Core's on-cable awareness still reads the real status); no exercise arms it since the cable landing rework |
 | `cable_takeoff_rejected` | CableTakeoff | no goal sent; reports `GOAL_REJECTED_BY_SERVER` |
 | `current_state_unavailable` | StoreCurrentState | no vehicle state |
 | `operator_intent` | ApplyPendingIntentUpdates | sets `intent_flag` like a ground intent |

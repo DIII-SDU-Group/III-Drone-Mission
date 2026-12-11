@@ -3,7 +3,6 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/condition_nodes/verify_gripper_closed_condition_node.hpp>
-#include <iii_drone_mission/mission/fault_injector.hpp>
 
 using namespace iii_drone::behavior;
 using namespace BT;
@@ -96,19 +95,6 @@ NodeStatus VerifyGripperClosedConditionNode::evaluate(const rclcpp::Time & now) 
     }
 
     missing_since_.reset();
-
-    // Fault injection (fault-* missions only; nothing is armed otherwise).
-    // Only this mission-side check sees it: Core's on-cable awareness still
-    // reads the real gripper status.
-    auto & injector = iii_drone::mission::FaultInjector::Instance();
-    if (injector.AnyArmed() && injector.Take(iii_drone::mission::FaultKind::GripperNotClosed)) {
-        RCLCPP_WARN(  // log: once-per-goal
-            node_ptr_->get_logger(),
-            "FAULT INJECTION gripper_not_closed: reporting the gripper as not closed (real status: %s)",
-            (board.HasFrame() ? board : *shared).Describe(now).c_str()
-        );
-        return NodeStatus::FAILURE;
-    }
 
     // Reusing: any latch loss the process-wide board saw since this check
     // began refuses for good, even if a later run is confirmed.

@@ -70,7 +70,7 @@ FaultSpec Spec(FaultKind kind, const std::string & mode, double duration_s, doub
 const FaultKind kAllKinds[] = {
     FaultKind::BatteryVoltageLow, FaultKind::BatteryVoltageMissing, FaultKind::ChargerStatusMissing,
     FaultKind::PowerlineNotDetected, FaultKind::CableYawUnsettled, FaultKind::CableLandingAborted,
-    FaultKind::GripperNotClosed, FaultKind::CableTakeoffRejected, FaultKind::CurrentStateUnavailable,
+    FaultKind::CableTakeoffRejected, FaultKind::CurrentStateUnavailable,
     FaultKind::OperatorIntent, FaultKind::GripperCloseNotSent, FaultKind::CablePushFailed,
     FaultKind::ReleaseThrustDrop, FaultKind::ReleaseHoverUnconfirmed, FaultKind::ReleaseOpenUnconfirmed,
 };
@@ -288,7 +288,7 @@ TEST(FaultInjector, ClearedWhenTheRunEndsAndWhenAnotherMissionIsSelected)
     FaultInjector injector(clock.function());
     injector.SetPermittedMission("fault-test");
     std::string error;
-    ASSERT_TRUE(injector.Arm(Spec(FaultKind::GripperNotClosed, "reach_cable", 900.0), error));
+    ASSERT_TRUE(injector.Arm(Spec(FaultKind::CableLandingAborted, "reach_cable", 900.0), error));
     ASSERT_TRUE(injector.Arm(Spec(FaultKind::CableYawUnsettled, "reach_cable", 900.0), error));
     injector.SetActiveMode("reach_cable");
 
@@ -296,13 +296,13 @@ TEST(FaultInjector, ClearedWhenTheRunEndsAndWhenAnotherMissionIsSelected)
     EXPECT_EQ(injector.ClearAll(), 2U);
     EXPECT_FALSE(injector.AnyArmed());
     injector.SetActiveMode("reach_cable");
-    EXPECT_FALSE(injector.Take(FaultKind::GripperNotClosed).has_value());
+    EXPECT_FALSE(injector.Take(FaultKind::CableLandingAborted).has_value());
 
-    ASSERT_TRUE(injector.Arm(Spec(FaultKind::GripperNotClosed, "reach_cable", 900.0), error));
+    ASSERT_TRUE(injector.Arm(Spec(FaultKind::CableLandingAborted, "reach_cable", 900.0), error));
     injector.SetPermittedMission("inspection-production");
     EXPECT_FALSE(injector.AnyArmed());
     injector.SetActiveMode("reach_cable");
-    EXPECT_FALSE(injector.Take(FaultKind::GripperNotClosed).has_value());
+    EXPECT_FALSE(injector.Take(FaultKind::CableLandingAborted).has_value());
 }
 
 /*****************************************************************************/

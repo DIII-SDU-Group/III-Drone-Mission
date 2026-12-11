@@ -28,7 +28,7 @@ PortsList InjectFaultActionNode::providedPorts() {
         InputPort<std::string>(
             "fault",
             "battery_voltage_low, battery_voltage_missing, charger_status_missing, powerline_not_detected, "
-            "cable_yaw_unsettled, cable_landing_aborted, gripper_not_closed, cable_takeoff_rejected, "
+            "cable_yaw_unsettled, cable_landing_aborted, cable_takeoff_rejected, "
             "current_state_unavailable or operator_intent"
         ),
         InputPort<std::string>("mode", "Mission mode key the fault applies in."),

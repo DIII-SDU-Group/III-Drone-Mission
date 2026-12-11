@@ -50,7 +50,6 @@ namespace mission {
         PowerlineNotDetected,
         CableYawUnsettled,
         CableLandingAborted,
-        GripperNotClosed,
         CableTakeoffRejected,
         CurrentStateUnavailable,
         OperatorIntent,

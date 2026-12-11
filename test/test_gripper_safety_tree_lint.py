@@ -2,13 +2,14 @@
 
 R1  every CableLanding is preceded by the gripper close command and its
     verification (VerifyGripperCommanded close);
-R2  every disarm is non-forced and immediately preceded by a fresh
-    VerifyGripperClosed; in a tree that handles the gripper, every arm is too,
-    and every Land is preceded either by a fresh VerifyGripperClosed (Leave
-    Cable) or directly by a successful cable landing: a unit that can succeed
-    only through a CableLanding success (Reach Cable, spec 2026-12-11 F; the
-    mode executor's Land gate checks the held latch). Reach Cable sends no
-    disarm at all: only PX4's land detector disarms on the cable;
+R2  no tree sends a disarm (the user's rule, 2026-12-11: the vehicle is
+    disarmed only through a PX4 landing, by PX4's land detector), and nothing
+    is forced; in a tree that handles the gripper every arm is immediately
+    preceded by a fresh VerifyGripperClosed, and every Land either by a fresh
+    VerifyGripperClosed (Leave Cable) or directly by a successful cable
+    landing: a unit that can succeed only through a CableLanding success
+    (Reach Cable, spec 2026-12-11 F; the mode executor's Land gate checks the
+    held latch);
 R3  every gripper open is immediately preceded by a release gate
     (CableReleaseGate on the cable, CableLandingReleaseDecision after a failed
     cable landing), and a tree that opens on the cable guards the release.
@@ -232,14 +233,20 @@ def test_no_disarm_is_forced():
             assert element.attrib.get("force_disarm", "false").lower() == "false", describe(path, element)
 
 
-def test_every_disarm_is_preceded_by_a_fresh_latched_check():
-    disarms = 0
-    for path, _, parents, _, element in all_nodes():
-        if node_id(element) == "ModeExecutorAction" and element.attrib.get("action_request_type") == DISARM:
-            disarms += 1
-            problem = preceded_only_by(element, parents, {"VerifyGripperClosed"})
-            assert not problem, f"{describe(path, element)}: {problem}"
-    assert disarms >= 1
+def mission_disarms(root: ET.Element) -> list[ET.Element]:
+    """Every disarm request a tree sends (ModeExecutorAction request 4)."""
+    return [element for element in root.iter()
+            if node_id(element) == "ModeExecutorAction" and element.attrib.get("action_request_type") == DISARM]
+
+
+def test_no_tree_sends_a_disarm():
+    """Only PX4's land detector disarms (COM_DISARM_LAND): a tree waits for it
+    (VerifyDisarmed) instead of sending a disarm."""
+    found = []
+    for path in tree_files():
+        root, _ = parse(path)
+        found += [describe(path, element) for element in mission_disarms(root)]
+    assert not found, found
 
 
 def test_every_arm_in_a_gripper_tree_is_preceded_by_a_latched_check():
@@ -379,6 +386,7 @@ def test_the_lint_catches_an_unguarded_disarm_and_open(tmp_path: Path):
     root, parents = parse(bad)
     nodes = {node.attrib.get("name"): node for node in root.iter() if "name" in node.attrib}
     assert preceded_only_by(nodes["disarm"], parents, {"VerifyGripperClosed"}) != ""
+    assert mission_disarms(root) == [nodes["disarm"]]
     assert preceded_only_by(nodes["open"], parents, {"CableReleaseGate"}) == ""
     assert preceded_only_by(nodes["open_again"], parents, {"CableReleaseGate"}) != ""
 
