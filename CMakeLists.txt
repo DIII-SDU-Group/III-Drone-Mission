@@ -622,6 +622,10 @@ if(BUILD_TESTING)
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_exit_test
     test/mission_exit_test.cpp
   )
+  # Custom Operation arguments: a nested target_transform reaches the goal.
+  iii_drone_mission_add_isolated_gtest(iii_drone_mission_operation_args_test
+    test/operation_args_test.cpp
+  )
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_reactivation_test
     test/mission_reactivation_test.cpp
   )
@@ -767,6 +771,11 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_maneuver_action_node_handoff_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_maneuver_action_node_handoff_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_maneuver_action_node_handoff_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_mission_operation_args_test)
+    target_include_directories(iii_drone_mission_operation_args_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_mission_operation_args_test iii_drone_mission_lib yaml-cpp)
+    ament_target_dependencies(iii_drone_mission_operation_args_test ${dependencies})
   endif()
   if(TARGET iii_drone_mission_exit_test)
     target_include_directories(iii_drone_mission_exit_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
