@@ -111,11 +111,13 @@ safety::Px4FlightEvidence Flying()
 // Evidence rules
 /*****************************************************************************/
 
-// R2: latched is a confirmed run of fresh CLOSED frames from the 1 Hz board
-// (2026-12-08: one CLOSED frame was taken as a latch and PX4 Land followed).
+// R2 with the CLOSED window (cable_latch_use_closed_window): latched is a
+// confirmed run of fresh CLOSED frames from the 1 Hz board (2026-12-08: one
+// CLOSED frame was taken as a latch and PX4 Land followed).
 TEST(GripperBoardHistory, LatchedOnlyOnAConfirmedRunOfFreshClosedFrames)
 {
     safety::LatchCriteria criteria;
+    criteria.use_window = true;
     criteria.min_frames = 3;
     criteria.min_span_s = 2.0;
     safety::GripperBoardHistory history(criteria);
@@ -137,16 +139,19 @@ TEST(GripperBoardHistory, LatchedOnlyOnAConfirmedRunOfFreshClosedFrames)
 }
 
 // The 15:23 flicker (CLOSED, OPEN, CLOSED, OPEN) and the 15:27 run (three
-// CLOSED frames over 2 s, then OPEN) are no latch with the defaults.
+// CLOSED frames over 2 s, then OPEN) are no latch with the window (4 over
+// 2.5 s).
 TEST(GripperBoardHistory, TheTwentySixteenTwelveEightFalseLatchesAreNoLatch)
 {
-    safety::GripperBoardHistory run1{safety::LatchCriteria{}};
+    safety::LatchCriteria window;
+    window.use_window = true;
+    safety::GripperBoardHistory run1{window};
     const bool pattern1[] = {false, false, false, true, false, true, false, false};
     for (int i = 0; i < 8; ++i) {
         run1.OnFrame(pattern1[i], T(10.0 + i));
         EXPECT_FALSE(run1.Latched(T(10.0 + i))) << i;
     }
-    safety::GripperBoardHistory run2{safety::LatchCriteria{}};
+    safety::GripperBoardHistory run2{window};
     const bool pattern2[] = {false, true, true, true, false, false};
     for (int i = 0; i < 6; ++i) {
         run2.OnFrame(pattern2[i], T(10.0 + i));
@@ -154,22 +159,58 @@ TEST(GripperBoardHistory, TheTwentySixteenTwelveEightFalseLatchesAreNoLatch)
     }
 }
 
-// With require_charging a CLOSED run needs the charger's power on a plateau.
-TEST(GripperBoardHistory, ChargingPlateauIsRequiredWhenConfigured)
+// The default rule (cable landing rework 2026-12-11, the same as Core's
+// GripperEvidence): the first fresh CLOSED frame is a latch, every OPEN
+// after it (or a silent board) a loss. The W9 flickers 1010 and 1110: a
+// latch at every CLOSED, a loss at every OPEN.
+TEST(GripperBoardHistory, WithoutTheWindowTheFirstClosedFrameIsALatch)
 {
-    safety::LatchCriteria criteria;
-    criteria.min_frames = 2;
-    criteria.min_span_s = 1.5;
-    criteria.require_charging = true;
-    safety::GripperBoardHistory history(criteria);
-    const double power[] = {0.0, 15.6, 31.5, 47.0, 47.2};
-    for (int i = 0; i < 5; ++i) {
-        const double t = 10.0 + i;
-        history.OnChargingPower(power[i], T(t - 0.002));
-        history.OnChargerStatus(i == 0 ? safety::kChargerDisabled : safety::kChargerCharging, T(t - 0.001));
-        history.OnFrame(true, T(t));
-        EXPECT_EQ(history.Latched(T(t)), i == 4) << i;
+    for (const auto & pattern : {std::vector<bool>{true, false, true, false},
+                                 std::vector<bool>{true, true, true, false, true, true, true, false}}) {
+        safety::GripperBoardHistory history{safety::LatchCriteria{}};
+        std::uint64_t losses = 0;
+        for (std::size_t i = 0; i < pattern.size(); ++i) {
+            const double t = 10.0 + static_cast<double>(i);
+            history.OnFrame(pattern[i], T(t));
+            EXPECT_EQ(history.Latched(T(t)), pattern[i]) << i;
+            if (i > 0 && pattern[i - 1] && !pattern[i]) ++losses;
+            EXPECT_EQ(history.Losses(), losses) << i;
+        }
     }
+    safety::GripperBoardHistory held{safety::LatchCriteria{}};
+    held.OnFrame(true, T(10.0));
+    EXPECT_TRUE(held.LatchHeld(T(12.5)));
+    EXPECT_FALSE(held.Latched(T(12.6))) << "stale";
+}
+
+// A default-constructed history judges each CLOSED run by the process
+// criteria current when the run begins (the runtime-editable
+// cable_latch_use_closed_window and window), read through the executor's
+// source; a run keeps the rule it began with.
+TEST(GripperBoardHistory, TheProcessRuleIsReadWhenACLOSEDRunBegins)
+{
+    safety::LatchCriteria current;
+    int reads = 0;
+    safety::SetProcessLatchCriteriaSource([&current, &reads]() { ++reads; return current; });
+    safety::GripperBoardHistory history;
+    const int reads_at_start = reads;
+    history.OnFrame(true, T(10.0));
+    EXPECT_EQ(reads, reads_at_start + 1);
+    EXPECT_TRUE(history.Latched(T(10.0)));
+    current.use_window = true;
+    history.OnFrame(true, T(11.0));
+    EXPECT_EQ(reads, reads_at_start + 1) << "read only when a run begins";
+    EXPECT_TRUE(history.Latched(T(11.0)));
+    history.OnFrame(false, T(12.0));
+    history.OnFrame(true, T(13.0));
+    EXPECT_FALSE(history.Latched(T(13.0))) << "the next run needs the window";
+    for (double t = 14.0; t <= 16.0; t += 1.0) history.OnFrame(true, T(t));
+    EXPECT_TRUE(history.Latched(T(16.0)));
+    // An explicit history keeps its own criteria.
+    safety::GripperBoardHistory fixed{safety::LatchCriteria{}};
+    fixed.OnFrame(true, T(20.0));
+    EXPECT_TRUE(fixed.Latched(T(20.0)));
+    safety::SetProcessLatchCriteria(safety::LatchCriteria{});
 }
 
 // A gripper that just latched is never opened: OPEN for two board periods,
@@ -643,6 +684,14 @@ private:
     std::thread thread_;
 };
 
+/** The CLOSED window (cable_latch_use_closed_window true), 4 frames over 2.5 s. */
+safety::LatchCriteria WindowCriteria()
+{
+    safety::LatchCriteria criteria;
+    criteria.use_window = true;
+    return criteria;
+}
+
 /** Ticks the tree in real time (the Delays stay real) while the node spins. */
 BT::NodeStatus TickWithSpin(BT::Tree & tree, const rclcpp::Node::SharedPtr & node)
 {
@@ -665,7 +714,7 @@ BT::NodeStatus TickWithSpin(BT::Tree & tree, const rclcpp::Node::SharedPtr & nod
 
 TEST_F(TreeSafety, ReplayOfTheFifteenTwentyThreeFlickerCommandsNoLand)
 {
-    safety::SetProcessLatchCriteria(safety::LatchCriteria{});  // 4 frames over 2.5 s
+    safety::SetProcessLatchCriteria(WindowCriteria());  // 4 frames over 2.5 s
     auto node = std::make_shared<rclcpp::Node>("replay_fifteen_twenty_three");
     // 15:27:07.58 CLOSED, 08.58 OPEN, 09.58 CLOSED, 10.58 OPEN, repeated.
     BoardReplay replay(node, {true, false, true, false});
@@ -680,7 +729,7 @@ TEST_F(TreeSafety, ReplayOfTheFifteenTwentyThreeFlickerCommandsNoLand)
 
 TEST_F(TreeSafety, ReplayOfTheFifteenTwentySevenRunCommandsNoLand)
 {
-    safety::SetProcessLatchCriteria(safety::LatchCriteria{});
+    safety::SetProcessLatchCriteria(WindowCriteria());
     auto node = std::make_shared<rclcpp::Node>("replay_fifteen_twenty_seven");
     // 15:30:05.18 .. 07.18 three CLOSED frames, then OPEN.
     BoardReplay replay(node, {true, true, true, false, false, false});
@@ -693,7 +742,7 @@ TEST_F(TreeSafety, ReplayOfTheFifteenTwentySevenRunCommandsNoLand)
 
 TEST_F(TreeSafety, ReplayOfAGenuineLatchLands)
 {
-    safety::SetProcessLatchCriteria(safety::LatchCriteria{});
+    safety::SetProcessLatchCriteria(WindowCriteria());
     auto node = std::make_shared<rclcpp::Node>("replay_genuine_latch");
     BoardReplay replay(node, {true});
     BT::BehaviorTreeFactory factory;
@@ -1155,6 +1204,7 @@ TEST(CableLandPolicy, ALatchLossAbortsTheLand)
 TEST(GripperBoardHistory, LossesCountEveryConfirmedLatchLost)
 {
     safety::LatchCriteria criteria;
+    criteria.use_window = true;
     criteria.min_frames = 2;
     criteria.min_span_s = 1.5;
     safety::GripperBoardHistory history(criteria);

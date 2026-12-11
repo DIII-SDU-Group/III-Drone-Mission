@@ -69,8 +69,9 @@ protected:
         params.nh = node_;
         params.default_port_value = "/payload/charger_gripper/gripper_status";
         BT::NodeConfig config;
-        // The floor criteria (2 frames over 1.5 s), no charger evidence.
+        // The CLOSED window at its floor (2 frames over 1.5 s).
         iii_drone::behavior::gripper_safety::LatchCriteria criteria;
+        criteria.use_window = true;
         criteria.min_frames = 2;
         criteria.min_span_s = 1.5;
         iii_drone::behavior::gripper_safety::SetProcessLatchCriteria(criteria);
