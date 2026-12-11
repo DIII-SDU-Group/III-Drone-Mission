@@ -2,7 +2,8 @@
 # and cable landing attempts as in reach_cable_tree.xml (CLOSED-only latch,
 # minimum push, hold check, the release decision and retries from the
 # staging position), without the pylon overview and without PX4 Land: after
-# a successful CableLanding the tree checks the latch (VerifyGripperClosed,
+# a successful CableLanding the tree stops the PL mapper (a frozen line would
+# follow the aircraft once it leaves), checks the latch (VerifyGripperClosed,
 # current CLOSED run) and completes, and the aircraft keeps hovering on its
 # own thrust with the gripper latched (mission_done_select_mode: Hold at the
 # cable). End it with Open from the GUI's Payload page or with Land (PX4 Land

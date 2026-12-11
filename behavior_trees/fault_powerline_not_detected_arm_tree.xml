@@ -4,8 +4,8 @@
          over to reach_cable, which runs the production tree unchanged.
 
          Reach Cable flies to the sensing position below the line, starts the PL
-         mapper, hovers 30 s, and VerifyPowerlineDetected fails all 24 retries (1 s
-         apart): no cable landing attempt starts, the release decision finds the
+         mapper and a hover hold (up to 30 s, not waited for), and VerifyPowerlineDetected
+         fails all 24 checks (1 s apart) meanwhile: no cable landing attempt starts, the release decision finds the
          board reporting OPEN and commands the gripper open (it already is), and the
          mode fails into Hold at the sensing position. No contact.
 

@@ -4,7 +4,8 @@
          over to reach_cable, which runs the production tree unchanged.
 
          Below the line GetGripperAlignmentYaw never settles: each of the 3 tries
-         resets the PL mapper, hovers 30 s and re-detects the line; after the third
+         (5 s of yaw samples) resets the PL mapper, starts a hover hold (up to
+         30 s, not waited for) and re-detects the line; after the third
          the first cable landing attempt fails before any approach (no further
          attempt), the release decision finds the board reporting OPEN and opens the
          gripper, and the mode fails into Hold at the sensing position. No contact.
