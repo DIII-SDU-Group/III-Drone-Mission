@@ -39,10 +39,10 @@ namespace behavior {
 
     /**
      * @brief SUCCESS only on a confirmed latch (gripper_safety::LatchCriteria:
-     * consecutive fresh CLOSED frames over the minimum duration, with the
-     * charger's power when required) and no latch loss (an OPEN frame or a
-     * silent board after a confirmed latch) since the node's history began.
-     * One CLOSED frame, an OPEN frame or a missing or older status is never
+     * the first fresh CLOSED frame, or the CLOSED window when enabled) and
+     * no latch loss (an OPEN frame or a silent board after a confirmed latch)
+     * since the node's history began (with current_latch_only: in the current
+     * CLOSED run). An OPEN frame or a missing or older status is never
      * latched.
      */
     class VerifyGripperClosedConditionNode : public BT::RosTopicSubNode<magnetic_charger_gripper_interfaces::msg::GripperStatus> {
@@ -60,10 +60,20 @@ namespace behavior {
          * since the landing is not counted again; any OPEN frame or silent
          * board since then still refuses.
          */
+        /**
+         * current_latch_only (Reach Cable's outcome check after PX4's
+         * disarm): judge only the board's current CLOSED run, the latch of
+         * the latest cable landing attempt. With the first-CLOSED rule an
+         * earlier, failed attempt's flicker is a confirmed latch and its OPEN
+         * a loss, which must not fail a later attempt that latched; an OPEN
+         * frame or a silent board still ends the current run.
+         */
         static BT::PortsList providedPorts() {
             return providedBasicPorts({
                 BT::InputPort<bool>("reuse_confirmed_latch", false,
-                    "Accept a latch confirmed (and held without a loss) before this check began")
+                    "Accept a latch confirmed (and held without a loss) before this check began"),
+                BT::InputPort<bool>("current_latch_only", false,
+                    "Judge only the current CLOSED run: a latch lost before it (an earlier attempt) does not count")
             });
         }
 

@@ -117,9 +117,19 @@ NodeStatus VerifyGripperClosedConditionNode::evaluate(const rclcpp::Time & now) 
         return NodeStatus::FAILURE;
     }
 
-    // A confirmed latch (a run of fresh CLOSED frames, with the charger's
-    // power when required), and no latch lost since this node's history
-    // began: after a loss the on-cable phase never lands or disarms.
+    // Reach Cable's outcome check: the current CLOSED run only (the latest
+    // attempt's latch), confirmed and fresh.
+    bool current_latch_only = false;
+    getInput("current_latch_only", current_latch_only);
+    if (current_latch_only) {
+        const bool latched = board.Latched(now);
+        report(latched, (latched ? "the current CLOSED run: " : "") + board.Describe(now));
+        return latched ? NodeStatus::SUCCESS : NodeStatus::FAILURE;
+    }
+
+    // A confirmed latch (the board's CLOSED as LatchCriteria confirms it),
+    // and no latch lost since this node's history began: after a loss the
+    // on-cable phase never lands or disarms.
     if (board.LatchHeld(now)) {
         report(true, board.Describe(now));
         return NodeStatus::SUCCESS;

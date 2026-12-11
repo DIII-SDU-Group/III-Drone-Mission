@@ -61,12 +61,15 @@
 
             <!-- Reach Cable ends disarmed on the cable with the gripper
                  latched; a vehicle that came down to the ground fails here and
-                 never reaches Cable Charging or Leave Cable. -->
+                 never reaches Cable Charging or Leave Cable. Only the current
+                 CLOSED run counts: an earlier attempt's flicker (a latch and
+                 its loss under the first-CLOSED rule) does not. -->
             <RetryUntilSuccessful name="verify_gripper_latched_after_disarm_retry" num_attempts="30">
                 <Decorator ID="VehicleDelay" name="delay_verify_gripper_latched_after_disarm" delay_msec="100">
                     <Condition
                         ID="VerifyGripperClosed"
                         name="verify_gripper_latched_after_disarm"
+                        current_latch_only="true"
                     />
                 </Decorator>
             </RetryUntilSuccessful>

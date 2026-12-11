@@ -179,6 +179,31 @@ TEST_F(VerifyGripperClosedTest, WithoutTheWindowTheFirstFreshClosedFrameIsALatch
     iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource(nullptr);
 }
 
+// Reach Cable's outcome check (current_latch_only): a latch lost in an earlier
+// attempt (the first-CLOSED rule makes a flicker a latch and its OPEN a loss)
+// does not fail the latch of the latest attempt; the current run must still
+// be confirmed and fresh.
+TEST_F(VerifyGripperClosedTest, TheCurrentLatchOnlyIgnoresAnEarlierAttemptsLoss) {
+    iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource([]() {
+        return iii_drone::behavior::gripper_safety::LatchCriteria{};
+    });
+    BT::RosNodeParams params;
+    params.nh = node_;
+    params.default_port_value = kTopic;
+    BT::NodeConfig config;
+    config.input_ports["current_latch_only"] = "true";
+    VerifyGripperClosedConditionNode outcome("verify_gripper_latched_after_disarm", config, params);
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    frame(GripperStatus::GRIPPER_STATUS_OPEN);  // the failed attempt's flicker
+    EXPECT_EQ(outcome.evaluate(now()), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);  // the next attempt latches
+    EXPECT_EQ(outcome.evaluate(now()), BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE) << "without it the loss stays";
+    EXPECT_EQ(outcome.evaluate(now() + rclcpp::Duration::from_seconds(2.6)), BT::NodeStatus::FAILURE) << "stale";
+    iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource(nullptr);
+}
+
 TEST_F(VerifyGripperClosedTest, AConfirmedRunIsALatch) {
     confirmedLatch();
     EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::SUCCESS);

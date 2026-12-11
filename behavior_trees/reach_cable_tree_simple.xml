@@ -396,6 +396,7 @@
                     <Condition
                         ID="VerifyGripperClosed"
                         name="verify_gripper_closed"
+                        current_latch_only="true"
                     />
                 </Decorator>
             </RetryUntilSuccessful>
