@@ -131,11 +131,9 @@ void DeclareManagedParameters(LifecycleConfigurator & configurator)
     configurator.DeclareParameter("/control/maneuver_controller/controlled_cancel_settle_time_s", double_t);
     configurator.DeclareParameter("/mission/manual_stick_input_threshold", double_t);
     configurator.DeclareParameter("/mission/mission_done_select_mode", string_t);
+    configurator.DeclareParameter("/control/maneuver_controller/cable_latch_use_closed_window", bool_t);
     configurator.DeclareParameter("/control/maneuver_controller/cable_latch_confirm_min_frames", int_t);
     configurator.DeclareParameter("/control/maneuver_controller/cable_latch_confirm_min_duration_s", double_t);
-    configurator.DeclareParameter("/control/maneuver_controller/cable_latch_require_charging", bool_t);
-    configurator.DeclareParameter("/control/maneuver_controller/cable_latch_min_charging_power_w", double_t);
-    configurator.DeclareParameter("/control/maneuver_controller/cable_latch_charging_plateau_tolerance", double_t);
 
     configurator.CreateConfiguration("maneuver_reference_client", {
         ConfigurationEntry("/mission/use_nans_when_hovering", bool_t),
@@ -168,11 +166,9 @@ void DeclareManagedParameters(LifecycleConfigurator & configurator)
     configurator.CreateConfiguration("mode_executor", {
         ConfigurationEntry("/mission/manual_stick_input_threshold", double_t),
         ConfigurationEntry("/mission/mission_done_select_mode", string_t),
+        ConfigurationEntry("/control/maneuver_controller/cable_latch_use_closed_window", bool_t),
         ConfigurationEntry("/control/maneuver_controller/cable_latch_confirm_min_frames", int_t),
         ConfigurationEntry("/control/maneuver_controller/cable_latch_confirm_min_duration_s", double_t),
-        ConfigurationEntry("/control/maneuver_controller/cable_latch_require_charging", bool_t),
-        ConfigurationEntry("/control/maneuver_controller/cable_latch_min_charging_power_w", double_t),
-        ConfigurationEntry("/control/maneuver_controller/cable_latch_charging_plateau_tolerance", double_t),
     });
 }
 
@@ -408,27 +404,30 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
     configurator_->validate();
 
     {
-        // What counts as a cable latch: boot-only, the same for every tree
-        // node, the mode executor and custom operations of this process.
+        // What counts as a cable latch (runtime-editable): the same for every
+        // tree node, the mode executor and custom operations of this process,
+        // and the same rule as Core's GripperEvidence. Read whenever a board
+        // history starts a CLOSED run.
         const auto parameters = configurator_->GetConfiguration("mode_executor");
-        iii_drone::behavior::gripper_safety::LatchCriteria criteria;
-        criteria.min_frames = static_cast<int>(parameters->GetParameter(
-            "/control/maneuver_controller/cable_latch_confirm_min_frames").as_int());
-        criteria.min_span_s = parameters->GetParameter(
-            "/control/maneuver_controller/cable_latch_confirm_min_duration_s").as_double();
-        criteria.require_charging = parameters->GetParameter(
-            "/control/maneuver_controller/cable_latch_require_charging").as_bool();
-        criteria.min_charging_power_w = parameters->GetParameter(
-            "/control/maneuver_controller/cable_latch_min_charging_power_w").as_double();
-        criteria.charging_plateau_tolerance = parameters->GetParameter(
-            "/control/maneuver_controller/cable_latch_charging_plateau_tolerance").as_double();
-        iii_drone::behavior::gripper_safety::SetProcessLatchCriteria(criteria);
-        RCLCPP_INFO(
-            get_logger(),
-            "MissionExecutorNode: a cable latch needs %d consecutive CLOSED frames over %.1f s%s.",
-            criteria.Sanitized().min_frames, criteria.Sanitized().min_span_s,
-            criteria.require_charging ? " and the charger's power on a plateau" : ""
-        );
+        iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource([parameters]() {
+            iii_drone::behavior::gripper_safety::LatchCriteria criteria;
+            criteria.use_window = parameters->GetParameter(
+                "/control/maneuver_controller/cable_latch_use_closed_window").as_bool();
+            criteria.min_frames = static_cast<int>(parameters->GetParameter(
+                "/control/maneuver_controller/cable_latch_confirm_min_frames").as_int());
+            criteria.min_span_s = parameters->GetParameter(
+                "/control/maneuver_controller/cable_latch_confirm_min_duration_s").as_double();
+            return criteria;
+        });
+        const auto criteria = iii_drone::behavior::gripper_safety::ProcessLatchCriteria();
+        if (criteria.use_window) {
+            RCLCPP_INFO(
+                get_logger(),
+                "MissionExecutorNode: a cable latch needs %d consecutive CLOSED frames over %.1f s.",
+                criteria.min_frames, criteria.min_span_s);
+        } else {
+            RCLCPP_INFO(get_logger(), "MissionExecutorNode: the first fresh CLOSED frame is a cable latch.");
+        }
     }
     active_profile_ = ConfigurationProfile(get_parameter(kRuntimeProfileParameter).as_string());
 
