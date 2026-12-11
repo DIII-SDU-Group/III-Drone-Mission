@@ -2228,8 +2228,12 @@ std::optional<bool> GenericModeExecutor::perchedWithConfirmedLatch() const {
 }
 
 void GenericModeExecutor::plMapperEndTick() {
+    // The mission is over once the executor is no longer active (a
+    // completion or a mode failure clears is_active_ at once; PX4 may keep
+    // the executor in charge for another ~20 s until the mission-done mode
+    // takes over and onDeactivate ends the run).
     auto & mission_control = MissionControl::Process();
-    if (is_active_ || mission_control.RunActive()) {
+    if (is_active_) {
         return;
     }
     const std::optional<bool> perched = perchedWithConfirmedLatch();
