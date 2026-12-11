@@ -164,6 +164,10 @@ private:
             }
             const YAML::Node & view = node;
             const YAML::Node child = view[key];
+            if (!child) {
+                // Missing (an invalid node, which reset() would throw on).
+                return YAML::Node(YAML::NodeType::Undefined);
+            }
             node.reset(child);
         }
         return node;
