@@ -299,7 +299,7 @@ namespace px4 {
         // N65 (2026-12-11): a mission end leaves no PL mapper the mission
         // commanded running, paused or frozen, except frozen while the
         // vehicle is perched with a confirmed latch (then stopped once it is
-        // no longer). Runs whenever no mission is active.
+        // no longer). Runs whenever the executor is not active.
         rclcpp::TimerBase::SharedPtr pl_mapper_end_timer_;
         void plMapperEndTick();
         // Fresh awareness (at most 2 s old): on the cable with a confirmed
