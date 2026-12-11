@@ -233,8 +233,14 @@ namespace gripper_safety {
             return last_received_at_ && (now - *last_received_at_).seconds() <= kBoardStatusMaxAgeS;
         }
 
-        /** The last frame is fresh and CLOSED (one frame: not a latch). */
+        /** The last frame is fresh and CLOSED (a latch only by LatchCriteria). */
         bool ClosedFrameFresh(const rclcpp::Time & now) const { return Fresh(now) && last_closed_; }
+
+        /**
+         * The last frame is fresh and OPEN. The board never reports a false
+         * OPEN (it can report a false CLOSED): the gripper holds nothing.
+         */
+        bool OpenFrameFresh(const rclcpp::Time & now) const { return Fresh(now) && !last_closed_; }
 
         int ClosedFrames() const { return closed_frames_; }
 
@@ -262,17 +268,6 @@ namespace gripper_safety {
         /** Latched now and no latch loss since this history began. */
         bool LatchHeld(const rclcpp::Time & now) const {
             return Latched(now) && !LostAfterConfirmation(now);
-        }
-
-        /**
-         * @brief The board has reported OPEN, without a CLOSED frame in
-         * between, in at least two frames spanning at least min_open_s, and
-         * the last one is fresh: a gripper that just latched is never seen
-         * as open.
-         */
-        bool OpenFor(const rclcpp::Time & now, double min_open_s) const {
-            return Fresh(now) && !last_closed_ && open_since_ && open_frames_ >= 2 &&
-                (now - *open_since_).seconds() >= min_open_s;
         }
 
         /**

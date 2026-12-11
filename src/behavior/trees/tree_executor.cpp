@@ -785,9 +785,15 @@ void TreeExecutor::registerNodes() {
             "GuardCableRelease",
             node
         );
-        factory_.registerNodeType<GripperUnlatchedInFlightConditionNode>(
-            "GripperUnlatchedInFlight",
-            node
+        factory_.registerNodeType<CableLandingReleaseDecisionActionNode>(
+            "CableLandingReleaseDecision",
+            node,
+            configurator_->GetConfiguration("cable_landing_release_decision_action_node")
+        );
+        factory_.registerNodeType<CableLandingAttemptsDecorator>(
+            "CableLandingAttempts",
+            node,
+            configurator_->GetConfiguration("cable_landing_attempts_decorator")
         );
         factory_.registerNodeType<WaitGripperReleaseConfirmedActionNode>(
             "WaitGripperReleaseConfirmed",

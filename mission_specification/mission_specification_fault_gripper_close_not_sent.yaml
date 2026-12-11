@@ -4,10 +4,11 @@
 # Reach Cable flies the real approach (FlyToObject and HoverByObject 1.5 m
 # below the conductor); the gripper close command is not sent (injected). The
 # charger/gripper node keeps commanding OPEN, VerifyGripperCommanded fails after
-# 3 s, no CableLanding goal is sent (Core would refuse it too), and the landing
-# fails without contact. The gripper reports OPEN in flight, so it is commanded
-# open (it already is) and the mode fails into Hold below the line. Start with
-# the gripper commanded OPEN (after a normal Leave Cable or Open from the GUI).
+# 3 s, no CableLanding goal is sent (Core would refuse it too), and the attempt
+# fails before its landing (no further attempt). The release decision finds the
+# board reporting OPEN, so the gripper is commanded open (it already is) and the
+# mode fails into Hold below the line. Start with the gripper commanded OPEN
+# (after a normal Leave Cable or Open from the GUI).
 # 
 # The first mode arms the faults (InjectFault), holds 3 s and hands over to
 # the production modes, whose trees are byte-identical to the production

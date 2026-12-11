@@ -3,14 +3,15 @@
          this exercise's faults, holds the handover position for 3 s, then hands
          over to reach_cable, which runs the production tree unchanged.
 
-         Each attempt flies the real approach (FlyToObject and HoverByObject 1.5 m
-         below the conductor, gripper close command) but sends no landing goal: the
-         landing reports ACCEPTED then ACTION_ABORTED. The abort branch runs the
-         CableTakeoff retry (1.5 m down, or rejected by Core), waits 2 s, and the
-         gripper check fails (injected). After the third abort the landing fails:
-         the board reports the gripper OPEN (no contact) while PX4 reports the vehicle
-         in flight, so the gripper is disarmed (opened) and the mode fails into Hold
-         below the line.
+         Every landing reports ACCEPTED then ACTION_ABORTED without a landing
+         goal (no contact; the first attempt flies the real approach:
+         FlyToObject and HoverByObject 1.5 m below the conductor). After each
+         failed landing the release decision finds the board reporting the
+         gripper OPEN, so the gripper is opened; the next attempt flies back to
+         the staging position (FlyToObject), closes the gripper (verified) and
+         lands again. After the third (cable_landing_max_attempts, default 3)
+         the gripper is opened, the vehicle flies back to the staging position
+         and the mode fails into Hold there.
 
          Every fault is software only, applies only in the mode it names, and
          is cleared when the run ends (completion, Hold or any other mode
@@ -20,7 +21,6 @@
         <Sequence name="fault_cable_landing_abort_arm_sequence">
             <Action ID="LogMessage" name="log_fault_exercise" message="Fault Landing Abort: arming the fault-injection exercise fault-cable-landing-abort" log_level="2"/>
             <InjectFault name="abort_cable_landings" fault="cable_landing_aborted" mode="reach_cable" duration_s="900" count="3"/>
-            <InjectFault name="gripper_never_closed" fault="gripper_not_closed" mode="reach_cable" duration_s="900"/>
             <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
         </Sequence>
     </BehaviorTree>

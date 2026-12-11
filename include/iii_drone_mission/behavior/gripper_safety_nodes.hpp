@@ -19,6 +19,8 @@
 
 #include <magnetic_charger_gripper_interfaces/msg/gripper_command_state.hpp>
 
+#include <iii_drone_configuration/configuration.hpp>
+
 #include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
 
@@ -124,31 +126,86 @@ namespace behavior {
     };
 
     /**
-     * @brief Before the gripper is disarmed (opened) after a failed cable
-     * landing: succeeds when the board has reported OPEN (not latched) for
-     * at least min_open_s over at least two frames without a CLOSED frame in
-     * between, its last frame is fresh, and PX4 reports the vehicle in
-     * flight with at least hover_thrust_fraction x the hover thrust. A
-     * gripper that just latched, or a vehicle that is not for sure flying,
-     * is never opened.
+     * @brief The release decision after a failed CableLanding (spec
+     * 2026-12-11, G1), while Core holds the aircraft in position on its own
+     * thrust:
+     * - the board reports OPEN in a fresh frame (an OPEN is always real, so
+     *   the gripper holds nothing): SUCCESS at once, the gripper may open;
+     * - otherwise (CLOSED, or no fresh frame): SUCCESS once PX4 confirms the
+     *   aircraft hovers on its own thrust (armed; not landed, maybe landed,
+     *   in ground contact or free fall; commanding at least
+     *   hover_thrust_fraction x the hover thrust), held without a break for
+     *   hold_ms, within /behavior/cable_landing_release_confirm_timeout_s
+     *   (read at each tick). FAILURE when that deadline elapses (or a Mission
+     *   Exit is latched): the gripper is not opened, no further attempt is
+     *   made, and the mode hands over in Hold where the aircraft is.
+     * A fresh OPEN frame during the wait decides at once. Times run on the
+     * node's clock (simulation time in SIM).
      */
-    class GripperUnlatchedInFlightConditionNode : public BT::ConditionNode {
+    class CableLandingReleaseDecisionActionNode : public BT::StatefulActionNode {
     public:
-        GripperUnlatchedInFlightConditionNode(
+        CableLandingReleaseDecisionActionNode(
             const std::string & name,
             const BT::NodeConfig & config,
-            rclcpp::Node::SharedPtr node
+            rclcpp::Node::SharedPtr node,
+            iii_drone::configuration::Configuration::SharedPtr configuration
+        );
+
+        static BT::PortsList providedPorts();
+
+        BT::NodeStatus onStart() override;
+        BT::NodeStatus onRunning() override;
+        void onHalted() override;
+
+        static constexpr const char * kTimeoutParameter = "/behavior/cable_landing_release_confirm_timeout_s";
+
+    private:
+        rclcpp::Node::SharedPtr node_;
+        iii_drone::configuration::Configuration::SharedPtr configuration_;
+        gripper_safety::GripperBoardStatusSubscription board_;
+        gripper_safety::Px4FlightEvidenceSubscriptions px4_;
+        rclcpp::Time start_time_;
+        std::optional<rclcpp::Time> confirmed_since_;
+        std::optional<rclcpp::Time> last_wait_log_;
+        double hold_s_ = 1.0;
+        double hover_thrust_fraction_ = gripper_safety::kReleaseHoverThrustFraction;
+    };
+
+    /**
+     * @brief The cable landing attempts (spec 2026-12-11, G): ticks its child
+     * (one attempt: the approach or the return to the staging position, the
+     * verified CLOSE, CableLanding and, after a failed CableLanding, the
+     * release decision and the OPEN) and repeats it while the attempt asks
+     * for another one (`outcome` reads kRetryOutcome: its CableLanding
+     * failed and the gripper was opened) and fewer than /behavior/cable_landing_max_attempts
+     * attempts (the first included; read at each decision) have run.
+     * SUCCESS when an attempt succeeds; FAILURE when an attempt fails without
+     * asking for another one, or after the last attempt. `attempt` holds the
+     * current attempt (1 for the first).
+     */
+    class CableLandingAttemptsDecorator : public BT::DecoratorNode {
+    public:
+        CableLandingAttemptsDecorator(
+            const std::string & name,
+            const BT::NodeConfig & config,
+            rclcpp::Node::SharedPtr node,
+            iii_drone::configuration::Configuration::SharedPtr configuration
         );
 
         static BT::PortsList providedPorts();
 
         BT::NodeStatus tick() override;
+        void halt() override;
+
+        static constexpr const char * kMaxAttemptsParameter = "/behavior/cable_landing_max_attempts";
+        static constexpr const char * kRetryOutcome = "released";
 
     private:
+        int maxAttempts() const;
+
         rclcpp::Node::SharedPtr node_;
-        gripper_safety::GripperBoardStatusSubscription board_;
-        gripper_safety::Px4FlightEvidenceSubscriptions px4_;
-        std::optional<rclcpp::Time> last_failure_log_;
+        iii_drone::configuration::Configuration::SharedPtr configuration_;
+        int attempt_ = 0;
     };
 
     /**

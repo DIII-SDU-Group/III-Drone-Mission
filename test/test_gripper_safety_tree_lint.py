@@ -3,11 +3,15 @@
 R1  every CableLanding is preceded by the gripper close command and its
     verification (VerifyGripperCommanded close);
 R2  every disarm is non-forced and immediately preceded by a fresh
-    VerifyGripperClosed; in a tree that handles the gripper, every Land and
-    every arm is too;
+    VerifyGripperClosed; in a tree that handles the gripper, every arm is too,
+    and every Land is preceded either by a fresh VerifyGripperClosed (Leave
+    Cable) or directly by a successful cable landing: a unit that can succeed
+    only through a CableLanding success (Reach Cable, spec 2026-12-11 F; the
+    mode executor's Land gate checks the held latch). Reach Cable sends no
+    disarm at all: only PX4's land detector disarms on the cable;
 R3  every gripper open is immediately preceded by a release gate
-    (CableReleaseGate on the cable, GripperUnlatchedInFlight after a failed
-    landing), and a tree that opens on the cable guards the release.
+    (CableReleaseGate on the cable, CableLandingReleaseDecision after a failed
+    cable landing), and a tree that opens on the cable guards the release.
 R4  in a tree that opens the gripper on the cable (CableReleaseGate), every
     CableTakeoff is immediately preceded by WaitGripperReleaseConfirmed: the
     take-off is never requested before the board confirms the release.
@@ -124,6 +128,79 @@ def preceded_only_by(element, parents, allowed: set[str]) -> str:
     return ""
 
 
+SWITCH_TAGS = {"Switch2", "Switch3", "Switch4", "Switch5", "Switch6"}
+NON_FAILING_DECORATORS = {"Inverter", "ForceSuccess"}
+
+
+def subtree_root(root: ET.Element, tree_id: str) -> ET.Element | None:
+    for tree in root.iter("BehaviorTree"):
+        if tree.attrib.get("ID") == tree_id:
+            children = [child for child in tree if isinstance(child.tag, str)]
+            return children[0] if children else None
+    return None
+
+
+def children_of(element: ET.Element) -> list[ET.Element]:
+    return [child for child in element if isinstance(child.tag, str)]
+
+
+def always_fails(element: ET.Element, root: ET.Element) -> bool:
+    """The node can never return SUCCESS."""
+    identifier = node_id(element)
+    children = children_of(element)
+    if identifier in {"AlwaysFailure", "ForceFailure"}:
+        return True
+    if element.tag == "SubTree":
+        target = subtree_root(root, element.attrib.get("ID", ""))
+        return target is not None and always_fails(target, root)
+    if element.tag in SEQUENCES:
+        return any(always_fails(child, root) for child in children)
+    if element.tag in {"Fallback", "ReactiveFallback"} or element.tag in SWITCH_TAGS:
+        return bool(children) and all(always_fails(child, root) for child in children)
+    if element.tag == "IfThenElse":
+        return len(children) >= 2 and all(always_fails(child, root) for child in children[1:])
+    if is_decorator(element) and identifier not in NON_FAILING_DECORATORS:
+        return len(children) == 1 and always_fails(children[0], root)
+    return False
+
+
+def succeeds_only_through_cable_landing(element: ET.Element, root: ET.Element) -> bool:
+    """Every way the node can return SUCCESS passes a CableLanding that succeeded."""
+    identifier = node_id(element)
+    children = children_of(element)
+    if identifier == "CableLanding":
+        return True
+    if element.tag == "SubTree":
+        target = subtree_root(root, element.attrib.get("ID", ""))
+        return target is not None and succeeds_only_through_cable_landing(target, root)
+    if element.tag in SEQUENCES:
+        return any(succeeds_only_through_cable_landing(child, root) for child in children)
+    if element.tag in {"Fallback", "ReactiveFallback"} or element.tag in SWITCH_TAGS:
+        return bool(children) and all(
+            succeeds_only_through_cable_landing(child, root) or always_fails(child, root) for child in children)
+    if element.tag == "IfThenElse":
+        return len(children) >= 2 and all(
+            succeeds_only_through_cable_landing(child, root) or always_fails(child, root)
+            for child in children[1:])
+    if is_decorator(element) and identifier not in NON_FAILING_DECORATORS:
+        return len(children) == 1 and succeeds_only_through_cable_landing(children[0], root)
+    return False
+
+
+def land_problem(element: ET.Element, root: ET.Element, parents) -> str:
+    """Empty when the Land follows a fresh latched check or directly a successful cable landing."""
+    problem = preceded_only_by(element, parents, {"VerifyGripperClosed"})
+    if not problem:
+        return ""
+    unit, parent = unit_and_parent(element, parents)
+    if parent is None or parent.tag not in SEQUENCES:
+        return problem
+    previous = previous_unit(unit, parent)
+    if previous is not None and succeeds_only_through_cable_landing(previous, root):
+        return ""
+    return problem + ", nor directly by a unit that succeeds only through a CableLanding success"
+
+
 def describe(path: Path, element: ET.Element) -> str:
     return f"{path.name}: {node_id(element)} '{element.attrib.get('name', '')}'"
 
@@ -162,17 +239,68 @@ def test_every_disarm_is_preceded_by_a_fresh_latched_check():
             disarms += 1
             problem = preceded_only_by(element, parents, {"VerifyGripperClosed"})
             assert not problem, f"{describe(path, element)}: {problem}"
-    assert disarms >= 2
+    assert disarms >= 1
 
 
-@pytest.mark.parametrize("request_type,label", [(LAND, "land"), (ARM, "arm")])
-def test_every_land_and_arm_in_a_gripper_tree_is_preceded_by_a_latched_check(request_type, label):
+def test_every_arm_in_a_gripper_tree_is_preceded_by_a_latched_check():
     for path, _, parents, gripper_tree, element in all_nodes():
         if not gripper_tree:
             continue
-        if node_id(element) == "ModeExecutorAction" and element.attrib.get("action_request_type") == request_type:
+        if node_id(element) == "ModeExecutorAction" and element.attrib.get("action_request_type") == ARM:
             problem = preceded_only_by(element, parents, {"VerifyGripperClosed"})
-            assert not problem, f"{label}: {describe(path, element)}: {problem}"
+            assert not problem, f"arm: {describe(path, element)}: {problem}"
+
+
+def test_every_land_in_a_gripper_tree_follows_a_latched_check_or_a_successful_cable_landing():
+    lands = 0
+    for path, root, parents, gripper_tree, element in all_nodes():
+        if not gripper_tree:
+            continue
+        if node_id(element) == "ModeExecutorAction" and element.attrib.get("action_request_type") == LAND:
+            lands += 1
+            problem = land_problem(element, root, parents)
+            assert not problem, f"land: {describe(path, element)}: {problem}"
+    assert lands >= 2
+
+
+def test_reach_cable_lands_straight_after_the_cable_landing_and_never_disarms():
+    root, parents = parse(TREES / "reach_cable_tree.xml")
+    lands = [node for node in root.iter()
+             if node_id(node) == "ModeExecutorAction" and node.attrib.get("action_request_type") == LAND]
+    assert len(lands) == 1
+    unit, parent = unit_and_parent(lands[0], parents)
+    previous = previous_unit(unit, parent)
+    assert previous is not None and previous.tag == "SubTree" and previous.attrib["ID"] == "LandOnCableCoreTree"
+    assert succeeds_only_through_cable_landing(previous, root)
+    for path in (TREES / "reach_cable_tree.xml", TREES / "reach_cable_tree_simple.xml"):
+        tree, _ = parse(path)
+        ids = [node_id(node) for node in tree.iter()]
+        assert "HoverOnCable" not in ids, path.name
+        assert "VehicleSleep" not in ids, path.name
+        assert not any(node_id(node) == "ModeExecutorAction" and node.attrib.get("action_request_type") == DISARM
+                       for node in tree.iter()), path.name
+
+
+def test_the_cable_landing_rule_needs_every_alternative_to_fail(tmp_path: Path):
+    bad = tmp_path / "bad.xml"
+    bad.write_text(
+        """<root BTCPP_format="4"><BehaviorTree ID="Bad"><Sequence>
+            <Fallback name="landed_or_not">
+                <Action ID="CableLanding" name="landing"/>
+                <Action ID="LogMessage" name="log" message="m" log_level="1"/>
+            </Fallback>
+            <Action ID="ModeExecutorAction" name="land_after_any_end" action_request_type="2"/>
+            <Fallback name="landed_or_fail">
+                <Action ID="CableLanding" name="landing_again"/>
+                <Sequence><Action ID="LogMessage" name="log2" message="m" log_level="1"/><AlwaysFailure/></Sequence>
+            </Fallback>
+            <Action ID="ModeExecutorAction" name="land_after_success" action_request_type="2"/>
+        </Sequence></BehaviorTree></root>"""
+    )
+    root, parents = parse(bad)
+    nodes = {node.attrib.get("name"): node for node in root.iter() if "name" in node.attrib}
+    assert land_problem(nodes["land_after_any_end"], root, parents) != ""
+    assert land_problem(nodes["land_after_success"], root, parents) == ""
 
 
 def test_every_gripper_open_is_preceded_by_a_release_gate():
@@ -180,7 +308,7 @@ def test_every_gripper_open_is_preceded_by_a_release_gate():
     for path, _, parents, _, element in all_nodes():
         if node_id(element) == "GripperCommand" and element.attrib.get("gripper_command") == "0":
             opens += 1
-            problem = preceded_only_by(element, parents, {"CableReleaseGate", "GripperUnlatchedInFlight"})
+            problem = preceded_only_by(element, parents, {"CableReleaseGate", "CableLandingReleaseDecision"})
             assert not problem, f"{describe(path, element)}: {problem}"
     assert opens >= 3
 

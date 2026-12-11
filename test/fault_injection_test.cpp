@@ -25,6 +25,7 @@
 #include <iii_drone_mission/behavior/action_nodes/inject_fault_action_node.hpp>
 #include <iii_drone_mission/behavior/action_nodes/runtime_intent_action_nodes.hpp>
 #include <iii_drone_mission/behavior/behavior_node_registry.hpp>
+#include <iii_drone_mission/behavior/gripper_safety_nodes.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/battery_recharge_condition_node.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/maneuver_action_status_nodes.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/px4_battery_warning_condition_node.hpp>
@@ -564,7 +565,8 @@ BT::Tree ProductionLandOnCableTree(
 {
     for (const auto & manifest : iii_drone::behavior::CustomBehaviorNodeManifests()) {
         const auto & id = manifest.registration_ID;
-        if (id == "CableLanding" || id == "StringEquals" || id == "RetryUntilSuccessfulOnAborted") {
+        if (id == "CableLanding" || id == "StringEquals" || id == "RetryUntilSuccessfulOnAborted" ||
+            id == "CableLandingAttempts") {
             continue;
         }
         if (manifest.type == BT::NodeType::ACTION || manifest.type == BT::NodeType::CONDITION) {
@@ -585,6 +587,15 @@ BT::Tree ProductionLandOnCableTree(
     factory.registerNodeType<iii_drone::behavior::StringEqualsConditionNode>("StringEquals");
     factory.registerNodeType<iii_drone::behavior::RetryUntilSuccessfulOnAbortedDecorator>(
         "RetryUntilSuccessfulOnAborted");
+    // The production attempt limit (/behavior/cable_landing_max_attempts default 3).
+    auto attempts_configuration = std::make_shared<iii_drone::configuration::Configuration>(
+        "cable_landing_attempts_decorator",
+        std::vector<iii_drone::configuration::configuration_entry_t>{
+            {iii_drone::behavior::CableLandingAttemptsDecorator::kMaxAttemptsParameter,
+             rclcpp::ParameterType::PARAMETER_INTEGER}},
+        [](const std::string & name) { return rclcpp::Parameter(name, 3); });
+    factory.registerNodeType<iii_drone::behavior::CableLandingAttemptsDecorator>(
+        "CableLandingAttempts", node, attempts_configuration);
 
     const auto catalog = iii_drone::mission::MissionCatalog::LoadInstalled();
     const iii_drone::mission::MissionSpecification specification(
@@ -599,35 +610,12 @@ BT::Tree ProductionLandOnCableTree(
 
 }  // namespace
 
-// An aborted landing runs one CableTakeoff retry. If the next attempt then
-// fails before its own CableLanding (here: the alignment FlyToPosition), the
-// earlier attempt's ACTION_ABORTED must not run a second CableTakeoff (an
-// extra 1.5 m descent) nor count as a retryable abort.
-TEST_F(ProcessInjector, ReachCableRetryDoesNotReactToAnEarlierAttemptsAbort)
-{
-    auto node = std::make_shared<rclcpp::Node>("fault_injection_reach_cable_stale_abort_test");
-    BT::BehaviorTreeFactory factory;
-    NodeScript script;
-    script.outcome["fly_to_position"] = [](int count) {
-        return count == 1 ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
-    };
-    auto tree = ProductionLandOnCableTree(factory, script, node);
-
-    ArmInMode(Spec(FaultKind::CableLandingAborted, "reach_cable", 60.0, 0.0, 1));
-    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
-
-    EXPECT_FALSE(FaultInjector::Instance().AnyArmed());  // the one abort was reported
-    EXPECT_EQ(script.ticks["fly_to_position"], 2);
-    EXPECT_EQ(script.ticks["cable_takeoff_retry"], 1);
-    EXPECT_EQ(script.ticks["hover_on_cable"], 0);
-    std::string terminal_state;
-    ASSERT_TRUE(tree.rootBlackboard()->get("landing_terminal_state", terminal_state));
-    EXPECT_EQ(terminal_state, "NOT_STARTED");
-}
-
-// Every aborted landing gets exactly its own CableTakeoff retry, up to the
-// three-attempt limit of the production tree.
-TEST_F(ProcessInjector, ReachCableRunsOneTakeoffPerAbortedLandingUpToTheLimit)
+// Injected aborts (fault-cable-landing-abort) through the real CableLanding:
+// every aborted landing is followed by the release decision and the OPEN,
+// the next attempt flies back to the staging position (never CableTakeoff),
+// and after the third (the production limit) the aircraft flies back to the
+// staging position and the mode fails there.
+TEST_F(ProcessInjector, ReachCableAbortedLandingsRetryFromTheStagingPositionUpToTheLimit)
 {
     auto node = std::make_shared<rclcpp::Node>("fault_injection_reach_cable_abort_limit_test");
     BT::BehaviorTreeFactory factory;
@@ -638,13 +626,39 @@ TEST_F(ProcessInjector, ReachCableRunsOneTakeoffPerAbortedLandingUpToTheLimit)
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
 
     EXPECT_EQ(FaultInjector::Instance().ArmedCount(), 1U);  // the fourth abort was never needed
-    EXPECT_EQ(script.ticks["fly_to_position"], 3);
+    EXPECT_EQ(script.ticks["fly_to_position"], 1) << "the approach runs once";
     EXPECT_EQ(script.ticks["gripper_command_close"], 3);
-    EXPECT_EQ(script.ticks["cable_takeoff_retry"], 3);
+    EXPECT_EQ(script.ticks["release_decision_after_failed_cable_landing"], 3);
+    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_cable_landing"], 3);
+    EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 2);
+    EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 1);
+    EXPECT_EQ(script.ticks["cable_takeoff_retry"], 0);
     EXPECT_EQ(script.ticks["hover_on_cable"], 0);
     std::string terminal_state;
     ASSERT_TRUE(tree.rootBlackboard()->get("landing_terminal_state", terminal_state));
     EXPECT_EQ(terminal_state, "ACTION_ABORTED");
+}
+
+// An attempt that fails before its CableLanding (here: the return to the
+// staging position) ends the attempts: no further landing, the gripper is
+// secured and the mode fails where the aircraft is.
+TEST_F(ProcessInjector, ReachCableAttemptFailingBeforeItsLandingEndsTheAttempts)
+{
+    auto node = std::make_shared<rclcpp::Node>("fault_injection_reach_cable_stale_abort_test");
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["return_to_staging_under_cable"] = [](int) { return BT::NodeStatus::FAILURE; };
+    auto tree = ProductionLandOnCableTree(factory, script, node);
+
+    ArmInMode(Spec(FaultKind::CableLandingAborted, "reach_cable", 60.0, 0.0, 2));
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+
+    EXPECT_EQ(FaultInjector::Instance().ArmedCount(), 1U) << "one landing only";
+    EXPECT_EQ(script.ticks["gripper_command_close"], 1);
+    EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 1);
+    EXPECT_EQ(script.ticks["release_decision_after_failed_approach"], 1);
+    EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 0);
+    EXPECT_EQ(script.ticks["cable_takeoff_retry"], 0);
 }
 
 TEST_F(ProcessInjector, InjectedTakeoffRejectionFailsWithoutAGoal)

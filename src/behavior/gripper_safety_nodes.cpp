@@ -6,6 +6,9 @@
 #include <iii_drone_core/utils/vehicle_clock.hpp>
 
 #include <iii_drone_mission/mission/fault_injector.hpp>
+#include <iii_drone_mission/mission/mission_exit.hpp>
+
+#include <algorithm>
 
 #include <cmath>
 
@@ -303,66 +306,212 @@ NodeStatus GuardCableReleaseDecorator::tick() {
 }
 
 /*****************************************************************************/
-// GripperUnlatchedInFlight
+// CableLandingReleaseDecision
 /*****************************************************************************/
 
-GripperUnlatchedInFlightConditionNode::GripperUnlatchedInFlightConditionNode(
+CableLandingReleaseDecisionActionNode::CableLandingReleaseDecisionActionNode(
     const std::string & name,
     const NodeConfig & config,
-    rclcpp::Node::SharedPtr node
-) : ConditionNode(name, config),
+    rclcpp::Node::SharedPtr node,
+    iii_drone::configuration::Configuration::SharedPtr configuration
+) : StatefulActionNode(name, config),
     node_(node),
+    configuration_(std::move(configuration)),
     board_(*node_, "/payload/charger_gripper/gripper_status"),
-    px4_(*node_) {}
+    px4_(*node_),
+    start_time_(0, 0, node_->get_clock()->get_clock_type()) {}
 
-PortsList GripperUnlatchedInFlightConditionNode::providedPorts() {
+PortsList CableLandingReleaseDecisionActionNode::providedPorts() {
     return {
-        InputPort<double>(
-            "min_open_s", 2.0 * kBoardPeriodS,
-            "How long the board must have reported OPEN (at least two frames, no CLOSED in between)"),
+        InputPort<int>(
+            "hold_ms", 1000,
+            "How long PX4 must report the aircraft hovering on its own thrust without a break"),
         InputPort<double>(
             "hover_thrust_fraction", kReleaseHoverThrustFraction,
-            "Minimum PX4 thrust as a fraction of the hover thrust")
+            "Minimum PX4 thrust as a fraction of the hover thrust (measured, else PX4's assumed)")
     };
 }
 
-NodeStatus GripperUnlatchedInFlightConditionNode::tick() {
-    double min_open_s = 2.0 * kBoardPeriodS;
-    double fraction = kReleaseHoverThrustFraction;
-    getInput("min_open_s", min_open_s);
-    getInput("hover_thrust_fraction", fraction);
-    if (!(min_open_s >= 2.0 * kBoardPeriodS) || !(fraction >= kReleaseHoverThrustFraction)) {
+NodeStatus CableLandingReleaseDecisionActionNode::onStart() {
+    int hold_ms = 1000;
+    getInput("hold_ms", hold_ms);
+    hover_thrust_fraction_ = kReleaseHoverThrustFraction;
+    getInput("hover_thrust_fraction", hover_thrust_fraction_);
+    // Read at use (every tick): a runtime edit applies at once.
+    const double timeout_s = configuration_->GetParameter(kTimeoutParameter).as_double();
+    if (hold_ms < 0 || !(timeout_s > hold_ms / 1000.0) ||
+        !(hover_thrust_fraction_ >= kReleaseHoverThrustFraction)) {
         RCLCPP_ERROR(  // log: once-per-goal (returns FAILURE)
             node_->get_logger(),
-            "GripperUnlatchedInFlightConditionNode::tick(): %s: need min_open_s >= %.1f and "
-            "hover_thrust_fraction >= %.2f, got %.2f and %.2f",
-            name().c_str(), 2.0 * kBoardPeriodS, kReleaseHoverThrustFraction, min_open_s, fraction);
+            "CableLandingReleaseDecisionActionNode::onStart(): %s: need 0 <= hold_ms < %s (%.1f s) and "
+            "hover_thrust_fraction >= %.2f, got %d and %.2f: the gripper is not opened",
+            name().c_str(), kTimeoutParameter, timeout_s, kReleaseHoverThrustFraction, hold_ms,
+            hover_thrust_fraction_);
         return NodeStatus::FAILURE;
     }
+    hold_s_ = hold_ms / 1000.0;
+    start_time_ = node_->get_clock()->now();
+    confirmed_since_.reset();
+    last_wait_log_.reset();
 
-    const rclcpp::Time now = node_->get_clock()->now();
     const auto board = board_.history();
-    std::string reason;
-    if (!board.OpenFor(now, min_open_s)) {
-        reason = board.Describe(now);
-    } else {
-        reason = InFlightWithThrustRefusal(px4_.snapshot(), now, fraction);
-    }
-    if (reason.empty()) {
+    if (board.OpenFrameFresh(start_time_)) {
         RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
             node_->get_logger(),
-            "GripperUnlatchedInFlightConditionNode::tick(): %s: gripper not latched (%s) and the vehicle is in "
-            "flight with thrust.",
+            "CableLandingReleaseDecisionActionNode::onStart(): %s: the board reports OPEN (%s): the gripper holds "
+            "nothing; it may be opened.",
+            name().c_str(), board.Describe(start_time_).c_str());
+        return NodeStatus::SUCCESS;
+    }
+    RCLCPP_INFO(  // log: once-per-goal
+        node_->get_logger(),
+        "CableLandingReleaseDecisionActionNode::onStart(): %s: the board does not report OPEN (%s): waiting up to "
+        "%.1f s for PX4 to confirm the aircraft hovers on its own thrust before the gripper may open.",
+        name().c_str(), board.Describe(start_time_).c_str(), timeout_s);
+    return onRunning();
+}
+
+NodeStatus CableLandingReleaseDecisionActionNode::onRunning() {
+    const rclcpp::Time now = node_->get_clock()->now();
+    const auto board = board_.history();
+    if (board.OpenFrameFresh(now)) {
+        RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
+            node_->get_logger(),
+            "CableLandingReleaseDecisionActionNode::onRunning(): %s: the board now reports OPEN (%s): the gripper "
+            "may be opened.",
             name().c_str(), board.Describe(now).c_str());
         return NodeStatus::SUCCESS;
     }
-    if (LogDue(last_failure_log_, now)) {
+
+    if (iii_drone::mission::MissionControl::Process().ExitLatched()) {
+        RCLCPP_WARN(  // log: once-per-goal (returns FAILURE)
+            node_->get_logger(),
+            "CableLandingReleaseDecisionActionNode::onRunning(): %s: Mission Exit: the gripper is not opened.",
+            name().c_str());
+        return NodeStatus::FAILURE;
+    }
+
+    const std::string refusal = ReleaseGuardViolation(px4_.snapshot(), now, hover_thrust_fraction_);
+    if (refusal.empty()) {
+        if (!confirmed_since_) confirmed_since_ = now;
+        if ((now - *confirmed_since_).seconds() >= hold_s_) {
+            RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
+                node_->get_logger(),
+                "CableLandingReleaseDecisionActionNode::onRunning(): %s: PX4 reports the aircraft hovering on its "
+                "own thrust for %.1f s (board: %s): the gripper may be opened.",
+                name().c_str(), hold_s_, board.Describe(now).c_str());
+            return NodeStatus::SUCCESS;
+        }
+    } else {
+        confirmed_since_.reset();
+    }
+
+    const double elapsed = (now - start_time_).seconds();
+    const double timeout_s = configuration_->GetParameter(kTimeoutParameter).as_double();
+    if (elapsed >= timeout_s) {
+        RCLCPP_ERROR(  // log: once-per-goal (returns FAILURE)
+            node_->get_logger(),
+            "CableLandingReleaseDecisionActionNode::onRunning(): %s: no confirmation within %.1f s that the "
+            "aircraft hovers on its own thrust (%s; board: %s): the gripper is NOT opened, no further cable "
+            "landing attempt; handing over in Hold here.",
+            name().c_str(), timeout_s, refusal.empty() ? "confirmation not yet held" : refusal.c_str(),
+            board.Describe(now).c_str());
+        return NodeStatus::FAILURE;
+    }
+    if (!refusal.empty() && LogDue(last_wait_log_, now)) {
         RCLCPP_INFO(  // log: throttled by LogDue
             node_->get_logger(),
-            "GripperUnlatchedInFlightConditionNode::tick(): %s: the gripper may not be disarmed (opened): %s",
-            name().c_str(), reason.c_str());
+            "CableLandingReleaseDecisionActionNode::onRunning(): %s: waiting for own-thrust hover (%.1f of %.1f s): %s",
+            name().c_str(), elapsed, timeout_s, refusal.c_str());
     }
-    return NodeStatus::FAILURE;
+    return NodeStatus::RUNNING;
+}
+
+void CableLandingReleaseDecisionActionNode::onHalted() {
+    confirmed_since_.reset();
+}
+
+/*****************************************************************************/
+// CableLandingAttempts
+/*****************************************************************************/
+
+CableLandingAttemptsDecorator::CableLandingAttemptsDecorator(
+    const std::string & name,
+    const NodeConfig & config,
+    rclcpp::Node::SharedPtr node,
+    iii_drone::configuration::Configuration::SharedPtr configuration
+) : DecoratorNode(name, config),
+    node_(std::move(node)),
+    configuration_(std::move(configuration)) {}
+
+PortsList CableLandingAttemptsDecorator::providedPorts() {
+    return {
+        InputPort<std::string>(
+            "outcome", "none",
+            "The attempt's outcome: released (its CableLanding failed and the gripper was opened: another "
+            "attempt may follow), hold_here (no further attempt) or none (it failed before its CableLanding)"),
+        OutputPort<int>("attempt", "The current attempt, 1 for the first")
+    };
+}
+
+int CableLandingAttemptsDecorator::maxAttempts() const {
+    // Read at use: a runtime edit applies to the next decision.
+    return std::max<int>(1, static_cast<int>(configuration_->GetParameter(kMaxAttemptsParameter).as_int()));
+}
+
+NodeStatus CableLandingAttemptsDecorator::tick() {
+    if (status() == NodeStatus::IDLE) {
+        attempt_ = 1;
+        setOutput("attempt", attempt_);
+        RCLCPP_INFO(  // log: once-per-goal
+            node_->get_logger(),
+            "CableLandingAttemptsDecorator::tick(): %s: cable landing attempt %d of at most %d.",
+            name().c_str(), attempt_, maxAttempts());
+    }
+    setStatus(NodeStatus::RUNNING);
+    const NodeStatus child_status = child_node_->executeTick();
+    if (child_status == NodeStatus::RUNNING) {
+        return NodeStatus::RUNNING;
+    }
+    resetChild();
+    if (child_status == NodeStatus::SUCCESS) {
+        attempt_ = 0;
+        return NodeStatus::SUCCESS;
+    }
+
+    std::string outcome = "none";
+    getInput("outcome", outcome);
+    const int max_attempts = maxAttempts();
+    if (outcome != kRetryOutcome) {
+        RCLCPP_WARN(  // log: once-per-goal (returns FAILURE)
+            node_->get_logger(),
+            "CableLandingAttemptsDecorator::tick(): %s: attempt %d failed (outcome %s): no further cable landing "
+            "attempt.",
+            name().c_str(), attempt_, outcome.c_str());
+        attempt_ = 0;
+        return NodeStatus::FAILURE;
+    }
+    if (attempt_ >= max_attempts) {
+        RCLCPP_WARN(  // log: once-per-goal (returns FAILURE)
+            node_->get_logger(),
+            "CableLandingAttemptsDecorator::tick(): %s: the last cable landing attempt (%d of %d) failed.",
+            name().c_str(), attempt_, max_attempts);
+        attempt_ = 0;
+        return NodeStatus::FAILURE;
+    }
+    ++attempt_;
+    setOutput("attempt", attempt_);
+    RCLCPP_INFO(  // log: once-per-goal
+        node_->get_logger(),
+        "CableLandingAttemptsDecorator::tick(): %s: cable landing attempt %d of at most %d.",
+        name().c_str(), attempt_, max_attempts);
+    // The next attempt starts at the next tick.
+    return NodeStatus::RUNNING;
+}
+
+void CableLandingAttemptsDecorator::halt() {
+    attempt_ = 0;
+    DecoratorNode::halt();
 }
 
 /*****************************************************************************/
