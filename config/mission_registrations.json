@@ -41,16 +41,6 @@
       "default_for": []
     },
     {
-      "id": "ftp-legacy",
-      "specification": "mission_specification/mission_specification.yaml.ftp_test",
-      "classification": "legacy",
-      "status": "deprecated",
-      "profiles": [
-        "sim"
-      ],
-      "default_for": []
-    },
-    {
       "id": "opti-track-hover",
       "specification": "mission_specification/mission_specification_opti_track_hover.yaml",
       "classification": "production",

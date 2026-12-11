@@ -29,7 +29,7 @@ TEST(MissionCatalogTest, CatalogJsonExplainsUnavailableEntriesWithoutPaths)
     // field flight-basics missions, powerline-approach-experimental and the
     // fourteen fault-injection exercises.
     ASSERT_EQ(compatible.at("entries").size(), 22U);
-    ASSERT_EQ(all.at("entries").size(), 30U);
+    ASSERT_EQ(all.at("entries").size(), 29U);
     for (const auto & entry : all.at("entries")) {
         EXPECT_TRUE(entry.contains("available"));
         EXPECT_TRUE(entry.contains("unavailable_reason"));
@@ -44,7 +44,8 @@ TEST(MissionCatalogTest, SelectionAcceptsLogicalIdsAndRejectsPathLikeValues)
     const auto catalog = mission::MissionCatalog::LoadInstalled();
     EXPECT_EQ(catalog->entryForProfile("inspection-production", "real").classification, "production");
     EXPECT_THROW(static_cast<void>(catalog->entryForProfile("/tmp/mission.yaml", "real")), std::runtime_error);
-    EXPECT_THROW(static_cast<void>(catalog->entryForProfile("ftp-legacy", "real")), std::runtime_error);
+    // A test mission registered for sim only.
+    EXPECT_THROW(static_cast<void>(catalog->entryForProfile("up-down-test", "real")), std::runtime_error);
     try {
         static_cast<void>(catalog->entryForProfile("inspection-production", "opti_track"));
         FAIL() << "inspection-production selected under opti_track";
