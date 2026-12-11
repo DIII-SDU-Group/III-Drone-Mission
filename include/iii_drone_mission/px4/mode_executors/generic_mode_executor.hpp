@@ -12,6 +12,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 /*****************************************************************************/
@@ -64,6 +65,8 @@
 #include <iii_drone_interfaces/action/mode_executor_action.hpp>
 
 #include <iii_drone_interfaces/msg/combined_drone_awareness.hpp>
+#include <iii_drone_interfaces/msg/custom_operation_mode_status.hpp>
+#include <iii_drone_interfaces/msg/maneuver_queue.hpp>
 
 #include <iii_drone_interfaces/srv/pl_mapper_command.hpp>
 
@@ -301,6 +304,17 @@ namespace px4 {
         // vehicle is perched with a confirmed latch (then stopped once it is
         // no longer). Runs whenever the executor is not active.
         rclcpp::TimerBase::SharedPtr pl_mapper_end_timer_;
+        // Who else owns control: the mapper is left to the Custom Operation
+        // while it owns control, and to a maneuver that uses the line while
+        // one is in progress (pl_mapper_end_gate.hpp).
+        rclcpp::Subscription<iii_drone_interfaces::msg::CustomOperationModeStatus>::SharedPtr custom_operation_status_sub_;
+        rclcpp::Subscription<iii_drone_interfaces::msg::ManeuverQueue>::SharedPtr maneuver_queue_sub_;
+        mutable std::mutex end_gate_mutex_;
+        std::optional<iii_drone_interfaces::msg::CustomOperationModeStatus> custom_operation_status_;
+        std::chrono::steady_clock::time_point custom_operation_status_at_{};
+        std::optional<iii_drone_interfaces::msg::ManeuverQueue> maneuver_queue_;
+        std::chrono::steady_clock::time_point maneuver_queue_at_{};
+        std::string last_end_gate_refusal_;
         void plMapperEndTick();
         // Fresh awareness (at most 2 s old): on the cable with a confirmed
         // latch. No value without fresh awareness.
