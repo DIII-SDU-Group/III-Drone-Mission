@@ -27,9 +27,9 @@ TEST(MissionCatalogTest, CatalogJsonExplainsUnavailableEntriesWithoutPaths)
     const auto all = nlohmann::json::parse(catalog->catalogJson("real", true));
     // inspection-production, reach-charge-leave-experimental, the five
     // field flight-basics missions, powerline-approach-experimental and the
-    // twelve fault-injection exercises.
-    ASSERT_EQ(compatible.at("entries").size(), 20U);
-    ASSERT_EQ(all.at("entries").size(), 28U);
+    // fourteen fault-injection exercises.
+    ASSERT_EQ(compatible.at("entries").size(), 22U);
+    ASSERT_EQ(all.at("entries").size(), 30U);
     for (const auto & entry : all.at("entries")) {
         EXPECT_TRUE(entry.contains("available"));
         EXPECT_TRUE(entry.contains("unavailable_reason"));

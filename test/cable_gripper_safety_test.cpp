@@ -1700,6 +1700,7 @@ TEST_F(TreeSafety, InjectedReleaseHoverUnconfirmedFailsAtTheDeadline)
     fixture.Px4(103.1, false, 0.5);
     EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::FAILURE);
 
+    fixture.decision.haltNode();  // the tree resets it before the next decision
     fixture.board.Frame(104.0, false);
     EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS) << "the next decision: the real OPEN";
 }
@@ -1720,6 +1721,7 @@ TEST_F(TreeSafety, InjectedReleaseOpenUnconfirmedTimesOut)
     fixture.board.Frame(103.1, false);
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::FAILURE);
 
+    fixture.wait.haltNode();  // the tree resets it before the next wait
     fixture.board.Frame(104.0, false);
     fixture.board.Frame(105.0, false);
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "the next wait: confirmed, not yet held";
