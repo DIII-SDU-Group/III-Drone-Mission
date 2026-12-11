@@ -776,9 +776,31 @@ TEST_F(TreeSafety, ReachCableFailedOpenAfterAFailedLandingHandsOverHere)
     auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
     EXPECT_EQ(script.ticks["cable_landing"], 1);
+    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_cable_landing"], 8) << "retried for 4 s";
     EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 0);
     EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 0);
     EXPECT_EQ(script.ticks["log_hand_over_without_release"], 1);
+}
+
+// The node's OPEN gate refuses at first (one OPEN frame not yet confirmed, or
+// no fresh PX4 thrust sample: SIM 2026-12-11): the OPEN is retried and the
+// attempts go on once it is accepted.
+TEST_F(TreeSafety, ReachCableRetriesARefusedOpenAfterAFailedLanding)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["cable_landing"] = [](int count) {
+        return count == 1 ? BT::NodeStatus::FAILURE : BT::NodeStatus::SUCCESS;
+    };
+    script.outcome["gripper_command_open_after_failed_cable_landing"] = [](int count) {
+        return count < 3 ? BT::NodeStatus::FAILURE : BT::NodeStatus::SUCCESS;
+    };
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_cable_landing"], 3);
+    EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 1);
+    EXPECT_EQ(script.ticks["cable_landing"], 2);
+    EXPECT_EQ(script.ticks["land"], 1);
 }
 
 // G4: cable_landing_max_attempts CableLandings in total (the first included,

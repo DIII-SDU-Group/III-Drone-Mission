@@ -381,11 +381,17 @@
                                     ID="CableLandingReleaseDecision"
                                     name="release_decision_after_failed_cable_landing"
                                 />
-                                <Action
-                                    ID="GripperCommand"
-                                    name="gripper_command_open_after_failed_cable_landing"
-                                    gripper_command="0"
-                                />
+                                <!-- The node's OPEN gate may refuse at first (one OPEN frame,
+                                     or no fresh PX4 thrust sample yet): retried for 4 s. -->
+                                <RetryUntilSuccessful name="gripper_command_open_after_failed_cable_landing_retry" num_attempts="8">
+                                    <Decorator ID="VehicleDelay" name="delay_gripper_command_open_after_failed_cable_landing" delay_msec="500">
+                                        <Action
+                                            ID="GripperCommand"
+                                            name="gripper_command_open_after_failed_cable_landing"
+                                            gripper_command="0"
+                                        />
+                                    </Decorator>
+                                </RetryUntilSuccessful>
                                 <Script
                                     name="released_after_failed_cable_landing"
                                     code="cable_landing_outcome := 'released'"
@@ -473,11 +479,17 @@
                         ID="CableLandingReleaseDecision"
                         name="release_decision_after_failed_approach"
                     />
-                    <Action
-                        ID="GripperCommand"
-                        name="gripper_command_open_after_failed_approach"
-                        gripper_command="0"
-                    />
+                    <!-- The node's OPEN gate may refuse at first (one OPEN frame,
+                         or no fresh PX4 thrust sample yet): retried for 4 s. -->
+                    <RetryUntilSuccessful name="gripper_command_open_after_failed_approach_retry" num_attempts="8">
+                        <Decorator ID="VehicleDelay" name="delay_gripper_command_open_after_failed_approach" delay_msec="500">
+                            <Action
+                                ID="GripperCommand"
+                                name="gripper_command_open_after_failed_approach"
+                                gripper_command="0"
+                            />
+                        </Decorator>
+                    </RetryUntilSuccessful>
                 </Sequence>
                 <Action
                     ID="LogMessage"
