@@ -230,7 +230,7 @@
             <Action
                 ID="LogMessage"
                 name="log_push_failed"
-                message="Leave cable: push or release not established; keeping the gripper closed and landing on the cable under PX4 Land (PX4 disarms on its land detector)."
+                message="Leave cable: push or release not established; keeping the gripper closed and landing on the cable under PX4 Land (disarmed by PX4 or by a non-forced disarm once PX4 reports landed)."
                 log_level="3"
             />
             <RetryUntilSuccessful name="gripper_keep_closed_retry" num_attempts="3">
