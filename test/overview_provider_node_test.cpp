@@ -22,6 +22,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 
+#include <iii_drone_interfaces/srv/pl_mapper_command.hpp>
 #include <iii_drone_mission/mission/overview_gnss_persistence.hpp>
 #include <iii_drone_mission/mission/powerline_overview_provider_node/powerline_overview_provider_node.hpp>
 #include <iii_drone_mission/mission/pylon_overview_provider_node/pylon_overview_provider_node.hpp>
@@ -616,4 +617,90 @@ TEST_F(OverviewProviderNodeTest, PreV3OverviewIsLookedForOnlyInTheConfiguredRoot
     EXPECT_FALSE(overview->valid);
     EXPECT_NE(overview->message.find("pre-v3 format at " + legacy.string()), std::string::npos)
         << overview->message;
+}
+
+namespace {
+
+/** The PL mapper's side of a capture: its lines, and a command service that
+ * records every command it receives. */
+class FakeMapper {
+public:
+    FakeMapper(const rclcpp::Node::SharedPtr & node, std::uint8_t estimate) : node_(node), estimate_(estimate) {
+        publisher_ = node_->create_publisher<iii_drone_interfaces::msg::Powerline>("/perception/pl_mapper/powerline", 10);
+        service_ = node_->create_service<iii_drone_interfaces::srv::PLMapperCommand>(
+            "/perception/pl_mapper/pl_mapper_command",
+            [this](
+                const std::shared_ptr<iii_drone_interfaces::srv::PLMapperCommand::Request> request,
+                std::shared_ptr<iii_drone_interfaces::srv::PLMapperCommand::Response> response) {
+                commands_.fetch_add(1);
+                last_command_ = request->pl_mapper_cmd.command;
+                response->pl_mapper_ack = iii_drone_interfaces::srv::PLMapperCommand::Response::PL_MAPPER_ACK_SUCCESS;
+            });
+        thread_ = std::thread([this]() {
+            while (running_) {
+                auto powerline = worldPowerline();
+                powerline.stamp = node_->now();
+                powerline.estimate = estimate_;
+                publisher_->publish(powerline);
+                std::this_thread::sleep_for(50ms);
+            }
+        });
+    }
+    ~FakeMapper() {
+        running_ = false;
+        thread_.join();
+    }
+    int commands() const { return commands_.load(); }
+
+private:
+    rclcpp::Node::SharedPtr node_;
+    std::uint8_t estimate_;
+    rclcpp::Publisher<iii_drone_interfaces::msg::Powerline>::SharedPtr publisher_;
+    rclcpp::Service<iii_drone_interfaces::srv::PLMapperCommand>::SharedPtr service_;
+    std::atomic<int> commands_{0};
+    std::atomic<std::uint8_t> last_command_{0};
+    std::atomic<bool> running_{true};
+    std::thread thread_;
+};
+
+}  // namespace
+
+// User decision 2026-12-11: storing the overview only stores it. The
+// provider takes the running mapper's measured lines and sends the mapper no
+// command (it used to send START; the Runtime then froze, later stopped it).
+TEST_F(OverviewProviderNodeTest, StoringTheOverviewSendsThePlMapperNoCommand) {
+    const auto directory = freshDirectory("powerline_store_only");
+    const auto file = directory / "powerline_overview.yaml";
+    px4_->setOrigin(makeOrigin(55.3675, 10.4312, 12.0F, 5000000));
+    FakeMapper mapper(client_node_, iii_drone_interfaces::msg::Powerline::ESTIMATE_MEASURED);
+    auto provider = start<PowerlineOverviewProviderNode>("sim", file);
+    std::this_thread::sleep_for(300ms);
+
+    auto request = std::make_shared<UpdatePowerline::Request>();
+    request->timeout_s = 8;
+    auto response = call<UpdatePowerline>(kUpdatePowerline, request);
+    ASSERT_TRUE(response);
+    EXPECT_TRUE(response->success) << response->message;
+    EXPECT_TRUE(std::filesystem::exists(file));
+    EXPECT_EQ(mapper.commands(), 0);
+}
+
+// Held lines are no overview: a frozen mapper's lines are refused, and the
+// capture neither starts nor otherwise commands the mapper.
+TEST_F(OverviewProviderNodeTest, HeldMapperLinesAreRefusedAndTheMapperKeepsItsState) {
+    const auto directory = freshDirectory("powerline_store_held");
+    const auto file = directory / "powerline_overview.yaml";
+    px4_->setOrigin(makeOrigin(55.3675, 10.4312, 12.0F, 5000000));
+    FakeMapper mapper(client_node_, iii_drone_interfaces::msg::Powerline::ESTIMATE_FROZEN);
+    auto provider = start<PowerlineOverviewProviderNode>("sim", file);
+    std::this_thread::sleep_for(300ms);
+
+    auto request = std::make_shared<UpdatePowerline::Request>();
+    request->timeout_s = 2;
+    auto response = call<UpdatePowerline>(kUpdatePowerline, request);
+    ASSERT_TRUE(response);
+    EXPECT_FALSE(response->success);
+    EXPECT_NE(response->message.find("frozen, not measured"), std::string::npos) << response->message;
+    EXPECT_FALSE(std::filesystem::exists(file));
+    EXPECT_EQ(mapper.commands(), 0);
 }
