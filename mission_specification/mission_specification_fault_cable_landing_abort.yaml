@@ -1,14 +1,15 @@
 # Fault-injection exercise fault-cable-landing-abort (real, sim, hil; experimental):
-# reach cable: every cable landing is reported accepted then aborted without climbing, and the gripper check never sees CLOSED; three attempts, then Hold.
+# reach cable: every cable landing is reported accepted then aborted without climbing; after each the gripper opens and the next attempt starts from the staging position; after the third, Hold at the staging position.
 # 
-# Each attempt flies the real approach (FlyToObject and HoverByObject 1.5 m
-# below the conductor, gripper close command) but sends no landing goal: the
-# landing reports ACCEPTED then ACTION_ABORTED. The abort branch runs the
-# CableTakeoff retry (1.5 m down, or rejected by Core), waits 2 s, and the
-# gripper check fails (injected). After the third abort the landing fails:
-# the board reports the gripper OPEN (no contact) while PX4 reports the vehicle
-# in flight, so the gripper is disarmed (opened) and the mode fails into Hold
-# below the line.
+# Every landing sends no landing goal and reports ACCEPTED then
+# ACTION_ABORTED (no contact; the first attempt flies the real approach:
+# FlyToObject and HoverByObject 1.5 m below the conductor). After each failed
+# landing the release decision finds the board reporting the gripper OPEN, so
+# the gripper is opened; the next attempt flies back to the staging position
+# (FlyToObject), closes the gripper (verified) and lands again. After the
+# third (cable_landing_max_attempts, default 3) the gripper is opened, the
+# vehicle flies back to the staging position and the mode fails into Hold
+# there.
 # 
 # The first mode arms the faults (InjectFault), holds 3 s and hands over to
 # the production modes, whose trees are byte-identical to the production

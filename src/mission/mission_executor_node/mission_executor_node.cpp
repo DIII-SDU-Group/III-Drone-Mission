@@ -368,6 +368,8 @@ MissionExecutorNode::~MissionExecutorNode() {
     CapabilityGate::Process().Clear();
     // The process-wide gripper board (Leave Cable reuses a latch since the landing).
     iii_drone::behavior::gripper_safety::SharedGripperBoard::Clear();
+    // The latch criteria source reads this node's parameters.
+    iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource(nullptr);
     stopOdometryIngress();
 }
 
@@ -409,8 +411,13 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
         // and the same rule as Core's GripperEvidence. Read whenever a board
         // history starts a CLOSED run.
         const auto parameters = configurator_->GetConfiguration("mode_executor");
-        iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource([parameters]() {
+        const std::weak_ptr<Configurator<rclcpp_lifecycle::LifecycleNode>> configurator = configurator_;
+        iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource([parameters, configurator]() {
             iii_drone::behavior::gripper_safety::LatchCriteria criteria;
+            // The configurator keeps the parameters; cleanup clears this
+            // source before it goes (the defaults meanwhile).
+            const auto alive = configurator.lock();
+            if (!alive) return criteria;
             criteria.use_window = parameters->GetParameter(
                 "/control/maneuver_controller/cable_latch_use_closed_window").as_bool();
             criteria.min_frames = static_cast<int>(parameters->GetParameter(
@@ -943,6 +950,7 @@ void MissionExecutorNode::cleanup() {
     // Configurator
     if (configurator_ != nullptr) {
         RCLCPP_INFO(get_logger(), "MissionExecutorNode::cleanup(): Cleaning up configurator.");
+        iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource(nullptr);
         configurator_.reset();
         configurator_ = nullptr;
     }

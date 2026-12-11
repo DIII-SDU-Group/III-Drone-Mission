@@ -852,6 +852,9 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_cable_gripper_safety_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_cable_gripper_safety_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_cable_gripper_safety_test ${dependencies})
+    # The trees no installed mission uses (reach_cable_tree_simple.xml).
+    target_compile_definitions(iii_drone_cable_gripper_safety_test PRIVATE
+      III_MISSION_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   endif()
 endif()
 

@@ -320,18 +320,24 @@ The package test suite currently validates:
   never touching the cable (`fault_missions_test.cpp`); the catalog rules
   (`test_mission_catalog.py`)
 - gripper safety on the cable (docs/mission-and-behavior-layer.md, "Gripper
-  safety on the cable"): latched only on a confirmed run of CLOSED frames
-  (with the charger's power), a latch loss sticky per node, replays of the
-  2026-12-08 false latches through the real `VerifyGripperClosed`, the
-  executor's Land-on-the-cable policy, the commanded
-  CLOSE, the release gate and guard, the executor's disarm matrix, and the
-  production Reach Cable and Leave Cable trees with stand-ins (latched landing,
-  not latched, gripper lost under Land, failed push, failed or refused
-  release, thrust drop or landed after the open, close not sent)
+  safety on the cable"): the latch is the board's CLOSED flag (the first
+  fresh CLOSED frame, or the CLOSED window when enabled; read at each new
+  run), a latch loss sticky per node, the 2026-12-08 false latches with the
+  window, the executor's Land-on-the-cable policy, the commanded CLOSE, the
+  release gate and guard, the release decision after a failed cable landing
+  (OPEN at once; CLOSED waits for own-thrust hover; the deadline), the
+  executor's disarm matrix, and the production Reach Cable and Leave Cable
+  trees with stand-ins (straight to Land after a successful landing, PX4's
+  own disarm without a deadline, gripper lost under Land, the retries with
+  the release decision and the return to the staging position, the attempt
+  limit read at each decision, the release deadline, the hand-over at the
+  staging position, failures before the landing, failed push, failed or
+  refused release, thrust drop or landed after the open, close not sent)
   (`cable_gripper_safety_test.cpp`, `verify_gripper_closed_test.cpp`); a lint
-  over every mission tree: no forced disarm, every disarm, Land and arm of a
-  gripper tree after a fresh `VerifyGripperClosed`, every open after a release
-  gate, every CableLanding after a verified close
+  over every mission tree: no forced disarm, every disarm and arm of a
+  gripper tree after a fresh `VerifyGripperClosed`, every Land after one or
+  straight after a successful cable landing, no disarm in Reach Cable, every
+  open after a release gate, every CableLanding after a verified close
   (`test_gripper_safety_tree_lint.py`)
 - literal waypoint lists, stick takeover and handoff-scoped failsafe deferral
 

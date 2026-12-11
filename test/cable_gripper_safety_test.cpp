@@ -213,28 +213,20 @@ TEST(GripperBoardHistory, TheProcessRuleIsReadWhenACLOSEDRunBegins)
     safety::SetProcessLatchCriteria(safety::LatchCriteria{});
 }
 
-// A gripper that just latched is never opened: OPEN for two board periods,
-// over at least two frames, no CLOSED in between, last frame fresh.
-TEST(GripperBoardHistory, OpenForTwoBoardPeriodsWithoutAClosedFrame)
+// The release decision's OPEN: the last frame fresh and OPEN (an OPEN is
+// always real); a CLOSED or a stale frame is not.
+TEST(GripperBoardHistory, AnOpenFrameIsFreshForTwoAndAHalfBoardPeriods)
 {
-    safety::GripperBoardHistory history;
+    safety::GripperBoardHistory history{safety::LatchCriteria{}};
+    EXPECT_FALSE(history.OpenFrameFresh(T(10.0))) << "no frame";
     history.OnFrame(false, T(10.0));
-    EXPECT_FALSE(history.OpenFor(T(12.0), 2.0)) << "one frame only";
-    history.OnFrame(false, T(11.0));
-    EXPECT_FALSE(history.OpenFor(T(11.5), 2.0));
-    EXPECT_TRUE(history.OpenFor(T(12.0), 2.0));
-    EXPECT_FALSE(history.OpenFor(T(13.6), 2.0)) << "last frame stale";
-
-    history.OnFrame(true, T(12.0));
-    history.OnFrame(false, T(13.0));
+    EXPECT_TRUE(history.OpenFrameFresh(T(10.0)));
+    EXPECT_TRUE(history.OpenFrameFresh(T(12.5)));
+    EXPECT_FALSE(history.OpenFrameFresh(T(12.6))) << "stale";
+    history.OnFrame(true, T(13.0));
+    EXPECT_FALSE(history.OpenFrameFresh(T(13.0)));
     history.OnFrame(false, T(14.0));
-    EXPECT_FALSE(history.OpenFor(T(14.5), 2.0)) << "the window restarts after a CLOSED frame";
-    EXPECT_TRUE(history.OpenFor(T(15.0), 2.0));
-
-    // A gap in which a CLOSED frame may have been missed restarts it too.
-    history.OnFrame(false, T(20.0));
-    history.OnFrame(false, T(21.0));
-    EXPECT_FALSE(history.OpenFor(T(21.5), 2.0));
+    EXPECT_TRUE(history.OpenFrameFresh(T(14.0))) << "one OPEN frame is enough";
 }
 
 // R1: only a fresh commanded CLOSE (not a single, possibly durable, sample).
@@ -412,7 +404,25 @@ struct NodeScript
     std::vector<std::string> order;
     std::map<std::string, std::function<BT::NodeStatus(int)>> outcome;
     std::vector<bool> disarm_forced;
+    // /behavior/cable_landing_max_attempts, read by the real CableLandingAttempts.
+    int max_attempts = 3;
 };
+
+// A Configuration whose parameters the test sets (read at each use).
+iii_drone::configuration::Configuration::SharedPtr TestConfiguration(
+    const std::string & name, const std::function<rclcpp::Parameter(const std::string &)> & getter,
+    const std::vector<std::pair<std::string, rclcpp::ParameterType>> & entries)
+{
+    std::vector<iii_drone::configuration::configuration_entry_t> configuration_entries;
+    for (const auto & [parameter, type] : entries) configuration_entries.emplace_back(parameter, type);
+    return std::make_shared<iii_drone::configuration::Configuration>(name, configuration_entries, getter);
+}
+
+rclcpp::Node::SharedPtr AttemptsNode()
+{
+    static std::atomic<int> count{0};
+    return std::make_shared<rclcpp::Node>("cable_landing_attempts_test_" + std::to_string(count++));
+}
 
 class ScriptedNode : public BT::SyncActionNode
 {
@@ -511,11 +521,9 @@ void RegisterInstantBuiltins(BT::BehaviorTreeFactory & factory)
 
 const char * kMission = "reach-charge-leave-experimental";
 
-BT::Tree ProductionTree(
+void RegisterStandIns(
     BT::BehaviorTreeFactory & factory,
     NodeScript & script,
-    const std::string & mode_key,
-    const std::string & tree_id,
     const rclcpp::Node::SharedPtr & guard_node = nullptr,
     const rclcpp::Node::SharedPtr & gripper_node = nullptr,
     const rclcpp::Node::SharedPtr & verify_node = nullptr)
@@ -525,6 +533,14 @@ BT::Tree ProductionTree(
         const auto id = manifest.registration_ID;
         if (id == "StringEquals") {
             factory.registerNodeType<iii_drone::behavior::StringEqualsConditionNode>("StringEquals");
+        } else if (id == "CableLandingAttempts") {
+            auto configuration = TestConfiguration(
+                "cable_landing_attempts_decorator",
+                [&script](const std::string & name) { return rclcpp::Parameter(name, script.max_attempts); },
+                {{iii_drone::behavior::CableLandingAttemptsDecorator::kMaxAttemptsParameter,
+                  rclcpp::ParameterType::PARAMETER_INTEGER}});
+            factory.registerNodeType<iii_drone::behavior::CableLandingAttemptsDecorator>(
+                "CableLandingAttempts", AttemptsNode(), configuration);
         } else if (id == "RetryUntilSuccessfulOnAborted") {
             factory.registerNodeType<iii_drone::behavior::RetryUntilSuccessfulOnAbortedDecorator>(
                 "RetryUntilSuccessfulOnAborted");
@@ -554,16 +570,45 @@ BT::Tree ProductionTree(
             });
         }
     }
+}
+
+BT::Tree TreeFromXml(BT::BehaviorTreeFactory & factory, const std::string & xml, const std::string & tree_id)
+{
+    factory.registerBehaviorTreeFromText(WithoutTimedBuiltins(xml));
+    auto blackboard = BT::Blackboard::create();
+    blackboard->set("target_cable_id", 1);
+    return factory.createTree(tree_id, blackboard);
+}
+
+BT::Tree ProductionTree(
+    BT::BehaviorTreeFactory & factory,
+    NodeScript & script,
+    const std::string & mode_key,
+    const std::string & tree_id,
+    const rclcpp::Node::SharedPtr & guard_node = nullptr,
+    const rclcpp::Node::SharedPtr & gripper_node = nullptr,
+    const rclcpp::Node::SharedPtr & verify_node = nullptr)
+{
+    RegisterStandIns(factory, script, guard_node, gripper_node, verify_node);
     const auto catalog = iii_drone::mission::MissionCatalog::LoadInstalled();
     const iii_drone::mission::MissionSpecification specification(
         catalog, catalog->entryForProfile(kMission, "real"), nullptr);
     std::ifstream file(specification.GetMissionSpecificationEntry(mode_key).behavior_tree_xml_file);
     std::stringstream xml;
     xml << file.rdbuf();
-    factory.registerBehaviorTreeFromText(WithoutTimedBuiltins(xml.str()));
-    auto blackboard = BT::Blackboard::create();
-    blackboard->set("target_cable_id", 1);
-    return factory.createTree(tree_id, blackboard);
+    return TreeFromXml(factory, xml.str(), tree_id);
+}
+
+// A tree of this package's sources that no installed mission uses.
+BT::Tree SourceTree(
+    BT::BehaviorTreeFactory & factory, NodeScript & script, const std::string & relative_path,
+    const std::string & tree_id)
+{
+    RegisterStandIns(factory, script);
+    std::ifstream file(std::string(III_MISSION_SOURCE_DIR) + "/" + relative_path);
+    std::stringstream xml;
+    xml << file.rdbuf();
+    return TreeFromXml(factory, xml.str(), tree_id);
 }
 
 BT::NodeStatus Fails(int) { return BT::NodeStatus::FAILURE; }
@@ -596,210 +641,273 @@ protected:
 
 }  // namespace
 
-// R1/R2: close, verify commanded CLOSE, land on the cable, verify latched,
-// PX4 Land, then at most a non-forced disarm with the gripper still latched.
-TEST_F(TreeSafety, ReachCableLatchedLandingLandsThenDisarmsWithoutForce)
+// The last position of name in the order, npos when never ticked.
+std::size_t LastPosition(const NodeScript & script, const std::string & name)
+{
+    for (std::size_t i = script.order.size(); i > 0; --i) {
+        if (script.order[i - 1] == name) return i - 1;
+    }
+    return std::string::npos;
+}
+
+// F (spec 2026-12-11): after a successful CableLanding straight to PX4 Land
+// (no awareness sleep, no HoverOnCable, no 1 s sleep, no latched check
+// before the Land; the mode executor's Land gate checks the held latch),
+// then PX4's own disarm (no disarm from the mission), then the outcome check.
+TEST_F(TreeSafety, ReachCableSuccessfulLandingGoesStraightToLand)
 {
     BT::BehaviorTreeFactory factory;
     NodeScript script;
-    script.outcome["verify_disarmed"] = Fails;  // PX4 has not disarmed by itself yet
     auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::SUCCESS);
 
     EXPECT_EQ(script.ticks["cable_landing"], 1);
     EXPECT_EQ(script.ticks["land"], 1);
-    EXPECT_EQ(script.ticks["disarm_on_cable"], 1);
-    EXPECT_LT(Position(script, "disarm_on_cable"), Position(script, "verify_gripper_latched_after_disarm"));
-    ASSERT_FALSE(script.disarm_forced.empty());
-    for (const bool forced : script.disarm_forced) {
-        EXPECT_FALSE(forced);
-    }
     EXPECT_LT(Position(script, "gripper_command_close"), Position(script, "verify_gripper_close_commanded"));
-    EXPECT_LT(Position(script, "verify_gripper_close_commanded"), Position(script, "cable_landing"));
-    EXPECT_LT(Position(script, "cable_landing"), Position(script, "verify_gripper_latched_before_land"));
-    EXPECT_EQ(Position(script, "verify_gripper_latched_before_land") + 1, Position(script, "land"));
-    EXPECT_EQ(Position(script, "verify_gripper_latched_before_disarm") + 1, Position(script, "disarm_on_cable"));
-    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_landing"], 0);
+    EXPECT_EQ(Position(script, "verify_gripper_close_commanded") + 1, Position(script, "cable_landing"));
+    // Only the mapper freeze (a service call) lies between the landing and the Land.
+    EXPECT_EQ(Position(script, "cable_landing") + 1, Position(script, "pl_mapper_command_freeze"));
+    EXPECT_EQ(Position(script, "pl_mapper_command_freeze") + 1, Position(script, "land"));
+    EXPECT_EQ(Position(script, "land") + 1, Position(script, "verify_disarmed"));
+    EXPECT_LT(Position(script, "verify_disarmed"), Position(script, "verify_gripper_latched_after_disarm"));
+    for (const char * removed : {"wait_for_on_cable_awareness", "hover_on_cable", "sleep",
+                                 "verify_gripper_latched_before_land", "disarm_on_cable"}) {
+        EXPECT_EQ(script.ticks[removed], 0) << removed;
+    }
+    EXPECT_TRUE(script.disarm_forced.empty()) << "the mission never sends a disarm";
+    EXPECT_EQ(script.ticks["release_decision_after_failed_cable_landing"], 0);
+    EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 0);
 }
 
-// PX4's land detector disarms on its own: no disarm command at all.
-TEST_F(TreeSafety, ReachCableEndsOnPx4AutoDisarmWithTheGripperLatched)
+// PX4's own disarm is awaited without a deadline: the mission sends none.
+TEST_F(TreeSafety, ReachCableWaitsForPx4sOwnDisarmWithoutADeadline)
 {
     BT::BehaviorTreeFactory factory;
     NodeScript script;
+    script.outcome["verify_disarmed"] = [](int count) {
+        return count > 500 ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    };
     auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::SUCCESS);
-    EXPECT_EQ(script.ticks["land"], 1);
-    EXPECT_EQ(script.ticks["disarm_on_cable"], 0);
-    EXPECT_GE(script.ticks["verify_gripper_latched_after_disarm"], 1);
+    EXPECT_EQ(script.ticks["verify_disarmed"], 501);
+    EXPECT_TRUE(script.disarm_forced.empty());
+    EXPECT_EQ(script.ticks["verify_gripper_latched_after_disarm"], 1);
 }
 
-// R2: not latched after the landing: no Land and no disarm on the cable.
-TEST_F(TreeSafety, ReachCableNotLatchedNeverLandsOrDisarmsOnTheCable)
-{
-    BT::BehaviorTreeFactory factory;
-    NodeScript script;
-    script.outcome["verify_gripper_latched_before_land"] = Fails;
-    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
-    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
-    EXPECT_EQ(script.ticks["verify_gripper_latched_before_land"], 30);
-    EXPECT_EQ(script.ticks["land"], 0);
-    EXPECT_EQ(script.ticks["disarm_on_cable"], 0);
-}
-
-/*****************************************************************************/
-// Replay of the 2026-12-08 15:23 false cable landing: the board flickers
-// CLOSED/OPEN at 1 Hz while Core (as it did then) reports the CableLanding
-// succeeded. The real VerifyGripperClosed node reads the replayed frames;
-// no Land may be commanded. A genuine latch (CLOSED throughout) lands.
-/*****************************************************************************/
-
-namespace {
-
-class BoardReplay
-{
-public:
-    BoardReplay(const rclcpp::Node::SharedPtr & node, std::vector<bool> pattern)
-    : publisher_(node->create_publisher<magnetic_charger_gripper_interfaces::msg::GripperStatus>(
-          "/payload/charger_gripper/gripper_status", rclcpp::QoS(rclcpp::KeepLast(1)).best_effort())),
-      thread_([this, pattern]() {
-          for (std::size_t i = 0; !stop_; ++i) {
-              magnetic_charger_gripper_interfaces::msg::GripperStatus status;
-              status.gripper_status = pattern[i % pattern.size()]
-                  ? magnetic_charger_gripper_interfaces::msg::GripperStatus::GRIPPER_STATUS_CLOSED
-                  : magnetic_charger_gripper_interfaces::msg::GripperStatus::GRIPPER_STATUS_OPEN;
-              publisher_->publish(status);
-              for (int k = 0; k < 10 && !stop_; ++k) std::this_thread::sleep_for(100ms);  // 1 Hz
-          }
-      }) {}
-    ~BoardReplay()
-    {
-        stop_ = true;
-        thread_.join();
-    }
-
-private:
-    rclcpp::Publisher<magnetic_charger_gripper_interfaces::msg::GripperStatus>::SharedPtr publisher_;
-    std::atomic<bool> stop_{false};
-    std::thread thread_;
-};
-
-/** The CLOSED window (cable_latch_use_closed_window true), 4 frames over 2.5 s. */
-safety::LatchCriteria WindowCriteria()
-{
-    safety::LatchCriteria criteria;
-    criteria.use_window = true;
-    return criteria;
-}
-
-/** Ticks the tree in real time (the Delays stay real) while the node spins. */
-BT::NodeStatus TickWithSpin(BT::Tree & tree, const rclcpp::Node::SharedPtr & node)
-{
-    rclcpp::executors::SingleThreadedExecutor executor;
-    executor.add_node(node);
-    std::atomic<bool> stop{false};
-    std::thread spinner([&]() {
-        while (!stop) executor.spin_some(20ms);
-    });
-    // The tree runs at test speed (instant Delays): let the node receive
-    // five seconds of frames first, as it does during a real landing.
-    std::this_thread::sleep_for(5s);
-    const auto status = tree.tickWhileRunning(10ms);
-    stop = true;
-    spinner.join();
-    return status;
-}
-
-}  // namespace
-
-TEST_F(TreeSafety, ReplayOfTheFifteenTwentyThreeFlickerCommandsNoLand)
-{
-    safety::SetProcessLatchCriteria(WindowCriteria());  // 4 frames over 2.5 s
-    auto node = std::make_shared<rclcpp::Node>("replay_fifteen_twenty_three");
-    // 15:27:07.58 CLOSED, 08.58 OPEN, 09.58 CLOSED, 10.58 OPEN, repeated.
-    BoardReplay replay(node, {true, false, true, false});
-    BT::BehaviorTreeFactory factory;
-    NodeScript script;
-    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore", nullptr, nullptr, node);
-    EXPECT_EQ(TickWithSpin(tree, node), BT::NodeStatus::FAILURE);
-    EXPECT_EQ(script.ticks["cable_landing"], 1);
-    EXPECT_EQ(script.ticks["land"], 0);
-    EXPECT_EQ(script.ticks["disarm_on_cable"], 0);
-}
-
-TEST_F(TreeSafety, ReplayOfTheFifteenTwentySevenRunCommandsNoLand)
-{
-    safety::SetProcessLatchCriteria(WindowCriteria());
-    auto node = std::make_shared<rclcpp::Node>("replay_fifteen_twenty_seven");
-    // 15:30:05.18 .. 07.18 three CLOSED frames, then OPEN.
-    BoardReplay replay(node, {true, true, true, false, false, false});
-    BT::BehaviorTreeFactory factory;
-    NodeScript script;
-    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore", nullptr, nullptr, node);
-    EXPECT_EQ(TickWithSpin(tree, node), BT::NodeStatus::FAILURE);
-    EXPECT_EQ(script.ticks["land"], 0);
-}
-
-TEST_F(TreeSafety, ReplayOfAGenuineLatchLands)
-{
-    safety::SetProcessLatchCriteria(WindowCriteria());
-    auto node = std::make_shared<rclcpp::Node>("replay_genuine_latch");
-    BoardReplay replay(node, {true});
-    BT::BehaviorTreeFactory factory;
-    NodeScript script;
-    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore", nullptr, nullptr, node);
-    // The tree ends successfully (PX4's own disarm is scripted as success).
-    EXPECT_EQ(TickWithSpin(tree, node), BT::NodeStatus::SUCCESS);
-    EXPECT_EQ(script.ticks["land"], 1);
-}
-
-// R2: the gripper let go under PX4 Land (the vehicle came down to the
-// ground): the mission never disarms; PX4 does, on the ground, and Reach
-// Cable fails instead of handing over to Cable Charging.
-TEST_F(TreeSafety, ReachCableGripperLostDuringLandNeverDisarmsAndFails)
+// The outcome check after PX4's disarm: not latched (the vehicle came down
+// to the ground) fails the mode instead of handing over to Cable Charging.
+TEST_F(TreeSafety, ReachCableGripperLostDuringLandFailsAfterPx4sDisarm)
 {
     BT::BehaviorTreeFactory factory;
     NodeScript script;
     script.outcome["verify_disarmed"] = [](int count) {
         return count >= 3 ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
     };
-    script.outcome["verify_gripper_latched_before_disarm"] = Fails;
     script.outcome["verify_gripper_latched_after_disarm"] = Fails;
     auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
     EXPECT_EQ(script.ticks["land"], 1);
-    EXPECT_EQ(script.ticks["disarm_on_cable"], 0);
+    EXPECT_EQ(script.ticks["verify_gripper_latched_after_disarm"], 30);
+    EXPECT_TRUE(script.disarm_forced.empty());
 }
 
-// R1: without a verified commanded CLOSE no landing goal is sent.
+// G: a failed CableLanding, the release decision lets the gripper open (the
+// board reports OPEN, or own-thrust hover confirmed), FlyToObject back to the
+// staging position (never CableTakeoff), a verified CLOSE (R1), a new
+// CableLanding; this one succeeds and lands.
+TEST_F(TreeSafety, ReachCableFailedLandingReleasesReturnsToStagingAndLandsAgain)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["cable_landing"] = [](int count) {
+        return count == 1 ? BT::NodeStatus::FAILURE : BT::NodeStatus::SUCCESS;
+    };
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::SUCCESS);
+
+    EXPECT_EQ(script.ticks["cable_landing"], 2);
+    EXPECT_EQ(script.ticks["land"], 1);
+    EXPECT_EQ(script.ticks["fly_to_cable"], 1) << "the approach runs once";
+    EXPECT_EQ(script.ticks["hover_by_cable"], 1);
+    EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 1);
+    EXPECT_EQ(script.ticks["release_decision_after_failed_cable_landing"], 1);
+    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_cable_landing"], 1);
+    EXPECT_EQ(script.ticks["gripper_command_close"], 2);
+    EXPECT_EQ(script.ticks["cable_takeoff_retry"], 0);
+    EXPECT_EQ(Position(script, "cable_landing") + 1, Position(script, "release_decision_after_failed_cable_landing"));
+    EXPECT_EQ(Position(script, "release_decision_after_failed_cable_landing") + 1,
+              Position(script, "gripper_command_open_after_failed_cable_landing"));
+    EXPECT_EQ(Position(script, "gripper_command_open_after_failed_cable_landing") + 1,
+              Position(script, "return_to_staging_under_cable"));
+    EXPECT_EQ(Position(script, "return_to_staging_under_cable") + 1, LastPosition(script, "gripper_command_close"));
+    EXPECT_EQ(LastPosition(script, "verify_gripper_close_commanded") + 1, LastPosition(script, "cable_landing"));
+    EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 0);
+}
+
+// G1: the release decision's deadline elapses (the board reports CLOSED and
+// PX4 does not confirm own-thrust hover): the gripper is not opened, no
+// further attempt, no flight to the staging position: Hold here.
+TEST_F(TreeSafety, ReachCableReleaseDeadlineHandsOverHereWithoutOpening)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["cable_landing"] = Fails;
+    script.outcome["release_decision_after_failed_cable_landing"] = Fails;
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["cable_landing"], 1);
+    EXPECT_EQ(script.ticks["release_decision_after_failed_cable_landing"], 1);
+    for (const char * never : {"gripper_command_open_after_failed_cable_landing", "return_to_staging_under_cable",
+                               "fly_to_staging_after_the_last_attempt", "release_decision_after_failed_approach",
+                               "gripper_command_open_after_failed_approach", "land"}) {
+        EXPECT_EQ(script.ticks[never], 0) << never;
+    }
+    EXPECT_EQ(script.ticks["log_hand_over_without_release"], 1);
+    EXPECT_TRUE(script.disarm_forced.empty());
+}
+
+// A refused or failed OPEN after the release decision: as the deadline.
+TEST_F(TreeSafety, ReachCableFailedOpenAfterAFailedLandingHandsOverHere)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["cable_landing"] = Fails;
+    script.outcome["gripper_command_open_after_failed_cable_landing"] = Fails;
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["cable_landing"], 1);
+    EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 0);
+    EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 0);
+    EXPECT_EQ(script.ticks["log_hand_over_without_release"], 1);
+}
+
+// G4: cable_landing_max_attempts CableLandings in total (the first included,
+// read at each decision); after the last: the release decision, the OPEN,
+// FlyToObject to the staging position, then Hold there.
+TEST_F(TreeSafety, ReachCableEveryAttemptFailsEndsAtTheStagingPosition)
+{
+    for (const int max_attempts : {1, 2, 3, 5}) {
+        BT::BehaviorTreeFactory factory;
+        NodeScript script;
+        script.max_attempts = max_attempts;
+        script.outcome["cable_landing"] = Fails;
+        auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+        EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE) << max_attempts;
+        EXPECT_EQ(script.ticks["cable_landing"], max_attempts);
+        EXPECT_EQ(script.ticks["release_decision_after_failed_cable_landing"], max_attempts);
+        EXPECT_EQ(script.ticks["gripper_command_open_after_failed_cable_landing"], max_attempts);
+        EXPECT_EQ(script.ticks["gripper_command_close"], max_attempts);
+        EXPECT_EQ(script.ticks["return_to_staging_under_cable"], max_attempts - 1);
+        EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 1);
+        EXPECT_EQ(script.ticks["log_hand_over_at_staging"], 1);
+        EXPECT_LT(LastPosition(script, "cable_landing"),
+                  LastPosition(script, "release_decision_after_failed_cable_landing"));
+        EXPECT_LT(LastPosition(script, "gripper_command_open_after_failed_cable_landing"),
+                  Position(script, "fly_to_staging_after_the_last_attempt"));
+        EXPECT_EQ(script.ticks["land"], 0);
+        EXPECT_EQ(script.ticks["release_decision_after_failed_approach"], 0);
+        EXPECT_TRUE(script.disarm_forced.empty());
+    }
+}
+
+// The attempt limit is read at each decision: lowered during the attempts,
+// no further attempt follows.
+TEST_F(TreeSafety, ReachCableReadsTheAttemptLimitAtEachDecision)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.max_attempts = 5;
+    script.outcome["cable_landing"] = [&script](int count) {
+        if (count == 2) script.max_attempts = 2;
+        return BT::NodeStatus::FAILURE;
+    };
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["cable_landing"], 2);
+    EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 1);
+}
+
+// The deadline on a later attempt: Hold where the aircraft is, not at the
+// staging position.
+TEST_F(TreeSafety, ReachCableReleaseDeadlineOnALaterAttemptHandsOverHere)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["cable_landing"] = Fails;
+    script.outcome["release_decision_after_failed_cable_landing"] = [](int count) {
+        return count == 2 ? BT::NodeStatus::FAILURE : BT::NodeStatus::SUCCESS;
+    };
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["cable_landing"], 2);
+    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_cable_landing"], 1);
+    EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 1);
+    EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 0);
+    EXPECT_EQ(script.ticks["log_hand_over_without_release"], 1);
+}
+
+// A failure before an attempt's CableLanding (here the return to the staging
+// position) ends the attempts: the gripper is secured by the same release
+// decision, and the mode fails into Hold where the aircraft is.
+TEST_F(TreeSafety, ReachCableFailedReturnToStagingEndsTheAttempts)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["cable_landing"] = Fails;
+    script.outcome["return_to_staging_under_cable"] = Fails;
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["cable_landing"], 1);
+    EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 1);
+    EXPECT_EQ(script.ticks["gripper_command_close"], 1);
+    EXPECT_EQ(script.ticks["release_decision_after_failed_approach"], 1);
+    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_approach"], 1);
+    EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 0);
+}
+
+// R1: without a verified commanded CLOSE no landing goal is sent; the
+// gripper is secured (the release decision, then OPEN) and the mode fails.
 TEST_F(TreeSafety, ReachCableWithoutAVerifiedCloseSendsNoLanding)
 {
     BT::BehaviorTreeFactory factory;
     NodeScript script;
     script.outcome["verify_gripper_close_commanded"] = Fails;
-    // No contact: the board keeps reporting OPEN.
     auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
     EXPECT_EQ(script.ticks["cable_landing"], 0);
     EXPECT_EQ(script.ticks["land"], 0);
-    // The landing failed in flight with the gripper reported open: disarmed.
-    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_landing"], 1);
+    EXPECT_EQ(script.ticks["verify_gripper_close_commanded"], 30);
+    EXPECT_EQ(script.ticks["release_decision_after_failed_approach"], 1);
+    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_approach"], 1);
+    EXPECT_EQ(script.ticks["release_decision_after_failed_cable_landing"], 0);
 }
 
-// After the final failed landing the gripper is opened only when the board
-// reports it open in flight; otherwise it stays armed (no open at all).
-TEST_F(TreeSafety, ReachCableFailedLandingKeepsAPossiblyLatchedGripperArmed)
+// A secured gripper stays closed when the release decision refuses.
+TEST_F(TreeSafety, ReachCableFailedApproachKeepsTheGripperClosedWithoutTheRelease)
+{
+    BT::BehaviorTreeFactory factory;
+    NodeScript script;
+    script.outcome["fly_to_cable"] = Fails;
+    script.outcome["release_decision_after_failed_approach"] = Fails;
+    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(script.ticks["gripper_command_close"], 0);
+    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_approach"], 0);
+    EXPECT_EQ(script.ticks["log_gripper_stays_closed"], 1);
+}
+
+// The simple variant runs the same attempts.
+TEST_F(TreeSafety, ReachCableSimpleRetriesAndEndsAtTheStagingPosition)
 {
     BT::BehaviorTreeFactory factory;
     NodeScript script;
     script.outcome["cable_landing"] = Fails;
-    script.outcome["gripper_unlatched_in_flight_after_failed_landing"] = Fails;
-    auto tree = ProductionTree(factory, script, "reach_cable", "ReachCableCore");
+    auto tree = SourceTree(factory, script, "behavior_trees/reach_cable_tree_simple.xml", "ReachCable");
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
-    EXPECT_EQ(script.ticks["gripper_unlatched_in_flight_after_failed_landing"], 40);
-    EXPECT_EQ(script.ticks["gripper_command_open_after_failed_landing"], 0);
-    EXPECT_EQ(script.ticks["land"], 0);
-    EXPECT_TRUE(script.disarm_forced.empty());
+    EXPECT_EQ(script.ticks["cable_landing"], 3);
+    EXPECT_EQ(script.ticks["return_to_staging_under_cable"], 2);
+    EXPECT_EQ(script.ticks["fly_to_staging_after_the_last_attempt"], 1);
+    EXPECT_EQ(script.ticks["hover_on_cable"], 0);
 }
 
 // R1 by fault injection (fault-gripper-close-not-sent), with the real
@@ -1314,4 +1422,122 @@ TEST_F(TreeSafety, WaitGripperReleaseConfirmedTimesOutInItsClockOnly)
     EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING);
     board.Set(106.1);
     EXPECT_EQ(wait.executeTick(), BT::NodeStatus::FAILURE);
+}
+
+/*****************************************************************************/
+// The release decision after a failed cable landing (spec 2026-12-11, G1),
+// the real node on a controlled ROS clock (as under use_sim_time).
+/*****************************************************************************/
+
+namespace
+{
+
+struct ReleaseDecisionFixture
+{
+    explicit ReleaseDecisionFixture(const std::string & name, double timeout_s = 5.0)
+    : node(std::make_shared<rclcpp::Node>(name)),
+      board(node),
+      flight(node),
+      timeout(timeout_s),
+      decision(
+          "release_decision", Config(), node,
+          TestConfiguration(
+              "cable_landing_release_decision_action_node",
+              [this](const std::string & parameter) { return rclcpp::Parameter(parameter, timeout); },
+              {{iii_drone::behavior::CableLandingReleaseDecisionActionNode::kTimeoutParameter,
+                rclcpp::ParameterType::PARAMETER_DOUBLE}})) {}
+
+    static BT::NodeConfig Config()
+    {
+        BT::NodeConfig config;
+        config.input_ports["hold_ms"] = "1000";
+        config.input_ports["hover_thrust_fraction"] = "0.8";
+        return config;
+    }
+
+    // PX4 at time t: landed or airborne, with this thrust (hover 0.5).
+    void Px4(double t, bool landed, double thrust)
+    {
+        board.Set(t);
+        flight.Publish(landed, thrust);
+    }
+
+    rclcpp::Node::SharedPtr node;
+    BoardClock board;
+    FlightPublisher flight;
+    double timeout;
+    iii_drone::behavior::CableLandingReleaseDecisionActionNode decision;
+};
+
+}  // namespace
+
+// The board reports OPEN: an OPEN is always real, the gripper may open at
+// once, whatever PX4 reports.
+TEST_F(TreeSafety, ReleaseDecisionOpensAtOnceOnAnOpenFrame)
+{
+    ReleaseDecisionFixture fixture("release_decision_open_test");
+    fixture.board.Frame(100.0, false);
+    fixture.Px4(100.0, true, 0.0);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS);
+}
+
+// The board reports CLOSED: the gripper may open once PX4 reports the
+// aircraft hovering on its own thrust without a break for 1 s.
+TEST_F(TreeSafety, ReleaseDecisionOnClosedWaitsForConfirmedOwnThrustHover)
+{
+    ReleaseDecisionFixture fixture("release_decision_closed_confirmed_test");
+    fixture.board.Frame(100.0, true);
+    fixture.Px4(100.0, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "confirmed, not yet held";
+    fixture.Px4(100.6, false, 0.3);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "thrust below 0.8 x hover: starts over";
+    fixture.board.Frame(101.0, true);
+    fixture.Px4(101.0, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING);
+    fixture.Px4(101.9, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING);
+    fixture.board.Frame(102.0, true);
+    fixture.Px4(102.05, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS);
+}
+
+// The board reports CLOSED and PX4 never confirms own-thrust hover (landed
+// on the conductor): FAILURE when /behavior/cable_landing_release_confirm_timeout_s
+// elapses (read at each tick, on the node's clock): the gripper stays closed.
+TEST_F(TreeSafety, ReleaseDecisionOnClosedFailsAtTheDeadline)
+{
+    ReleaseDecisionFixture fixture("release_decision_closed_timeout_test", 30.0);
+    fixture.board.Frame(100.0, true);
+    fixture.Px4(100.0, true, 0.2);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING);
+    fixture.timeout = 3.0;  // a runtime edit applies to the running decision
+    std::this_thread::sleep_for(200ms);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "the wall clock does not count";
+    fixture.board.Frame(101.0, true);
+    fixture.Px4(102.9, true, 0.2);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING);
+    fixture.board.Frame(103.0, true);
+    fixture.Px4(103.05, true, 0.2);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::FAILURE);
+}
+
+// During the wait a fresh OPEN frame decides at once.
+TEST_F(TreeSafety, ReleaseDecisionOnClosedOpensWhenTheBoardReportsOpen)
+{
+    ReleaseDecisionFixture fixture("release_decision_closed_then_open_test");
+    fixture.board.Frame(100.0, true);
+    fixture.Px4(100.0, true, 0.2);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING);
+    fixture.board.Frame(101.0, false);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS);
+}
+
+// No board frame at all counts as CLOSED (never as OPEN).
+TEST_F(TreeSafety, ReleaseDecisionWithoutAFreshFrameWaitsLikeClosed)
+{
+    ReleaseDecisionFixture fixture("release_decision_no_frame_test", 2.0);
+    fixture.Px4(100.0, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING);
+    fixture.Px4(101.1, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS) << "own-thrust hover held 1 s";
 }

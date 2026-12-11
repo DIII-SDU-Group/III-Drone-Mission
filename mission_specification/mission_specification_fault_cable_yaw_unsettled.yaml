@@ -3,7 +3,8 @@
 # 
 # Below the line GetGripperAlignmentYaw never settles: each of the 3 tries
 # resets the PL mapper, hovers 30 s and re-detects the line; after the third
-# the landing attempt fails before any approach, the gripper check fails, and
+# the landing attempt fails before any approach (no further attempt), the
+# release decision finds the board reporting OPEN and opens the gripper, and
 # the mode fails into Hold at the sensing position. No contact.
 # 
 # The first mode arms the faults (InjectFault), holds 3 s and hands over to

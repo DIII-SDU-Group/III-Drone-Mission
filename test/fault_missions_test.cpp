@@ -60,7 +60,7 @@ const std::map<std::string, std::multiset<std::string>> kArmedFaults = {
         "operator_intent@cable_charging"}},
     {"fault-powerline-not-detected", {"powerline_not_detected@reach_cable"}},
     {"fault-cable-yaw-unsettled", {"cable_yaw_unsettled@reach_cable"}},
-    {"fault-cable-landing-abort", {"cable_landing_aborted@reach_cable", "gripper_not_closed@reach_cable"}},
+    {"fault-cable-landing-abort", {"cable_landing_aborted@reach_cable"}},
     {"fault-cable-takeoff-retry", {"operator_intent@cable_charging", "cable_takeoff_rejected@leave_cable"}},
     {"fault-gripper-close-not-sent", {"gripper_close_not_sent@reach_cable"}},
     {"fault-cable-push-failed", {"operator_intent@cable_charging", "cable_push_failed@leave_cable"}},

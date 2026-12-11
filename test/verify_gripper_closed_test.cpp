@@ -69,7 +69,8 @@ protected:
         params.nh = node_;
         params.default_port_value = "/payload/charger_gripper/gripper_status";
         BT::NodeConfig config;
-        // The CLOSED window at its floor (2 frames over 1.5 s).
+        // The CLOSED window at its floor (2 frames over 1.5 s); the default
+        // (one fresh CLOSED frame) has a test of its own.
         iii_drone::behavior::gripper_safety::LatchCriteria criteria;
         criteria.use_window = true;
         criteria.min_frames = 2;
@@ -156,10 +157,26 @@ TEST_F(VerifyGripperClosedTest, OpenGripperIsNotClosed) {
     EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
 }
 
-// 2026-12-08: one CLOSED frame was taken as a latch; it never is.
-TEST_F(VerifyGripperClosedTest, OneClosedFrameIsNotALatch) {
+// With cable_latch_use_closed_window one CLOSED frame is no latch.
+TEST_F(VerifyGripperClosedTest, OneClosedFrameIsNotALatchWithTheWindow) {
     frame(GripperStatus::GRIPPER_STATUS_CLOSED);
     EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
+}
+
+// The default (spec 2026-12-11, A): the board's CLOSED flag only, the first
+// fresh CLOSED frame confirms the latch; any OPEN frame after it is a loss,
+// and the loss stays. The criteria are read at each new CLOSED run (runtime-editable).
+TEST_F(VerifyGripperClosedTest, WithoutTheWindowTheFirstFreshClosedFrameIsALatch) {
+    iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource([]() {
+        return iii_drone::behavior::gripper_safety::LatchCriteria{};
+    });
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::SUCCESS);
+    frame(GripperStatus::GRIPPER_STATUS_OPEN);
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE);
+    frame(GripperStatus::GRIPPER_STATUS_CLOSED);
+    EXPECT_EQ(condition_->evaluate(now()), BT::NodeStatus::FAILURE) << "a loss after the confirmation stays";
+    iii_drone::behavior::gripper_safety::SetProcessLatchCriteriaSource(nullptr);
 }
 
 TEST_F(VerifyGripperClosedTest, AConfirmedRunIsALatch) {
