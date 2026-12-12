@@ -450,11 +450,14 @@ TEST(CorridorBlendValidation, TopRouteCornersBlendAboveAndCornersInsideTheCorrid
 
 namespace {
 // N82: the SIM line's four stored conductors in two recorded flights. The
-// lateral gaps (1.60 m and 1.54-1.59 m) nearly tie, so mapper noise splits
-// the sides at either gap and the middle point moves by about 1.6 m.
+// lateral gaps (1.60 m and 1.54-1.59 m) nearly tie: the widest-gap split
+// that used to centre the band fell on either gap (2/2 or 1/3), and the band
+// moved by about 1.6 m. N85: the band is centred on the middle of the
+// conductors' spread; both sets give the same frame.
 struct RecordedApproach {
     std::vector<point_t> conductors;
     iii_drone::types::vector_t cross;
+    iii_drone::types::vector_t direction;
     point_t start;
     double top_crossing_z;
     const char * split;
@@ -463,67 +466,92 @@ struct RecordedApproach {
 std::vector<RecordedApproach> RecordedApproaches() {
     iii_drone::types::vector_t pylon_cross;  // pylon span axis [0.243, 0.970]
     pylon_cross << 0.970, -0.243, 0.0;
+    iii_drone::types::vector_t pylon_direction;
+    pylon_direction << 0.243, 0.970, 0.0;
     iii_drone::types::vector_t mapper_cross;  // local mapper direction [0.227, 0.974]
     mapper_cross << 0.974, -0.227, 0.0;
+    iii_drone::types::vector_t mapper_direction;
+    mapper_direction << 0.227, 0.974, 0.0;
     return {
         // 2026-12-12_13-20-14Z: split 2/2, no stop.
         {{Point(-0.049241, -1.586654, 9.122048), Point(-1.615360, -1.221769, 6.122409),
           Point(1.454381, -1.937024, 4.217971), Point(-1.610816, -1.222848, 2.356386)},
-         pylon_cross, Point(5.149679, -4.623526, 1.728430), 12.517, "2/2"},
+         pylon_cross, pylon_direction, Point(5.149679, -4.623526, 1.728430), 12.517, "2/2"},
         // 2026-12-11_11-06-59Z: split 1/3, the boundary corner stopped.
         {{Point(-0.062677, -1.600421, 9.199030), Point(-1.608278, -1.229495, 6.185688),
           Point(1.479156, -1.970147, 4.318759), Point(-1.567901, -1.239048, 2.411779)},
-         mapper_cross, Point(4.983212, -4.455063, 1.818986), 12.699, "1/3"},
+         mapper_cross, mapper_direction, Point(4.983212, -4.455063, 1.818986), 12.699, "1/3"},
     };
 }
 
-// The departure route as PowerlineWaypointProvider builds it from an
-// exterior start on the entry side: the entry-side clearance point at the
-// under-cable altitude, then the point 2 m below the entry outer conductor.
-std::vector<int> RecordedDepartureStops(const RecordedApproach & approach, double clearance_blend_radius_m) {
-    namespace geom = iii_drone::behavior::powerline_geometry;
-    const auto split = geom::SplitByLargestLateralGap(approach.conductors, approach.cross);
-    EXPECT_TRUE(split);
-    if (!split) return {-1};
-    const bool positive_entry = geom::PositiveSideIsEntrySide(*split);
-    const auto outer = geom::FurthestPointXY(
-        positive_entry ? split->positive_points : split->negative_points, split->middle_point);
-    EXPECT_TRUE(outer);
-    point_t sensing = *outer;
-    sensing[2] -= 2.0;  // under_cable_clearance_m
-    auto boundary = geom::OutsideCorridorClearancePoint(
-        *outer, split->middle_point, approach.cross, positive_entry, 3.0, 0.1, 2.0,
-        clearance_blend_radius_m);
-    EXPECT_TRUE(boundary);
-    (*boundary)[2] = sensing[2];
-    return geom::CorridorStopIndices(
-        approach.start, {*boundary, sensing}, 1.0, split->middle_point, approach.cross,
-        3.0, approach.top_crossing_z - 0.5 * 2.0);
+// The approach PowerlineWaypointProvider plans from the recorded start with
+// the SIM parameter set (band 3.0 m, arrival tolerance 0.1 m, horizontal
+// clearance 2.0 m, under-cable clearance 2.0 m, top clearance 2.0 m).
+std::optional<pl_geom::ApproachPlan> RecordedPlan(
+    const RecordedApproach & approach, double blend_radius_m
+) {
+    pl_geom::ApproachPlanInputs inputs;
+    inputs.conductors = approach.conductors;
+    inputs.cross_corridor_no_z = approach.cross;
+    inputs.direction_no_z = approach.direction;
+    inputs.start = approach.start;
+    inputs.top_crossing_z = approach.top_crossing_z;
+    inputs.highest_z = approach.conductors[0].z();
+    inputs.top_clearance_m = 2.0;
+    inputs.inside_corridor_threshold_m = 3.0;
+    inputs.completion_tolerance_m = 0.1;
+    inputs.horizontal_clearance_m = 2.0;
+    inputs.blend_radius_m = blend_radius_m;
+    inputs.under_cable_clearance_m = 2.0;
+    return pl_geom::PlanPowerlineApproach(inputs);
 }
 }  // namespace
 
-TEST(CorridorBlendValidation, RecordedNearTieSplitsBothBlendTheBoundaryCorner) {
-    namespace geom = iii_drone::behavior::powerline_geometry;
+TEST(CorridorBlendValidation, RecordedNearTieSetsPlanOneFrameAndBlendTheBoundaryCorner) {
+    std::vector<pl_geom::ApproachPlan> plans;
     for (const auto & approach : RecordedApproaches()) {
         SCOPED_TRACE(approach.split);
-        const auto split = geom::SplitByLargestLateralGap(approach.conductors, approach.cross);
-        ASSERT_TRUE(split);
-        EXPECT_EQ(std::to_string(split->negative_points.size()) + "/" +
-                  std::to_string(split->positive_points.size()) == approach.split ||
-                  std::to_string(split->positive_points.size()) + "/" +
-                  std::to_string(split->negative_points.size()) == approach.split, true);
-        // The runner-up gap is within 0.07 m of the largest: a near tie.
-        EXPECT_GT(split->second_largest_gap, 0.0);
-        EXPECT_LT(split->largest_gap - split->second_largest_gap, 0.07);
-        // Clearance points one blend radius outside the band: one blended
-        // departure path with either split.
-        EXPECT_TRUE(RecordedDepartureStops(approach, 1.0).empty());
+        const auto plan = RecordedPlan(approach, 1.0);
+        ASSERT_TRUE(plan);
+        // The widest two gaps nearly tie (within 0.07 m).
+        ASSERT_GE(plan->frame.runner_up_gap, 0.0);
+        EXPECT_LT(plan->frame.widest_gap - plan->frame.runner_up_gap, 0.07);
+        EXPECT_TRUE(plan->frame.passage_by_entry_side);
+        // The entry side is clear (4.2 m against 2.4 m): the conductor
+        // alone on the positive side, approached from outside it.
+        EXPECT_TRUE(plan->frame.positive_is_entry);
+        EXPECT_FALSE(plan->frame.entry_by_start_side);
+        EXPECT_TRUE(plan->target.isApprox(approach.conductors[2]));
+        EXPECT_EQ(plan->kind, pl_geom::ApproachRouteKind::entry_side_exterior);
+        ASSERT_TRUE(plan->boundary);
+        // One blended departure path: the boundary corner blends.
+        EXPECT_TRUE(plan->depart_stop_indices.empty());
+        plans.push_back(*plan);
     }
-    // Without the blend-radius margin the 1/3 split's clearance point sat
-    // 0.21 m outside the band and the boundary corner stopped: the reference
-    // fell to zero speed for 0.3 s (W7 5.3, 2026-12-12_12-54-37Z).
-    EXPECT_TRUE(RecordedDepartureStops(RecordedApproaches()[0], 0.0).empty());
-    EXPECT_EQ(RecordedDepartureStops(RecordedApproaches()[1], 0.0), std::vector<int>({0}));
+    ASSERT_EQ(plans.size(), 2U);
+    // The same frame from both overviews: the band centre lies 1.58 m inward
+    // of the entry conductor in both (it was 2.34 m or 0.77 m), and the
+    // boundary waypoint 2.4 m outside it in both (2.0 m or 3.2 m before).
+    for (const auto & plan : plans) {
+        EXPECT_NEAR(plan.frame.positive.outer_lateral, 1.58, 0.05);
+        EXPECT_NEAR(plan.boundary_lateral - plan.frame.positive.outer_lateral, 2.43, 0.05);
+        // The passage: halfway between the top and the entry conductor.
+        EXPECT_NEAR(plan.frame.passage_lateral, 0.80, 0.05);
+    }
+    EXPECT_NEAR(plans[0].boundary_lateral, plans[1].boundary_lateral, 0.05);
+}
+
+TEST(CorridorBlendValidation, RecordedSetsWithoutTheBlendMarginStillAgree) {
+    // Without N82's blend-radius margin the recorded 1/3 split stopped at the
+    // boundary corner; with the stable frame neither set does, and the two
+    // agree, so the margin is no longer what separates them.
+    const auto approaches = RecordedApproaches();
+    const auto first = RecordedPlan(approaches[0], 0.0);
+    const auto second = RecordedPlan(approaches[1], 0.0);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    EXPECT_EQ(first->depart_stop_indices, second->depart_stop_indices);
+    EXPECT_NEAR(first->boundary_lateral, second->boundary_lateral, 0.05);
 }
 
 TEST(CorridorBlendValidation, ClearancePointKeepsTheBlendRadiusOutsideTheBand) {

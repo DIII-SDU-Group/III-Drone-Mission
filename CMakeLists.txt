@@ -159,6 +159,7 @@ set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/behavior/port_types.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/behavior_node_registry.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/powerline_geometry.cpp"
+  "${PROJECT_SOURCE_DIR}/src/behavior/powerline_corridor_frame.cpp"
   "${PROJECT_SOURCE_DIR}/src/behavior/overview_origin_guard.cpp"
 
   "${PROJECT_SOURCE_DIR}/src/behavior/action_nodes/maneuver_action_node.cpp"
@@ -569,6 +570,10 @@ if(BUILD_TESTING)
     test/top_crossing_clearance_test.cpp
   )
 
+  iii_drone_mission_add_isolated_gtest(iii_drone_corridor_frame_stability_test
+    test/corridor_frame_stability_test.cpp
+  )
+
   iii_drone_mission_add_isolated_gtest(iii_drone_corridor_inspection_route_test
     test/corridor_inspection_route_test.cpp
   )
@@ -704,6 +709,11 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_top_crossing_clearance_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_top_crossing_clearance_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_top_crossing_clearance_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_corridor_frame_stability_test)
+    target_include_directories(iii_drone_corridor_frame_stability_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_corridor_frame_stability_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_corridor_frame_stability_test ${dependencies})
   endif()
 
   if(TARGET iii_drone_corridor_inspection_route_test)

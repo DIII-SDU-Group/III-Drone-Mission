@@ -32,7 +32,6 @@ namespace {
 
     constexpr double kPointEpsilonM = 1e-4;
     constexpr double kPylonAxisWarningDeg = 3.0;
-    constexpr double kCentralConductorFractionOfHalfWidth = 0.25;
 
     point_t xyOnly(point_t point) {
         point[2] = 0.0;
@@ -94,61 +93,17 @@ namespace {
         bool starts_on_positive_side = false;
     };
 
+    // The corridor sides (powerline_geometry SplitCorridorSides): the top
+    // conductor is the cross-section reference and belongs to neither side;
+    // the others belong to the side of the band centre (the middle of the
+    // conductors' spread) they lie on. Both are stable against a few
+    // centimetres of overview noise; the earlier largest-gap split and the
+    // "central top conductor" fraction were not (N85).
     std::optional<pl_geom::PowerlineSideSplit> splitInspectionSideConductors(
         const std::vector<point_t> & points,
         const vector_t & cross_corridor_no_z
     ) {
-        const auto fallback = pl_geom::SplitByLargestLateralGap(
-            points,
-            cross_corridor_no_z
-        );
-        if (!fallback || points.size() < 3) {
-            return fallback;
-        }
-
-        const auto highest = std::max_element(
-            points.begin(),
-            points.end(),
-            [](const point_t & lhs, const point_t & rhs) {
-                return lhs[2] < rhs[2];
-            }
-        );
-        const auto lateral = [&](const point_t & point) {
-            return xyOnly(point).dot(cross_corridor_no_z);
-        };
-        const auto [minimum, maximum] = std::minmax_element(
-            points.begin(),
-            points.end(),
-            [&](const point_t & lhs, const point_t & rhs) {
-                return lateral(lhs) < lateral(rhs);
-            }
-        );
-
-        const double minimum_lateral = lateral(*minimum);
-        const double maximum_lateral = lateral(*maximum);
-        const double corridor_center = (minimum_lateral + maximum_lateral) / 2.0;
-        const double corridor_half_width = (maximum_lateral - minimum_lateral) / 2.0;
-        if (
-            corridor_half_width <= kPointEpsilonM ||
-            std::abs(lateral(*highest) - corridor_center) >
-                kCentralConductorFractionOfHalfWidth * corridor_half_width
-        ) {
-            return fallback;
-        }
-
-        std::vector<point_t> side_conductors;
-        side_conductors.reserve(points.size() - 1);
-        for (auto point = points.begin(); point != points.end(); ++point) {
-            if (point != highest) {
-                side_conductors.push_back(*point);
-            }
-        }
-
-        const auto split = pl_geom::SplitByLargestLateralGap(
-            side_conductors,
-            cross_corridor_no_z
-        );
-        return split ? split : fallback;
+        return pl_geom::SplitCorridorSides(points, cross_corridor_no_z);
     }
 
 } // namespace
@@ -215,13 +170,15 @@ CorridorInspectionEligibility iii_drone::behavior::EvaluateCorridorInspectionSta
         result.failure_reasons.push_back("conductors cannot be split into corridor sides");
         return result;
     }
-    const auto positive_outer = pl_geom::FurthestPointXY(
+    const auto positive_outer = pl_geom::OutermostLateralPoint(
         side_split->positive_points,
-        side_split->middle_point
+        axes->cross_corridor_no_z,
+        true
     );
-    const auto negative_outer = pl_geom::FurthestPointXY(
+    const auto negative_outer = pl_geom::OutermostLateralPoint(
         side_split->negative_points,
-        side_split->middle_point
+        axes->cross_corridor_no_z,
+        false
     );
     const auto positive_highest = pl_geom::SelectHighestPoint(side_split->positive_points);
     const auto negative_highest = pl_geom::SelectHighestPoint(side_split->negative_points);
@@ -352,13 +309,15 @@ std::optional<CorridorInspectionRoute> iii_drone::behavior::BuildCorridorInspect
         return fail("conductors cannot be split into corridor sides");
     }
 
-    const auto positive_outer = pl_geom::FurthestPointXY(
+    const auto positive_outer = pl_geom::OutermostLateralPoint(
         side_split->positive_points,
-        side_split->middle_point
+        axes->cross_corridor_no_z,
+        true
     );
-    const auto negative_outer = pl_geom::FurthestPointXY(
+    const auto negative_outer = pl_geom::OutermostLateralPoint(
         side_split->negative_points,
-        side_split->middle_point
+        axes->cross_corridor_no_z,
+        false
     );
     if (!positive_outer || !negative_outer) {
         return fail("outer side conductors are unavailable");
@@ -429,6 +388,30 @@ std::optional<CorridorInspectionRoute> iii_drone::behavior::BuildCorridorInspect
     positive_cross = widened_cross(positive_cross, positive_inspection_z, 1.0);
     negative_cross = widened_cross(negative_cross, negative_inspection_z, -1.0);
 
+    std::string sides_description;
+    {
+        const double centre_cross = xyOnly(side_split->middle_point).dot(axes->cross_corridor_no_z);
+        const std::size_t side_conductors =
+            side_split->positive_points.size() + side_split->negative_points.size();
+        char text[512];
+        std::snprintf(text, sizeof(text),
+            "band centre lateral %.3f m (the middle of the conductors' spread); %s; "
+            "positive side %zu conductor(s), outer %.3f m, leg %.3f m at z %.3f m; "
+            "negative side %zu conductor(s), outer %.3f m, leg %.3f m at z %.3f m "
+            "(laterals from the band centre; legs at each side's highest conductor)",
+            centre_cross,
+            side_conductors < powerline_points.size()
+                ? "the top conductor is the cross-section reference (on neither side)"
+                : "no top conductor (none at least 1.5 m above all others between the outer columns)",
+            side_split->positive_points.size(),
+            xyOnly(*positive_outer).dot(axes->cross_corridor_no_z) - centre_cross,
+            positive_cross - centre_cross, positive_inspection_z,
+            side_split->negative_points.size(),
+            xyOnly(*negative_outer).dot(axes->cross_corridor_no_z) - centre_cross,
+            negative_cross - centre_cross, negative_inspection_z);
+        sides_description = text;
+    }
+
     const point_t positive_start =
         point_from_along_cross(start_along, positive_cross, positive_inspection_z);
     const point_t positive_end =
@@ -488,6 +471,7 @@ std::optional<CorridorInspectionRoute> iii_drone::behavior::BuildCorridorInspect
             CorridorInspectionRoute route;
             route.selected_route = resumed_candidate->name;
             route.resumed = true;
+            route.sides_description = sides_description;
             route.loop_route_offset =
                 (resume->loop_route_offset + active_loop_index) %
                 resumed_candidate->waypoints.size();
@@ -557,6 +541,7 @@ std::optional<CorridorInspectionRoute> iii_drone::behavior::BuildCorridorInspect
         eligibility.ingress_point[2]);
 
     CorridorInspectionRoute route;
+    route.sides_description = sides_description;
     route.selected_route = selected->name;
     appendIfMoved(route.waypoints, ingress_point, start_position);
 
@@ -871,6 +856,11 @@ NodeStatus PhaseWaypointProviderActionNode::tick() {
     setOutput("waypoint_target_yaw", static_cast<float>(*waypoint_target_yaw));
     setOutput("selected_route", route->selected_route);
 
+    RCLCPP_INFO(
+        node_->get_logger(),
+        "PhaseWaypointProviderActionNode::tick(): Corridor sides: %s",
+        route->sides_description.c_str()
+    );
     RCLCPP_INFO(
         node_->get_logger(),
         "PhaseWaypointProviderActionNode::tick(): Generated %lu waypoint(s), loop_start=%lu, route=%s, resumed=%s, route_offset=%lu, target_yaw=%.3f",

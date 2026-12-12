@@ -321,44 +321,6 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
         powerline_normal[0], powerline_normal[1], powerline_normal[2]
     );
 
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Finding middle line point."
-    );
-    point_t middle_line_point;
-    // double lowest_point_normal_dot_product = std::numeric_limits<double>::max();
-
-    // vector_t normal_no_z = powerline_normal;
-    // normal_no_z[2] = 0;
-    // normal_no_z /= normal_no_z.norm();
-
-    // for (auto & point : powerline_points) {
-    //     point_t p_no_z = point;
-    //     p_no_z[2] = 0;
-    //     double normal_dot_product = abs(p_no_z.dot(normal_no_z));
-
-    //     if (normal_dot_product < lowest_point_normal_dot_product) {
-    //         lowest_point_normal_dot_product = normal_dot_product;
-    //         middle_line_point = point;
-    //     }
-    // }
-
-    // // Verify that the found middle point is the one with highest z value:
-    // double highest_z = std::numeric_limits<double>::min();
-    // for (auto & point : powerline_points) {
-    //     if (point[2] > highest_z) {
-    //         highest_z = point[2];
-    //     }
-    // }
-
-    // if (middle_line_point[2] != highest_z) {
-    //     RCLCPP_WARN(
-    //         node_->get_logger(),
-    //         "PowerlineWaypointProviderActionNode::tick(): Middle line point is not the one with the highest z value"
-    //     );
-    //     return NodeStatus::FAILURE;
-    // }
-
     if (powerline_points.size() < 3) {
         RCLCPP_WARN(
             node_->get_logger(),
@@ -376,188 +338,33 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
         );
         return NodeStatus::FAILURE;
     }
+    const double highest_z = (*highest_point)[2];
 
-    double highest_z = (*highest_point)[2];
-    middle_line_point = *highest_point;
-
-    // Over the top: clear the top conductor's highest point, not the stored
-    // line's height at its capture station (the conductor sags between the
-    // pylons and is higher towards them).
-    const double top_sag_rise = pl_geom::TopConductorSagRise(
-        *highest_point,
-        pylon_a,
-        pylon_b,
-        configuration_->GetParameter("/behavior/top_crossing_sag_ratio").as_double(),
-        configuration_->GetParameter("/behavior/top_crossing_unknown_span_sag_m").as_double()
-    );
-    const double top_crossing_z = pl_geom::TopCrossingAltitude(
-        *highest_point,
-        pylon_a,
-        pylon_b,
-        configuration_->GetParameter("/behavior/top_crossing_sag_ratio").as_double(),
-        configuration_->GetParameter("/behavior/top_crossing_unknown_span_sag_m").as_double(),
-        configuration_->GetParameter("/behavior/top_clearance_m").as_double()
-    );
+    // Over the top: clear every conductor's highest point in the span, not
+    // the stored line's height at its capture station (the conductor sags
+    // between the pylons and is higher towards them). Taken over every
+    // conductor, so conductors of equal height (no single top conductor)
+    // give the same altitude whichever counts as the top.
+    const double top_clearance_m = configuration_->GetParameter("/behavior/top_clearance_m").as_double();
+    const double sag_ratio = configuration_->GetParameter("/behavior/top_crossing_sag_ratio").as_double();
+    const double unknown_span_sag_m =
+        configuration_->GetParameter("/behavior/top_crossing_unknown_span_sag_m").as_double();
+    std::size_t top_crossing_conductor = 0;
+    const double top_crossing_z = pl_geom::TopCrossingAltitudeOverConductors(
+        powerline_points, pylon_a, pylon_b, sag_ratio, unknown_span_sag_m, top_clearance_m,
+        &top_crossing_conductor);
+    const auto & top_crossing_line = powerline_points.at(top_crossing_conductor);
     RCLCPP_INFO(
         node_->get_logger(),
         "PowerlineWaypointProviderActionNode::tick(): Over-the-top crossing altitude %.3f = top line %.3f + sag rise %.3f (%s) + top clearance %.3f",
         top_crossing_z,
-        highest_z,
-        top_sag_rise,
+        static_cast<double>(top_crossing_line[2]),
+        pl_geom::TopConductorSagRise(top_crossing_line, pylon_a, pylon_b, sag_ratio, unknown_span_sag_m),
         (pylon_a && pylon_b) ? "pylon span" : "no pylon span: fixed allowance",
-        configuration_->GetParameter("/behavior/top_clearance_m").as_double()
+        top_clearance_m
     );
 
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Found middle line point:\n[%f, %f, %f]",
-        middle_line_point[0], middle_line_point[1], middle_line_point[2]
-    );
-
-    vector_t powerline_normal_no_z = corridor_axes.cross_corridor_no_z;
-
-    const auto classified_points = pl_geom::SplitByLargestLateralGap(powerline_points, powerline_normal_no_z);
-    if (!classified_points) {
-        RCLCPP_WARN(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Could not split powerline points by lateral gap"
-        );
-        return NodeStatus::FAILURE;
-    }
-
-    middle_line_point = classified_points->middle_point;
-    std::vector<point_t> positive_direction_line_points = classified_points->positive_points;
-    std::vector<point_t> negative_direction_line_points = classified_points->negative_points;
-
-    RCLCPP_INFO(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Split powerline sides at largest lateral gap %.3f "
-        "(negative=%lu positive=%lu; next largest gap %.3f; middle point [%.3f, %.3f, %.3f])",
-        classified_points->largest_gap,
-        negative_direction_line_points.size(),
-        positive_direction_line_points.size(),
-        classified_points->second_largest_gap,
-        middle_line_point[0], middle_line_point[1], middle_line_point[2]
-    );
-
-    if (positive_direction_line_points.empty() || negative_direction_line_points.empty()) {
-        RCLCPP_WARN(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Could not split powerline points around a middle conductor (positive=%lu, negative=%lu)",
-            positive_direction_line_points.size(),
-            negative_direction_line_points.size()
-        );
-        return NodeStatus::FAILURE;
-    }
-
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Found %lu points on the positive direction:",
-        positive_direction_line_points.size()
-    );
-
-    for (auto & point : positive_direction_line_points) {
-        RCLCPP_DEBUG(
-            node_->get_logger(),
-            "[%f, %f, %f]",
-            point[0], point[1], point[2]
-        );
-    }
-
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Found %lu points on the negative direction:",
-        negative_direction_line_points.size()
-    );
-
-    for (auto & point : negative_direction_line_points) {
-        RCLCPP_DEBUG(
-            node_->get_logger(),
-            "[%f, %f, %f]",
-            point[0], point[1], point[2]
-        );
-    }
-
-    // Find the side of the powerline where the point with the lowest z value is higher than for the other side.
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Finding the entry side of the powerline."
-    );
-    const auto positive_direction_lowest_point = pl_geom::LowestPointByZ(positive_direction_line_points);
-    const auto negative_direction_lowest_point = pl_geom::LowestPointByZ(negative_direction_line_points);
-    if (!positive_direction_lowest_point || !negative_direction_lowest_point) {
-        RCLCPP_WARN(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Could not compute lowest conductor on each side"
-        );
-        return NodeStatus::FAILURE;
-    }
-
-    bool positive_direction_is_higher = pl_geom::PositiveSideIsEntrySide(*classified_points);
-
-    if (positive_direction_is_higher) {
-        RCLCPP_INFO(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Positive direction is the entry side: lowest positive z=%.3f > lowest negative z=%.3f",
-            (*positive_direction_lowest_point)[2],
-            (*negative_direction_lowest_point)[2]
-        );
-    } else {
-        RCLCPP_INFO(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Negative direction is the entry side: lowest negative z=%.3f >= lowest positive z=%.3f",
-            (*negative_direction_lowest_point)[2],
-            (*positive_direction_lowest_point)[2]
-        );
-    }
-
-    // Find the furthest (in xy) point from the middle point.
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Finding the furthest points in each direction."
-    );
-    point_t middle_line_point_xy = middle_line_point;
-    middle_line_point_xy[2] = 0;
-
-    const auto positive_direction_furthest_point_result =
-        pl_geom::FurthestPointXY(positive_direction_line_points, middle_line_point);
-    if (!positive_direction_furthest_point_result) {
-        RCLCPP_WARN(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Could not find positive-side furthest point"
-        );
-        return NodeStatus::FAILURE;
-    }
-    point_t positive_direction_furthest_point = *positive_direction_furthest_point_result;
-
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Found furthest point in positive direction:\n[%f, %f, %f]",
-        positive_direction_furthest_point[0], positive_direction_furthest_point[1], positive_direction_furthest_point[2]
-    );
-
-    const auto negative_direction_furthest_point_result =
-        pl_geom::FurthestPointXY(negative_direction_line_points, middle_line_point);
-    if (!negative_direction_furthest_point_result) {
-        RCLCPP_WARN(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Could not find negative-side furthest point"
-        );
-        return NodeStatus::FAILURE;
-    }
-    point_t negative_direction_furthest_point = *negative_direction_furthest_point_result;
-
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Found furthest point in negative direction:\n[%f, %f, %f]",
-        negative_direction_furthest_point[0], negative_direction_furthest_point[1], negative_direction_furthest_point[2]
-    );
-
-    // Find if the start state is further away along the powerline normal than the furthest point in each direction:
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Finding the start state location."
-    );
+    // Find the start position (TF, else odometry).
     point_t start_state_position = start_state.position();
     const std::string drone_frame_id = configuration_->GetParameter("/tf/drone_frame_id").as_string();
     try {
@@ -587,152 +394,122 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
             ex.what()
         );
     }
-    point_t start_state_pos_no_z = start_state_position;
-    start_state_pos_no_z[2] = 0;
 
-    const auto corridor_classification = pl_geom::ClassifyCorridor(
-        start_state_position,
-        middle_line_point,
-        powerline_normal_no_z,
-        positive_direction_furthest_point,
-        negative_direction_furthest_point,
-        configuration_->GetParameter("/behavior/inside_powerline_xy_distance_threshold_m").as_double()
-    );
+    const vector_t powerline_normal_no_z = corridor_axes.cross_corridor_no_z;
+    const vector_t powerline_direction_no_z = corridor_axes.direction_no_z;
 
-    double start_state_position_dot_prod_plane_normal = corridor_classification.start_cross_dot;
-    double positive_direction_furthest_point_dot_prod_plane_normal = corridor_classification.positive_outer_cross_dot;
-    double negative_direction_furthest_point_dot_prod_plane_normal = corridor_classification.negative_outer_cross_dot;
-
-    bool start_state_is_on_positive_side = corridor_classification.on_positive_outer_side;
-    bool start_state_is_on_negative_side = corridor_classification.on_negative_outer_side;
-
-    if (start_state_is_on_positive_side) {
-        RCLCPP_DEBUG(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Start state is on the positive side"
-        );
-    } else if (start_state_is_on_negative_side) {
-        RCLCPP_DEBUG(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Start state is on the negative side"
-        );
-    } else {
-        RCLCPP_DEBUG(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Start state is in the middle of the powerline"
-        );
+    // A start inside the corridor but beyond the pylon span climbs straight
+    // up to the crossing altitude first (PlanPowerlineApproach).
+    bool start_beyond_pylon_span = false;
+    double start_along = 0.0;
+    double min_pylon_along = 0.0;
+    double max_pylon_along = 0.0;
+    double pylon_span_margin = 0.0;
+    if (pylon_a && pylon_b) {
+        point_t start_xy = start_state_position;
+        start_xy[2] = 0.0F;
+        const double pylon_a_along = pylon_a->dot(powerline_direction_no_z);
+        const double pylon_b_along = pylon_b->dot(powerline_direction_no_z);
+        start_along = start_xy.dot(powerline_direction_no_z);
+        min_pylon_along = std::min(pylon_a_along, pylon_b_along);
+        max_pylon_along = std::max(pylon_a_along, pylon_b_along);
+        pylon_span_margin = configuration_->HasParameter("/inspection_demo/pylon_span_margin_m")
+            ? configuration_->GetParameter("/inspection_demo/pylon_span_margin_m").as_double()
+            : 0.0;
+        start_beyond_pylon_span =
+            start_along < (min_pylon_along - pylon_span_margin) ||
+            start_along > (max_pylon_along + pylon_span_margin);
     }
 
-    // Create a queue of waypoints.
-    RCLCPP_DEBUG(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Creating waypoints."
-    );
-    auto shared_queue = std::make_shared<std::deque<point_t>>();
-    int outside_boundary_index = -1;
-    auto make_depart_queue = [&shared_queue]() {
-        auto depart_queue = std::make_shared<std::deque<point_t>>();
-        if (shared_queue->size() > 1) {
-            depart_queue->insert(
-                depart_queue->end(),
-                std::next(shared_queue->begin()),
-                shared_queue->end()
-            );
-        }
-        return depart_queue;
-    };
-    auto log_waypoints = [&](const char * label, const SharedQueue<point_t> & queue) {
-        RCLCPP_INFO(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): %s waypoint count=%lu",
-            label,
-            queue ? queue->size() : 0
-        );
-        if (!queue) {
-            return;
-        }
-        for (size_t i = 0; i < queue->size(); ++i) {
-            const auto & point = queue->at(i);
-            RCLCPP_DEBUG(
-                node_->get_logger(),
-                "PowerlineWaypointProviderActionNode::tick(): %s[%lu]=[%.3f, %.3f, %.3f]",
-                label,
-                i,
-                point[0],
-                point[1],
-                point[2]
-            );
-        }
-    };
+    // The corridor frame and the route, from values a few centimetres of
+    // overview noise cannot reorder (powerline_geometry.hpp, "The corridor
+    // frame"). Every parameter is read here, at use.
+    const double inside_corridor_threshold_m =
+        configuration_->GetParameter("/behavior/inside_powerline_xy_distance_threshold_m").as_double();
     const double minimum_target_altitude = configuration_->GetParameter(
         "/control/maneuver_controller/minimum_target_altitude"
     ).as_double();
-    const double waypoint_minimum_z = minimumWaypointZ();
-    auto enforce_minimum_waypoint_altitude = [&](const char * label, const SharedQueue<point_t> & queue) {
-        if (!queue) {
-            return;
-        }
-        for (size_t i = 0; i < queue->size(); ++i) {
-            auto & waypoint = queue->at(i);
-            if (waypoint[2] < waypoint_minimum_z) {
-                RCLCPP_INFO(
-                    node_->get_logger(),
-                    "PowerlineWaypointProviderActionNode::tick(): Raising %s[%lu] altitude from %.3f to %.3f to satisfy fly-to-position minimum target altitude %.3f above current ground estimate with mission waypoint margin",
-                    label,
-                    i,
-                    waypoint[2],
-                    waypoint_minimum_z,
-                    minimum_target_altitude
-                );
-                waypoint[2] = waypoint_minimum_z;
-            }
-        }
-    };
+    pl_geom::ApproachPlanInputs plan_inputs;
+    plan_inputs.conductors = powerline_points;
+    plan_inputs.cross_corridor_no_z = powerline_normal_no_z;
+    plan_inputs.direction_no_z = powerline_direction_no_z;
+    plan_inputs.start = start_state_position;
+    plan_inputs.top_crossing_z = top_crossing_z;
+    plan_inputs.highest_z = highest_z;
+    plan_inputs.top_clearance_m = top_clearance_m;
+    plan_inputs.inside_corridor_threshold_m = inside_corridor_threshold_m;
+    plan_inputs.completion_tolerance_m = configuration_->GetParameter(
+        "/control/maneuver_controller/reached_position_euclidean_distance_threshold").as_double();
+    plan_inputs.horizontal_clearance_m =
+        configuration_->GetParameter("/behavior/horizontal_clearance_m").as_double();
+    // The corridor boundary waypoints lie at least one blend radius outside
+    // the band, so the boundary corner blends (no stop there).
+    plan_inputs.blend_radius_m = configuration_->GetParameter(
+        "/control/maneuver_controller/fly_to_position_blend_radius").as_double();
+    plan_inputs.under_cable_clearance_m =
+        configuration_->GetParameter("/behavior/under_cable_clearance_m").as_double();
+    plan_inputs.minimum_waypoint_z = minimumWaypointZ();
+    plan_inputs.start_beyond_pylon_span = start_beyond_pylon_span;
+    const auto plan = pl_geom::PlanPowerlineApproach(plan_inputs);
+    if (!plan) {
+        RCLCPP_ERROR(
+            node_->get_logger(),
+            "PowerlineWaypointProviderActionNode::tick(): Cannot plan the approach: no corridor frame from %lu conductors or no finite outside-corridor clearance points",
+            powerline_points.size()
+        );
+        return NodeStatus::FAILURE;
+    }
+    const auto & frame = plan->frame;
 
-    // Keep the start position for return planning, but do not command a no-op
-    // departure waypoint to the current position.
-    shared_queue->push_back(start_state_position);
-
-    // Create waypoints
-    // Get the xy distance from the middle line point to the start position along the powerline direction:
-    vector_t powerline_direction_no_z = corridor_axes.direction_no_z;
-    auto align_waypoint_to_start_span = [&](point_t waypoint) {
-        point_t waypoint_xy = waypoint;
-        waypoint_xy[2] = 0;
-        const double span_delta = (start_state_pos_no_z - waypoint_xy).dot(powerline_direction_no_z);
-        waypoint[0] += span_delta * powerline_direction_no_z[0];
-        waypoint[1] += span_delta * powerline_direction_no_z[1];
-        return waypoint;
-    };
-    // double start_state_position_dot_prod_plane_direction = start_state_pos_no_z.dot(powerline_direction_no_z);
-    // double middle_line_point_dot_prod_plane_direction = middle_line_point_xy.dot(powerline_direction_no_z);
-    // Corridor membership is lateral to the powerline, not distance along the
-    // conductor span. A drone can be far along the span and still be inside the
-    // corridor for under-cable approach planning.
-    double distance_to_middle_line_point = corridor_classification.lateral_distance_to_middle;
-
+    // The frame decision, once per route plan: what a changed route class
+    // between two flights is read from.
+    RCLCPP_INFO(  // log: once-per-goal
+        node_->get_logger(),
+        "PowerlineWaypointProviderActionNode::tick(): Corridor frame: %s",
+        pl_geom::DescribeCorridorFrame(frame).c_str()
+    );
+    const auto & classification = plan->start_classification;
     RCLCPP_INFO(
         node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Corridor classification: lateral_distance=%.3f threshold=%.3f start_dot=%.3f positive_limit=%.3f negative_limit=%.3f start_positive=%s start_negative=%s",
-        distance_to_middle_line_point,
-        configuration_->GetParameter("/behavior/inside_powerline_xy_distance_threshold_m").as_double(),
-        start_state_position_dot_prod_plane_normal,
-        positive_direction_furthest_point_dot_prod_plane_normal,
-        negative_direction_furthest_point_dot_prod_plane_normal,
-        start_state_is_on_positive_side ? "true" : "false",
-        start_state_is_on_negative_side ? "true" : "false"
+        "PowerlineWaypointProviderActionNode::tick(): Corridor classification: lateral_distance=%.3f threshold=%.3f start_dot=%.3f positive_limit=%.3f negative_limit=%.3f start_positive=%s start_negative=%s start_z=%.3f highest_z=%.3f",
+        classification.lateral_distance_to_middle,
+        inside_corridor_threshold_m,
+        classification.start_cross_dot,
+        classification.positive_outer_cross_dot,
+        classification.negative_outer_cross_dot,
+        classification.on_positive_outer_side ? "true" : "false",
+        classification.on_negative_outer_side ? "true" : "false",
+        static_cast<double>(start_state_position[2]),
+        highest_z
     );
+    if (plan->vertical_escape) {
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "PowerlineWaypointProviderActionNode::tick(): Pylon-aware route: start is inside corridor but beyond pylon span (start_along=%.3f span=[%.3f, %.3f] margin=%.3f); forcing top-clearance escape.",
+            start_along,
+            min_pylon_along,
+            max_pylon_along,
+            pylon_span_margin
+        );
+    }
 
-    const bool start_state_is_inside_corridor = corridor_classification.inside_corridor;
-    const bool start_state_is_below_top_conductor = start_state_position[2] < highest_z;
-    point_t under_cable_target_line_point = positive_direction_is_higher ? positive_direction_furthest_point : negative_direction_furthest_point;
+    const point_t & under_cable_target_line_point = plan->target;
+    const int powerline_overview_required_line_id = lineIdForPoint(powerline_adapter, under_cable_target_line_point);
+    if (powerline_overview_required_line_id < 0) {
+        RCLCPP_WARN(
+            node_->get_logger(),
+            "PowerlineWaypointProviderActionNode::tick(): Failed to resolve under-cable target line id"
+        );
+        return NodeStatus::FAILURE;
+    }
+
     // Transit preserves the start heading (waypoint_target_yaw below), so the
     // alignment at the sensing position starts from start_state.yaw(). Only
     // the cable axis matters: fold the cable-facing yaw to the nearer of
     // facing and facing + pi, a turn of at most 90 degrees.
     const auto sensing_position_yaw = pl_geom::ComputeSensingPositionYaw(
         powerline_normal_no_z,
-        positive_direction_is_higher,
+        frame.positive_is_entry,
         start_state.yaw()
     );
     if (!sensing_position_yaw) {
@@ -743,48 +520,7 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
         return NodeStatus::FAILURE;
     }
     const double waypoint_target_yaw = sensing_position_yaw->folded_yaw;
-    bool force_above_corridor_route = false;
 
-    if (pylon_a && pylon_b) {
-        const double pylon_a_along = pylon_a->dot(powerline_direction_no_z);
-        const double pylon_b_along = pylon_b->dot(powerline_direction_no_z);
-        const double start_along = start_state_pos_no_z.dot(powerline_direction_no_z);
-        const double min_pylon_along = std::min(pylon_a_along, pylon_b_along);
-        const double max_pylon_along = std::max(pylon_a_along, pylon_b_along);
-        const double pylon_span_margin = configuration_->HasParameter("/inspection_demo/pylon_span_margin_m")
-            ? configuration_->GetParameter("/inspection_demo/pylon_span_margin_m").as_double()
-            : 0.0;
-        const bool start_beyond_pylon_span =
-            start_along < (min_pylon_along - pylon_span_margin) ||
-            start_along > (max_pylon_along + pylon_span_margin);
-
-        if (start_state_is_inside_corridor && start_beyond_pylon_span) {
-            force_above_corridor_route = true;
-            RCLCPP_INFO(
-                node_->get_logger(),
-                "PowerlineWaypointProviderActionNode::tick(): Pylon-aware route: start is inside corridor but beyond pylon span (start_along=%.3f span=[%.3f, %.3f] margin=%.3f); forcing top-clearance escape.",
-                start_along,
-                min_pylon_along,
-                max_pylon_along,
-                pylon_span_margin
-            );
-        }
-    }
-
-    auto outer_cable_under_waypoint = [&]() {
-        point_t waypoint = under_cable_target_line_point;
-        waypoint[2] -= configuration_->GetParameter("/behavior/under_cable_clearance_m").as_double();
-        return waypoint;
-    };
-
-    int powerline_overview_required_line_id = lineIdForPoint(powerline_adapter, under_cable_target_line_point);
-    if (powerline_overview_required_line_id < 0) {
-        RCLCPP_WARN(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Failed to resolve under-cable target line id"
-        );
-        return NodeStatus::FAILURE;
-    }
     // Preserve the vehicle heading during transit. A large yaw step on the
     // first blended waypoint can prevent the maneuver handoff from producing
     // references. Align with the cable axis only at the final sensing position.
@@ -805,282 +541,95 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
         sensing_position_yaw->raw_yaw,
         waypoint_target_yaw
     );
-    const auto clearance_point = [&](const point_t & outer, bool positive) {
-        return pl_geom::OutsideCorridorClearancePoint(
-            outer, middle_line_point, powerline_normal_no_z, positive,
-            configuration_->GetParameter("/behavior/inside_powerline_xy_distance_threshold_m").as_double(),
-            configuration_->GetParameter("/control/maneuver_controller/reached_position_euclidean_distance_threshold").as_double(),
-            configuration_->GetParameter("/behavior/horizontal_clearance_m").as_double(),
-            // The boundary corner's blend stays outside the band (no stop there).
-            configuration_->GetParameter("/control/maneuver_controller/fly_to_position_blend_radius").as_double()
-        );
-    };
-    const auto positive_clearance = clearance_point(positive_direction_furthest_point, true);
-    const auto negative_clearance = clearance_point(negative_direction_furthest_point, false);
-    if (!positive_clearance || !negative_clearance) {
-        RCLCPP_ERROR(node_->get_logger(), "Cannot construct finite outside-corridor clearance points");
-        return NodeStatus::FAILURE;
-    }
-    // Both routes are flown as one blended FollowWaypointPath. A blended
-    // corner may never cut into the corridor where the straight route does
-    // not: a corner whose blend would stops instead. The corridor boundary
-    // waypoints lie at least one blend radius outside the band
-    // (OutsideCorridorClearancePoint), so the boundary corner blends; a stop
-    // is logged with its blend triangle (DescribeCornerStop).
-    const auto set_stop_indices = [&](
-        const SharedQueue<point_t> & depart, const SharedQueue<point_t> & return_route
-    ) {
-        const double blend_radius_m = configuration_->GetParameter(
-            "/control/maneuver_controller/fly_to_position_blend_radius").as_double();
-        const double threshold_m = configuration_->GetParameter(
-            "/behavior/inside_powerline_xy_distance_threshold_m").as_double();
-        // Over the corridor a blend keeps at least half the top clearance
-        // above the top conductor's highest point in the span (the crossing
-        // altitude is a full top clearance above it, sag included).
-        const double minimum_over_corridor_z = top_crossing_z -
-            0.5 * configuration_->GetParameter("/behavior/top_clearance_m").as_double();
-        const auto points_of = [](const SharedQueue<point_t> & queue) {
-            return queue ? std::vector<point_t>(queue->begin(), queue->end()) : std::vector<point_t>{};
-        };
-        const auto stops = [&](const std::optional<point_t> & start, const SharedQueue<point_t> & queue) {
-            return pl_geom::CorridorStopIndices(
-                start, points_of(queue), blend_radius_m, middle_line_point, powerline_normal_no_z,
-                threshold_m, minimum_over_corridor_z);
-        };
-        // The return route starts wherever the vehicle leaves the cable, so
-        // its first corner always stops (it is the under-cable point).
-        const auto depart_stops = stops(start_state_position, depart);
-        const auto return_stops = stops(std::nullopt, return_route);
-        // Each stop is a planned rest of the path's reference: name the
-        // geometry that forced it, so the flight record explains the rest.
-        const auto log_stops = [&](const char * route, const std::optional<point_t> & start,
-                                   const SharedQueue<point_t> & queue, const std::vector<int> & indices) {
-            const auto points = points_of(queue);
-            for (const auto index : indices) {
-                RCLCPP_INFO(node_->get_logger(),  // log: once-per-goal (one line per planned stop)
-                    "PowerlineWaypointProviderActionNode::tick(): %s[%d] stops: a blend there would cut into the corridor (%s)",
-                    route, index, pl_geom::DescribeCornerStop(
-                        start, points, static_cast<std::size_t>(index), blend_radius_m,
-                        middle_line_point, powerline_normal_no_z, threshold_m,
-                        minimum_over_corridor_z).c_str());
-            }
-        };
-        log_stops("depart", start_state_position, depart, depart_stops);
-        log_stops("return", std::nullopt, return_route, return_stops);
-        setOutput("depart_stop_indices", depart_stops);
-        setOutput("return_stop_indices", return_stops);
-    };
-    auto append_under_outer_cable_waypoints = [&]() {
-        point_t waypoint = positive_direction_is_higher ? *positive_clearance : *negative_clearance;
-        waypoint[2] = outer_cable_under_waypoint()[2];
-        shared_queue->push_back(waypoint);
-        shared_queue->push_back(outer_cable_under_waypoint());
-    };
 
-    if (force_above_corridor_route) {
-        point_t vertical_escape = start_state_position;
-        vertical_escape[2] = top_crossing_z;
-        shared_queue->push_back(vertical_escape);
-    }
-
-    if (start_state_is_inside_corridor && start_state_is_below_top_conductor && !force_above_corridor_route) {
+    for (const auto & raised : plan->raised) {
         RCLCPP_INFO(
             node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Evaluating inside-corridor under-cable approach; lateral_distance=%.3f threshold=%.3f start_z=%.3f highest_z=%.3f start_positive=%s start_negative=%s",
-            distance_to_middle_line_point,
-            configuration_->GetParameter("/behavior/inside_powerline_xy_distance_threshold_m").as_double(),
-            start_state_position[2],
-            highest_z,
-            start_state_is_on_positive_side ? "true" : "false",
-            start_state_is_on_negative_side ? "true" : "false"
-        );
-        const double minimum_direct_waypoint_z = minimumWaypointZ();
-        point_t entry_under_waypoint = align_waypoint_to_start_span(outer_cable_under_waypoint());
-        if (entry_under_waypoint[2] < minimum_direct_waypoint_z) {
-            RCLCPP_INFO(
-                node_->get_logger(),
-                "PowerlineWaypointProviderActionNode::tick(): Raising inside-corridor entry-under-cable waypoint altitude from %.3f to %.3f to satisfy fly-to-position minimum target altitude %.3f with margin while keeping target line id %d",
-                entry_under_waypoint[2],
-                minimum_direct_waypoint_z,
-                minimum_target_altitude,
-                powerline_overview_required_line_id
-            );
-            entry_under_waypoint[2] = minimum_direct_waypoint_z;
-        }
-        setOutput("powerline_overview_required_line_id", powerline_overview_required_line_id);
-        const auto inside_route = pl_geom::BuildInsideCorridorReturnRoute(
-            start_state_position,
-            align_waypoint_to_start_span(middle_line_point),
-            entry_under_waypoint,
-            positive_direction_furthest_point,
-            negative_direction_furthest_point,
-            powerline_normal_no_z,
-            positive_direction_is_higher,
-            configuration_->GetParameter("/behavior/inside_powerline_xy_distance_threshold_m").as_double(),
-            configuration_->GetParameter("/control/maneuver_controller/reached_position_euclidean_distance_threshold").as_double(),
-            configuration_->GetParameter("/behavior/horizontal_clearance_m").as_double(),
-            configuration_->GetParameter("/control/maneuver_controller/fly_to_position_blend_radius").as_double()
-        );
-        if (inside_route.kind != pl_geom::InsideCorridorRouteKind::top_clearance) {
-            RCLCPP_INFO(
-                node_->get_logger(),
-                "PowerlineWaypointProviderActionNode::tick(): Inside-corridor return route kind=%d retains entry-side overview line id %d and start span station",
-                static_cast<int>(inside_route.kind),
-                powerline_overview_required_line_id
-            );
-            shared_queue->insert(
-                shared_queue->end(),
-                std::next(inside_route.waypoints.begin()),
-                inside_route.waypoints.end()
-            );
-
-            WaypointRouteBoundaryIndices boundary_indices;
-            if (inside_route.outside_boundary_index >= 0) {
-                const auto shared_boundary_index = static_cast<std::size_t>(inside_route.outside_boundary_index);
-                const double threshold = configuration_->GetParameter(
-                    "/behavior/inside_powerline_xy_distance_threshold_m"
-                ).as_double();
-                const double tolerance = configuration_->GetParameter(
-                    "/control/maneuver_controller/reached_position_euclidean_distance_threshold"
-                ).as_double();
-                const auto boundary_classification = pl_geom::ClassifyCorridor(
-                    shared_queue->at(shared_boundary_index),
-                    middle_line_point,
-                    powerline_normal_no_z,
-                    positive_direction_furthest_point,
-                    negative_direction_furthest_point,
-                    threshold
-                );
-                boundary_indices = ComputeOutsideBoundaryIndices(
-                    shared_queue->size(),
-                    shared_boundary_index,
-                    IsOutsideCorridorBeyondCompletionTolerance(
-                        boundary_classification.lateral_distance_to_middle,
-                        threshold,
-                        tolerance
-                    )
-                );
-            }
-
-            auto shared_queue_depart = make_depart_queue();
-            enforce_minimum_waypoint_altitude("depart", shared_queue_depart);
-            setOutput("waypoints_depart", shared_queue_depart);
-
-            auto shared_queue_return = std::make_shared<std::deque<point_t>>(
-                inside_route.return_waypoints.begin(), inside_route.return_waypoints.end()
-            );
-            enforce_minimum_waypoint_altitude("return", shared_queue_return);
-            setOutput("waypoints_return", shared_queue_return);
-            setOutput("depart_outside_boundary_index", boundary_indices.departure);
-            setOutput("return_outside_boundary_index", boundary_indices.return_route);
-            set_stop_indices(shared_queue_depart, shared_queue_return);
-            log_waypoints("depart", shared_queue_depart);
-            log_waypoints("return", shared_queue_return);
-            return NodeStatus::SUCCESS;
-        }
-        RCLCPP_INFO(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Start is exterior to the selected entry side; using top/side route to approach around both outer conductors"
-        );
-    } else if (start_state_is_inside_corridor) {
-        RCLCPP_INFO(
-            node_->get_logger(),
-            "PowerlineWaypointProviderActionNode::tick(): Start is laterally inside corridor but above top conductor; using top/side route instead of direct descent; lateral_distance=%.3f threshold=%.3f start_z=%.3f highest_z=%.3f",
-            distance_to_middle_line_point,
-            configuration_->GetParameter("/behavior/inside_powerline_xy_distance_threshold_m").as_double(),
-            start_state_position[2],
-            highest_z
+            "PowerlineWaypointProviderActionNode::tick(): Raising %s[%lu] altitude from %.3f to %.3f to satisfy fly-to-position minimum target altitude %.3f above current ground estimate with mission waypoint margin",
+            raised.route,
+            raised.index,
+            raised.from_z,
+            raised.to_z,
+            minimum_target_altitude
         );
     }
-
-    point_t negative_top_waypoint = *negative_clearance;
-    negative_top_waypoint[2] = top_crossing_z;
-    point_t positive_top_waypoint = *positive_clearance;
-    positive_top_waypoint[2] = negative_top_waypoint[2];
-
-    if (positive_direction_is_higher) {
-        if (start_state_is_on_negative_side) {
-            shared_queue->push_back(negative_top_waypoint);
-            shared_queue->push_back(positive_top_waypoint);
-        } else if (!start_state_is_on_positive_side) {
-            // Drone is in the middle of the powerline.
-            // First waypoint is the current state xy, z same as negative_top_waypoint.
-            point_t waypoint = start_state_position;
-            waypoint[2] = negative_top_waypoint[2];
-            shared_queue->push_back(waypoint);
-
-            shared_queue->push_back(positive_top_waypoint);
-        }
+    if (plan->boundary) {
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "PowerlineWaypointProviderActionNode::tick(): Route %s%s: corridor boundary waypoint %.3f m from the band centre (%.3f m outside the entry outer conductor; band +-%.3f m)",
+            pl_geom::ApproachRouteKindName(plan->kind),
+            plan->vertical_escape ? " after a vertical escape" : "",
+            plan->boundary_lateral,
+            std::abs(plan->boundary_lateral) - std::abs(
+                frame.positive_is_entry ? frame.positive.outer_lateral : frame.negative.outer_lateral),
+            inside_corridor_threshold_m
+        );
     } else {
-        if (start_state_is_on_positive_side) {
-            shared_queue->push_back(positive_top_waypoint);
-            shared_queue->push_back(negative_top_waypoint);
-        } else if (!start_state_is_on_negative_side) {
-            // Drone is in the middle of the powerline.
-            // First waypoint is the current state xy, z same as positive_top_waypoint.
-            point_t waypoint = start_state_position;
-            waypoint[2] = positive_top_waypoint[2];
-            shared_queue->push_back(waypoint);
-
-            shared_queue->push_back(negative_top_waypoint);
-        }
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "PowerlineWaypointProviderActionNode::tick(): Route %s: no corridor boundary waypoint (through the passage at %.3f m from the band centre)",
+            pl_geom::ApproachRouteKindName(plan->kind),
+            frame.passage_lateral
+        );
     }
-
-    // The first appended point is the horizontal clearance waypoint. Keep its
-    // position explicit in both output routes; BT consumers must not infer it
-    // from queue length because optional top/escape points change the prefix.
-    outside_boundary_index = static_cast<int>(shared_queue->size());
-    append_under_outer_cable_waypoints();
-
-    const double inside_corridor_threshold_m = configuration_->GetParameter(
-        "/behavior/inside_powerline_xy_distance_threshold_m"
-    ).as_double();
-    const double completion_tolerance_m = configuration_->GetParameter(
-        "/control/maneuver_controller/reached_position_euclidean_distance_threshold"
-    ).as_double();
-    const auto boundary_classification = pl_geom::ClassifyCorridor(
-        shared_queue->at(static_cast<std::size_t>(outside_boundary_index)),
-        middle_line_point,
-        powerline_normal_no_z,
-        positive_direction_furthest_point,
-        negative_direction_furthest_point,
-        inside_corridor_threshold_m
-    );
-    const auto boundary_indices = ComputeOutsideBoundaryIndices(
-        shared_queue->size(),
-        static_cast<std::size_t>(outside_boundary_index),
-        IsOutsideCorridorBeyondCompletionTolerance(
-            boundary_classification.lateral_distance_to_middle,
-            inside_corridor_threshold_m,
-            completion_tolerance_m
-        )
-    );
-    if (boundary_indices.departure < 0) {
+    if (plan->boundary && plan->depart_outside_boundary_index < 0) {
         RCLCPP_WARN(
             node_->get_logger(),
             "PowerlineWaypointProviderActionNode::tick(): Clearance candidate is not a valid outside corridor boundary (lateral distance=%.3f m, threshold=%.3f m); retaining individual FlyToPosition waypoints",
-            boundary_classification.lateral_distance_to_middle,
+            std::abs(plan->boundary_lateral),
             inside_corridor_threshold_m
         );
     }
 
-    auto shared_queue_depart = make_depart_queue();
-    enforce_minimum_waypoint_altitude("depart", shared_queue_depart);
+    auto shared_queue_depart = std::make_shared<std::deque<point_t>>(plan->depart.begin(), plan->depart.end());
+    auto shared_queue_return = std::make_shared<std::deque<point_t>>(
+        plan->return_route.begin(), plan->return_route.end());
     setOutput("waypoints_depart", shared_queue_depart);
-
-    // Reverse the waypoints for the return path as new shared queue, without modifying the original shared queue.
-    std::shared_ptr<std::deque<point_t>> shared_queue_return = std::make_shared<std::deque<point_t>>(shared_queue->rbegin(), shared_queue->rend());
-    enforce_minimum_waypoint_altitude("return", shared_queue_return);
-
     setOutput("waypoints_return", shared_queue_return);
-    setOutput("depart_outside_boundary_index", boundary_indices.departure);
-    setOutput("return_outside_boundary_index", boundary_indices.return_route);
-    set_stop_indices(shared_queue_depart, shared_queue_return);
+    setOutput("depart_outside_boundary_index", plan->depart_outside_boundary_index);
+    setOutput("return_outside_boundary_index", plan->return_outside_boundary_index);
 
-    RCLCPP_INFO(
-        node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Finished computing waypoints:"
-    );
+    // Both routes are flown as one blended FollowWaypointPath. A blended
+    // corner may never cut into the corridor where the straight route does
+    // not: a corner whose blend would stops instead. Each stop is a planned
+    // rest of the path's reference: name the geometry that forced it, so the
+    // flight record explains the rest.
+    const auto log_stops = [&](const char * route, const std::optional<point_t> & start,
+                               const std::vector<point_t> & points, const std::vector<int> & indices) {
+        for (const auto index : indices) {
+            RCLCPP_INFO(node_->get_logger(),  // log: once-per-goal (one line per planned stop)
+                "PowerlineWaypointProviderActionNode::tick(): %s[%d] stops: a blend there would cut into the corridor (%s)",
+                route, index, pl_geom::DescribeCornerStop(
+                    start, points, static_cast<std::size_t>(index), plan_inputs.blend_radius_m,
+                    frame.band_centre, powerline_normal_no_z, inside_corridor_threshold_m,
+                    plan->minimum_over_corridor_z).c_str());
+        }
+    };
+    log_stops("depart", start_state_position, plan->depart, plan->depart_stop_indices);
+    log_stops("return", std::nullopt, plan->return_route, plan->return_stop_indices);
+    setOutput("depart_stop_indices", plan->depart_stop_indices);
+    setOutput("return_stop_indices", plan->return_stop_indices);
+
+    auto log_waypoints = [&](const char * label, const SharedQueue<point_t> & queue) {
+        RCLCPP_INFO(
+            node_->get_logger(),
+            "PowerlineWaypointProviderActionNode::tick(): %s waypoint count=%lu",
+            label,
+            queue->size()
+        );
+        for (size_t i = 0; i < queue->size(); ++i) {
+            const auto & point = queue->at(i);
+            RCLCPP_DEBUG(
+                node_->get_logger(),
+                "PowerlineWaypointProviderActionNode::tick(): %s[%lu]=[%.3f, %.3f, %.3f]",
+                label,
+                i,
+                point[0],
+                point[1],
+                point[2]
+            );
+        }
+    };
     log_waypoints("depart", shared_queue_depart);
     log_waypoints("return", shared_queue_return);
 
