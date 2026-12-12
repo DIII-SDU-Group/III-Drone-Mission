@@ -1142,7 +1142,8 @@ private:
         result->result_json = resultJson(wrapped_result.result);
         result->error = result->success ? "" :
             (cancelled ? "operation cancelled" :
-            (succeeded && !reference_retired ? "maneuver reference ownership was lost" : "underlying maneuver action failed"));
+            (succeeded && !reference_retired ? "maneuver reference ownership was lost" :
+                failedManeuverMessage(claim->request_identity)));
         auto complete = [this, claim = *claim, result, cancelled]() {
             if (claim.operation_goal) {
                 if (cancelled) {
@@ -1372,6 +1373,16 @@ private:
             }
         }
         return std::nullopt;
+    }
+
+    // A maneuver the controller failed with a reason (the transit
+    // following-error guard publishes it on the goal-rejection topic when it
+    // trips, well before the action result) names it; otherwise the generic
+    // failure.
+    std::string failedManeuverMessage(const std::string & request_identity) {
+        const auto reason = goalRejectionReason(request_identity);
+        return reason ? "underlying maneuver action failed: " + *reason
+                      : std::string("underlying maneuver action failed");
     }
 
     // The controller publishes the reason before it answers the goal, but the
