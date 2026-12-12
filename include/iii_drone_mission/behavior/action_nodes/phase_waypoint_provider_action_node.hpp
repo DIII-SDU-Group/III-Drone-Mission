@@ -61,6 +61,10 @@ namespace behavior {
         std::size_t loop_route_offset = 0;
         std::string selected_route;
         bool resumed = false;
+        // The corridor sides the route was built from (band centre, top
+        // conductor, each side's outer lateral, leg lateral and height), for
+        // the flight record.
+        std::string sides_description;
     };
 
     struct CorridorInspectionResume {

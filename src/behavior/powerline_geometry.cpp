@@ -214,118 +214,6 @@ std::optional<point_t> iii_drone::behavior::powerline_geometry::SelectHighestPoi
     );
 }
 
-std::optional<PowerlineSideSplit> iii_drone::behavior::powerline_geometry::SplitByLargestLateralGap(
-    const std::vector<point_t> & points,
-    const vector_t & cross_corridor_no_z
-) {
-    if (points.size() < 2) {
-        return std::nullopt;
-    }
-
-    const auto cross = normalized(cross_corridor_no_z);
-    if (!cross) {
-        return std::nullopt;
-    }
-
-    std::vector<std::pair<double, point_t>> sorted_points;
-    sorted_points.reserve(points.size());
-    for (const auto & point : points) {
-        sorted_points.emplace_back(xyOnly(point).dot(*cross), point);
-    }
-
-    std::sort(
-        sorted_points.begin(),
-        sorted_points.end(),
-        [](const auto & lhs, const auto & rhs) {
-            return lhs.first < rhs.first;
-        }
-    );
-
-    size_t split_index = sorted_points.size() / 2;
-    double largest_gap = -1.0;
-    double second_largest_gap = -1.0;
-    for (size_t i = 0; i + 1 < sorted_points.size(); ++i) {
-        const double gap = sorted_points.at(i + 1).first - sorted_points.at(i).first;
-        if (gap > largest_gap) {
-            second_largest_gap = largest_gap;
-            largest_gap = gap;
-            split_index = i + 1;
-        } else if (gap > second_largest_gap) {
-            second_largest_gap = gap;
-        }
-    }
-
-    if (split_index == 0 || split_index >= sorted_points.size()) {
-        split_index = sorted_points.size() / 2;
-    }
-
-    PowerlineSideSplit split;
-    split.largest_gap = largest_gap;
-    split.second_largest_gap = second_largest_gap;
-    split.negative_points.reserve(split_index);
-    split.positive_points.reserve(sorted_points.size() - split_index);
-
-    for (size_t i = 0; i < sorted_points.size(); ++i) {
-        if (i < split_index) {
-            split.negative_points.push_back(sorted_points.at(i).second);
-        } else {
-            split.positive_points.push_back(sorted_points.at(i).second);
-        }
-    }
-
-    if (split.negative_points.empty() || split.positive_points.empty()) {
-        return std::nullopt;
-    }
-
-    split.middle_point = (split.negative_points.back() + split.positive_points.front()) / 2.0;
-    return split;
-}
-
-std::optional<point_t> iii_drone::behavior::powerline_geometry::LowestPointByZ(
-    const std::vector<point_t> & points
-) {
-    if (points.empty()) {
-        return std::nullopt;
-    }
-
-    return *std::min_element(
-        points.begin(),
-        points.end(),
-        [](const point_t & lhs, const point_t & rhs) {
-            return lhs[2] < rhs[2];
-        }
-    );
-}
-
-std::optional<point_t> iii_drone::behavior::powerline_geometry::FurthestPointXY(
-    const std::vector<point_t> & points,
-    const point_t & reference
-) {
-    if (points.empty()) {
-        return std::nullopt;
-    }
-
-    const point_t reference_xy = xyOnly(reference);
-    return *std::max_element(
-        points.begin(),
-        points.end(),
-        [&](const point_t & lhs, const point_t & rhs) {
-            return (xyOnly(lhs) - reference_xy).norm() < (xyOnly(rhs) - reference_xy).norm();
-        }
-    );
-}
-
-bool iii_drone::behavior::powerline_geometry::PositiveSideIsEntrySide(
-    const PowerlineSideSplit & split
-) {
-    const auto positive_lowest = LowestPointByZ(split.positive_points);
-    const auto negative_lowest = LowestPointByZ(split.negative_points);
-    if (!positive_lowest || !negative_lowest) {
-        return false;
-    }
-    return (*positive_lowest)[2] > (*negative_lowest)[2];
-}
-
 CorridorClassification iii_drone::behavior::powerline_geometry::ClassifyCorridor(
     const point_t & start_position,
     const point_t & middle_point,
@@ -410,7 +298,8 @@ InsideCorridorRoute iii_drone::behavior::powerline_geometry::BuildInsideCorridor
     double inside_corridor_threshold_m,
     double completion_tolerance_m,
     double horizontal_clearance_m,
-    double corner_blend_radius_m
+    double corner_blend_radius_m,
+    const std::optional<point_t> & passage_point
 ) {
     InsideCorridorRoute route;
     const auto axes_cross = normalized(cross_corridor_no_z);
@@ -439,7 +328,7 @@ InsideCorridorRoute iii_drone::behavior::powerline_geometry::BuildInsideCorridor
         return route;
     }
 
-    point_t middle_under = middle_point;
+    point_t middle_under = passage_point ? *passage_point : middle_point;
     middle_under[2] = entry_under_point[2];
     if (!start_is_same_side_exterior) {
         route.kind = InsideCorridorRouteKind::direct;
@@ -635,7 +524,7 @@ std::string iii_drone::behavior::powerline_geometry::DescribeCornerStop(
     };
     char text[320];
     std::snprintf(text, sizeof(text),
-        "blend triangle entry/corner/exit lateral %.3f/%.3f/%.3f m from the middle point "
+        "blend triangle entry/corner/exit lateral %.3f/%.3f/%.3f m from the band centre "
         "(band +-%.3f m), z %.3f/%.3f/%.3f m (over-corridor floor %.3f m), blend radius %.3f m",
         lateral(corner->entry), lateral(corner->corner), lateral(corner->exit),
         inside_corridor_threshold_m,

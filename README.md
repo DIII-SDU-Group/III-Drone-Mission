@@ -194,9 +194,14 @@ cable axis along its last segment (`final_yaw`), and a stop instead of a blend
 only at a corner whose blend would cut into the corridor
 (`depart_stop_indices`, logged with the corner's blend triangle). The corridor
 boundary waypoint lies at least one blend radius outside the corridor band, so
-the boundary corner blends whichever lateral gap splits the conductors into
-sides (`docs/mission-and-behavior-layer.md`). Reach Cable approaches and Leave Cable returns the
-same way.
+the boundary corner blends. The corridor frame is stable against overview
+noise: the band is centred on the middle of the conductors' full sideways
+spread, the target is the lowest conductor of the entry side's outer column,
+an entry side tied in height (within 0.5 m) is the start's side, and the
+widest gap only places the inside-corridor waypoint (tied gaps: the one
+nearest the entry side). One `Corridor frame:` line per route plan gives the
+values behind each decision (`docs/mission-and-behavior-layer.md`, "Corridor
+frame"). Reach Cable approaches and Leave Cable returns the same way.
 
 ## Fault-Injection Exercises
 
