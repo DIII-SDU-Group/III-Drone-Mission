@@ -305,6 +305,11 @@ and no per-mission additions; the behavior trees have no recording nodes. See
   scheduling a mode (activation, next mode, land, takeoff) until PX4 runs it.
 - A takeoff without a global ground altitude estimate uses PX4's default
   takeoff altitude and says so in the log.
+- A takeoff climbs its altitude above the point it takes off from: the ground
+  estimate, or where the vehicle rests when Core did not learn that rest as
+  ground (after a flight, more than `ground_estimate_max_rise_m` above it: a
+  conductor, a pylon or a structure). The `Take-off to ... m AMSL` line names
+  both (`include/iii_drone_mission/px4/takeoff_altitude.hpp`).
 
 ## Tests
 
