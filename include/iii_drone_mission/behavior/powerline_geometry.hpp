@@ -8,6 +8,7 @@
 // Std:
 
 #include <optional>
+#include <string>
 #include <vector>
 
 /*****************************************************************************/
@@ -35,6 +36,11 @@ namespace powerline_geometry {
         std::vector<iii_drone::types::point_t> negative_points;
         iii_drone::types::point_t middle_point;
         double largest_gap = 0.0;
+        // The next largest gap between laterally adjacent conductors (-1 with
+        // fewer than three conductors). Within a few centimetres of
+        // largest_gap, mapper noise can split the conductors at the other
+        // gap: the middle point then moves by the width of a side.
+        double second_largest_gap = -1.0;
     };
 
     struct CorridorClassification {
@@ -166,6 +172,15 @@ namespace powerline_geometry {
 
     // Preserve the conductor's span station and altitude while clearing both
     // its horizontal margin and the corridor including arrival tolerance.
+    // With corner_blend_radius_m (the blend radius a FollowWaypointPath
+    // flies at this corner), the point also lies that far outside the
+    // corridor band, so the blend of the boundary corner into the corridor
+    // (it leaves the corner at most one blend radius inward) stays outside
+    // the band and the route does not stop at the boundary
+    // (CorridorStopIndices). Without it the band margin was as small as the
+    // arrival tolerance whenever the outer conductor lay near the middle
+    // point, which happens when the largest-lateral-gap split falls on the
+    // other gap (SIM 2026-12-11/12: a 0.3 s stop in the approach).
     std::optional<iii_drone::types::point_t> OutsideCorridorClearancePoint(
         const iii_drone::types::point_t & outer_point,
         const iii_drone::types::point_t & middle_point,
@@ -173,7 +188,18 @@ namespace powerline_geometry {
         bool positive_side,
         double inside_corridor_threshold_m,
         double completion_tolerance_m,
-        double horizontal_clearance_m
+        double horizontal_clearance_m,
+        double corner_blend_radius_m = 0.0
+    );
+
+    // The least lateral distance from the middle point at which a corridor
+    // boundary waypoint lies: outside the band by twice the arrival tolerance
+    // (an arrival there is never classified inside) and by the corner's blend
+    // radius (its blend stays outside the band), plus 1 cm.
+    double MinimumOutsideCorridorProjection(
+        double inside_corridor_threshold_m,
+        double completion_tolerance_m,
+        double corner_blend_radius_m
     );
 
     InsideCorridorRoute BuildInsideCorridorReturnRoute(
@@ -186,7 +212,8 @@ namespace powerline_geometry {
         bool positive_side_is_entry,
         double inside_corridor_threshold_m,
         double completion_tolerance_m,
-        double horizontal_clearance_m
+        double horizontal_clearance_m,
+        double corner_blend_radius_m = 0.0
     );
 
     // How far the top conductor may rise above its stored overview height.
@@ -242,6 +269,21 @@ namespace powerline_geometry {
     // corridor where the straight route does not.
     bool BlendedCornerIsCorridorSafe(
         const BlendedCorner & corner,
+        const iii_drone::types::point_t & middle_point,
+        const iii_drone::types::vector_t & cross_corridor_no_z,
+        double inside_corridor_threshold_m,
+        double minimum_over_corridor_z
+    );
+
+    // Why the corner at waypoints[index] of a route stops (for the flight
+    // record): its blend triangle's lateral distances from the middle point
+    // (entry, corner, exit) against the band, and its altitudes against the
+    // over-corridor floor; or that it has no incoming leg or a zero-length leg.
+    std::string DescribeCornerStop(
+        const std::optional<iii_drone::types::point_t> & start,
+        const std::vector<iii_drone::types::point_t> & waypoints,
+        std::size_t index,
+        double blend_radius_m,
         const iii_drone::types::point_t & middle_point,
         const iii_drone::types::vector_t & cross_corridor_no_z,
         double inside_corridor_threshold_m,

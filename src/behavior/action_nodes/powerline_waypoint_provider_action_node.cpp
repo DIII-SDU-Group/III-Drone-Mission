@@ -431,10 +431,13 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
 
     RCLCPP_INFO(
         node_->get_logger(),
-        "PowerlineWaypointProviderActionNode::tick(): Split powerline sides at largest lateral gap %.3f (negative=%lu positive=%lu)",
+        "PowerlineWaypointProviderActionNode::tick(): Split powerline sides at largest lateral gap %.3f "
+        "(negative=%lu positive=%lu; next largest gap %.3f; middle point [%.3f, %.3f, %.3f])",
         classified_points->largest_gap,
         negative_direction_line_points.size(),
-        positive_direction_line_points.size()
+        positive_direction_line_points.size(),
+        classified_points->second_largest_gap,
+        middle_line_point[0], middle_line_point[1], middle_line_point[2]
     );
 
     if (positive_direction_line_points.empty() || negative_direction_line_points.empty()) {
@@ -807,7 +810,9 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
             outer, middle_line_point, powerline_normal_no_z, positive,
             configuration_->GetParameter("/behavior/inside_powerline_xy_distance_threshold_m").as_double(),
             configuration_->GetParameter("/control/maneuver_controller/reached_position_euclidean_distance_threshold").as_double(),
-            configuration_->GetParameter("/behavior/horizontal_clearance_m").as_double()
+            configuration_->GetParameter("/behavior/horizontal_clearance_m").as_double(),
+            // The boundary corner's blend stays outside the band (no stop there).
+            configuration_->GetParameter("/control/maneuver_controller/fly_to_position_blend_radius").as_double()
         );
     };
     const auto positive_clearance = clearance_point(positive_direction_furthest_point, true);
@@ -818,8 +823,10 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
     }
     // Both routes are flown as one blended FollowWaypointPath. A blended
     // corner may never cut into the corridor where the straight route does
-    // not: a corner whose blend would (for example a blend radius larger than
-    // the horizontal clearance at the corridor boundary) stops instead.
+    // not: a corner whose blend would stops instead. The corridor boundary
+    // waypoints lie at least one blend radius outside the band
+    // (OutsideCorridorClearancePoint), so the boundary corner blends; a stop
+    // is logged with its blend triangle (DescribeCornerStop).
     const auto set_stop_indices = [&](
         const SharedQueue<point_t> & depart, const SharedQueue<point_t> & return_route
     ) {
@@ -832,27 +839,34 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
         // altitude is a full top clearance above it, sag included).
         const double minimum_over_corridor_z = top_crossing_z -
             0.5 * configuration_->GetParameter("/behavior/top_clearance_m").as_double();
+        const auto points_of = [](const SharedQueue<point_t> & queue) {
+            return queue ? std::vector<point_t>(queue->begin(), queue->end()) : std::vector<point_t>{};
+        };
         const auto stops = [&](const std::optional<point_t> & start, const SharedQueue<point_t> & queue) {
-            const std::vector<point_t> points = queue
-                ? std::vector<point_t>(queue->begin(), queue->end()) : std::vector<point_t>{};
             return pl_geom::CorridorStopIndices(
-                start, points, blend_radius_m, middle_line_point, powerline_normal_no_z,
+                start, points_of(queue), blend_radius_m, middle_line_point, powerline_normal_no_z,
                 threshold_m, minimum_over_corridor_z);
         };
         // The return route starts wherever the vehicle leaves the cable, so
         // its first corner always stops (it is the under-cable point).
         const auto depart_stops = stops(start_state_position, depart);
         const auto return_stops = stops(std::nullopt, return_route);
-        for (const auto index : depart_stops) {
-            RCLCPP_INFO(node_->get_logger(),
-                "PowerlineWaypointProviderActionNode::tick(): depart[%d] stops: a blend there would cut into the corridor",
-                index);
-        }
-        for (const auto index : return_stops) {
-            RCLCPP_INFO(node_->get_logger(),
-                "PowerlineWaypointProviderActionNode::tick(): return[%d] stops: a blend there would cut into the corridor",
-                index);
-        }
+        // Each stop is a planned rest of the path's reference: name the
+        // geometry that forced it, so the flight record explains the rest.
+        const auto log_stops = [&](const char * route, const std::optional<point_t> & start,
+                                   const SharedQueue<point_t> & queue, const std::vector<int> & indices) {
+            const auto points = points_of(queue);
+            for (const auto index : indices) {
+                RCLCPP_INFO(node_->get_logger(),  // log: once-per-goal (one line per planned stop)
+                    "PowerlineWaypointProviderActionNode::tick(): %s[%d] stops: a blend there would cut into the corridor (%s)",
+                    route, index, pl_geom::DescribeCornerStop(
+                        start, points, static_cast<std::size_t>(index), blend_radius_m,
+                        middle_line_point, powerline_normal_no_z, threshold_m,
+                        minimum_over_corridor_z).c_str());
+            }
+        };
+        log_stops("depart", start_state_position, depart, depart_stops);
+        log_stops("return", std::nullopt, return_route, return_stops);
         setOutput("depart_stop_indices", depart_stops);
         setOutput("return_stop_indices", return_stops);
     };
@@ -904,7 +918,8 @@ NodeStatus PowerlineWaypointProviderActionNode::tick() {
             positive_direction_is_higher,
             configuration_->GetParameter("/behavior/inside_powerline_xy_distance_threshold_m").as_double(),
             configuration_->GetParameter("/control/maneuver_controller/reached_position_euclidean_distance_threshold").as_double(),
-            configuration_->GetParameter("/behavior/horizontal_clearance_m").as_double()
+            configuration_->GetParameter("/behavior/horizontal_clearance_m").as_double(),
+            configuration_->GetParameter("/control/maneuver_controller/fly_to_position_blend_radius").as_double()
         );
         if (inside_route.kind != pl_geom::InsideCorridorRouteKind::top_clearance) {
             RCLCPP_INFO(

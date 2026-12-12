@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 
 using namespace iii_drone::behavior::powerline_geometry;
@@ -242,11 +243,15 @@ std::optional<PowerlineSideSplit> iii_drone::behavior::powerline_geometry::Split
 
     size_t split_index = sorted_points.size() / 2;
     double largest_gap = -1.0;
+    double second_largest_gap = -1.0;
     for (size_t i = 0; i + 1 < sorted_points.size(); ++i) {
         const double gap = sorted_points.at(i + 1).first - sorted_points.at(i).first;
         if (gap > largest_gap) {
+            second_largest_gap = largest_gap;
             largest_gap = gap;
             split_index = i + 1;
+        } else if (gap > second_largest_gap) {
+            second_largest_gap = gap;
         }
     }
 
@@ -256,6 +261,7 @@ std::optional<PowerlineSideSplit> iii_drone::behavior::powerline_geometry::Split
 
     PowerlineSideSplit split;
     split.largest_gap = largest_gap;
+    split.second_largest_gap = second_largest_gap;
     split.negative_points.reserve(split_index);
     split.positive_points.reserve(sorted_points.size() - split_index);
 
@@ -352,6 +358,17 @@ CorridorClassification iii_drone::behavior::powerline_geometry::ClassifyCorridor
     return classification;
 }
 
+double iii_drone::behavior::powerline_geometry::MinimumOutsideCorridorProjection(
+    double inside_corridor_threshold_m,
+    double completion_tolerance_m,
+    double corner_blend_radius_m
+) {
+    return inside_corridor_threshold_m + std::max(
+        2.0 * std::max(completion_tolerance_m, 0.01),
+        std::max(corner_blend_radius_m, 0.0)
+    ) + 0.01;
+}
+
 std::optional<point_t> iii_drone::behavior::powerline_geometry::OutsideCorridorClearancePoint(
     const point_t & outer_point,
     const point_t & middle_point,
@@ -359,13 +376,15 @@ std::optional<point_t> iii_drone::behavior::powerline_geometry::OutsideCorridorC
     bool positive_side,
     double inside_corridor_threshold_m,
     double completion_tolerance_m,
-    double horizontal_clearance_m
+    double horizontal_clearance_m,
+    double corner_blend_radius_m
 ) {
     if (!outer_point.allFinite() || !middle_point.allFinite() ||
         !cross_corridor_no_z.allFinite() ||
         !std::isfinite(inside_corridor_threshold_m) || inside_corridor_threshold_m < 0.0 ||
         !std::isfinite(completion_tolerance_m) || completion_tolerance_m < 0.0 ||
-        !std::isfinite(horizontal_clearance_m) || horizontal_clearance_m < 0.0) {
+        !std::isfinite(horizontal_clearance_m) || horizontal_clearance_m < 0.0 ||
+        !std::isfinite(corner_blend_radius_m) || corner_blend_radius_m < 0.0) {
         return std::nullopt;
     }
     const auto cross = normalized(xyOnly(cross_corridor_no_z));
@@ -374,7 +393,8 @@ std::optional<point_t> iii_drone::behavior::powerline_geometry::OutsideCorridorC
     const double outer_projection = (outer_point - middle_point).dot(*cross);
     const double outside_magnitude = std::max(
         sign * outer_projection + horizontal_clearance_m,
-        inside_corridor_threshold_m + 2.0 * std::max(completion_tolerance_m, 0.01) + 0.01
+        MinimumOutsideCorridorProjection(
+            inside_corridor_threshold_m, completion_tolerance_m, corner_blend_radius_m)
     );
     return point_t(outer_point + (sign * outside_magnitude - outer_projection) * (*cross));
 }
@@ -389,7 +409,8 @@ InsideCorridorRoute iii_drone::behavior::powerline_geometry::BuildInsideCorridor
     bool positive_side_is_entry,
     double inside_corridor_threshold_m,
     double completion_tolerance_m,
-    double horizontal_clearance_m
+    double horizontal_clearance_m,
+    double corner_blend_radius_m
 ) {
     InsideCorridorRoute route;
     const auto axes_cross = normalized(cross_corridor_no_z);
@@ -432,8 +453,8 @@ InsideCorridorRoute iii_drone::behavior::powerline_geometry::BuildInsideCorridor
         ? classification.positive_outer_cross_dot
         : classification.negative_outer_cross_dot;
     const double direction = positive_side_is_entry ? 1.0 : -1.0;
-    const double strict_outside_projection = inside_corridor_threshold_m +
-        2.0 * std::max(completion_tolerance_m, 0.01) + 0.01;
+    const double strict_outside_projection = MinimumOutsideCorridorProjection(
+        inside_corridor_threshold_m, completion_tolerance_m, corner_blend_radius_m);
     const double required_outer_projection = std::abs(entry_outer_projection) + horizontal_clearance_m;
     const double outside_magnitude = std::max(required_outer_projection, strict_outside_projection);
     const double start_projection = classification.start_cross_dot;
@@ -588,6 +609,39 @@ std::vector<int> iii_drone::behavior::powerline_geometry::CorridorStopIndices(
         }
     }
     return stops;
+}
+
+std::string iii_drone::behavior::powerline_geometry::DescribeCornerStop(
+    const std::optional<point_t> & start,
+    const std::vector<point_t> & waypoints,
+    std::size_t index,
+    double blend_radius_m,
+    const point_t & middle_point,
+    const vector_t & cross_corridor_no_z,
+    double inside_corridor_threshold_m,
+    double minimum_over_corridor_z
+) {
+    if (index + 1 >= waypoints.size()) return "the last waypoint";
+    const std::optional<point_t> previous = index > 0
+        ? std::optional<point_t>(waypoints[index - 1]) : start;
+    if (!previous) return "no incoming leg (the route starts where the vehicle is)";
+    const auto corner = ComputeBlendedCorner(
+        *previous, waypoints[index], waypoints[index + 1], blend_radius_m);
+    if (!corner) return "a zero-length leg";
+    const auto cross = normalized(xyOnly(cross_corridor_no_z));
+    if (!cross) return "no corridor cross axis";
+    const auto lateral = [&](const point_t & vertex) {
+        return (xyOnly(vertex) - xyOnly(middle_point)).dot(*cross);
+    };
+    char text[320];
+    std::snprintf(text, sizeof(text),
+        "blend triangle entry/corner/exit lateral %.3f/%.3f/%.3f m from the middle point "
+        "(band +-%.3f m), z %.3f/%.3f/%.3f m (over-corridor floor %.3f m), blend radius %.3f m",
+        lateral(corner->entry), lateral(corner->corner), lateral(corner->exit),
+        inside_corridor_threshold_m,
+        static_cast<double>(corner->entry[2]), static_cast<double>(corner->corner[2]),
+        static_cast<double>(corner->exit[2]), minimum_over_corridor_z, blend_radius_m);
+    return text;
 }
 
 namespace iii_drone {
