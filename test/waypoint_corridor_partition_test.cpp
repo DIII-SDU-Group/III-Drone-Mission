@@ -2,6 +2,8 @@
 #include <deque>
 #include <initializer_list>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -444,4 +446,143 @@ TEST(CorridorBlendValidation, TopRouteCornersBlendAboveAndCornersInsideTheCorrid
     EXPECT_EQ(pl_geom::CorridorStopIndices(
         std::nullopt, {sensing, boundary, Point(-6.0, 8.0, 12.0)}, 1.0,
         kMiddle, kCross, kThreshold, kOverCorridorZ), std::vector<int>({0}));
+}
+
+namespace {
+// N82: the SIM line's four stored conductors in two recorded flights. The
+// lateral gaps (1.60 m and 1.54-1.59 m) nearly tie, so mapper noise splits
+// the sides at either gap and the middle point moves by about 1.6 m.
+struct RecordedApproach {
+    std::vector<point_t> conductors;
+    iii_drone::types::vector_t cross;
+    point_t start;
+    double top_crossing_z;
+    const char * split;
+};
+
+std::vector<RecordedApproach> RecordedApproaches() {
+    iii_drone::types::vector_t pylon_cross;  // pylon span axis [0.243, 0.970]
+    pylon_cross << 0.970, -0.243, 0.0;
+    iii_drone::types::vector_t mapper_cross;  // local mapper direction [0.227, 0.974]
+    mapper_cross << 0.974, -0.227, 0.0;
+    return {
+        // 2026-12-12_13-20-14Z: split 2/2, no stop.
+        {{Point(-0.049241, -1.586654, 9.122048), Point(-1.615360, -1.221769, 6.122409),
+          Point(1.454381, -1.937024, 4.217971), Point(-1.610816, -1.222848, 2.356386)},
+         pylon_cross, Point(5.149679, -4.623526, 1.728430), 12.517, "2/2"},
+        // 2026-12-11_11-06-59Z: split 1/3, the boundary corner stopped.
+        {{Point(-0.062677, -1.600421, 9.199030), Point(-1.608278, -1.229495, 6.185688),
+          Point(1.479156, -1.970147, 4.318759), Point(-1.567901, -1.239048, 2.411779)},
+         mapper_cross, Point(4.983212, -4.455063, 1.818986), 12.699, "1/3"},
+    };
+}
+
+// The departure route as PowerlineWaypointProvider builds it from an
+// exterior start on the entry side: the entry-side clearance point at the
+// under-cable altitude, then the point 2 m below the entry outer conductor.
+std::vector<int> RecordedDepartureStops(const RecordedApproach & approach, double clearance_blend_radius_m) {
+    namespace geom = iii_drone::behavior::powerline_geometry;
+    const auto split = geom::SplitByLargestLateralGap(approach.conductors, approach.cross);
+    EXPECT_TRUE(split);
+    if (!split) return {-1};
+    const bool positive_entry = geom::PositiveSideIsEntrySide(*split);
+    const auto outer = geom::FurthestPointXY(
+        positive_entry ? split->positive_points : split->negative_points, split->middle_point);
+    EXPECT_TRUE(outer);
+    point_t sensing = *outer;
+    sensing[2] -= 2.0;  // under_cable_clearance_m
+    auto boundary = geom::OutsideCorridorClearancePoint(
+        *outer, split->middle_point, approach.cross, positive_entry, 3.0, 0.1, 2.0,
+        clearance_blend_radius_m);
+    EXPECT_TRUE(boundary);
+    (*boundary)[2] = sensing[2];
+    return geom::CorridorStopIndices(
+        approach.start, {*boundary, sensing}, 1.0, split->middle_point, approach.cross,
+        3.0, approach.top_crossing_z - 0.5 * 2.0);
+}
+}  // namespace
+
+TEST(CorridorBlendValidation, RecordedNearTieSplitsBothBlendTheBoundaryCorner) {
+    namespace geom = iii_drone::behavior::powerline_geometry;
+    for (const auto & approach : RecordedApproaches()) {
+        SCOPED_TRACE(approach.split);
+        const auto split = geom::SplitByLargestLateralGap(approach.conductors, approach.cross);
+        ASSERT_TRUE(split);
+        EXPECT_EQ(std::to_string(split->negative_points.size()) + "/" +
+                  std::to_string(split->positive_points.size()) == approach.split ||
+                  std::to_string(split->positive_points.size()) + "/" +
+                  std::to_string(split->negative_points.size()) == approach.split, true);
+        // The runner-up gap is within 0.07 m of the largest: a near tie.
+        EXPECT_GT(split->second_largest_gap, 0.0);
+        EXPECT_LT(split->largest_gap - split->second_largest_gap, 0.07);
+        // Clearance points one blend radius outside the band: one blended
+        // departure path with either split.
+        EXPECT_TRUE(RecordedDepartureStops(approach, 1.0).empty());
+    }
+    // Without the blend-radius margin the 1/3 split's clearance point sat
+    // 0.21 m outside the band and the boundary corner stopped: the reference
+    // fell to zero speed for 0.3 s (W7 5.3, 2026-12-12_12-54-37Z).
+    EXPECT_TRUE(RecordedDepartureStops(RecordedApproaches()[0], 0.0).empty());
+    EXPECT_EQ(RecordedDepartureStops(RecordedApproaches()[1], 0.0), std::vector<int>({0}));
+}
+
+TEST(CorridorBlendValidation, ClearancePointKeepsTheBlendRadiusOutsideTheBand) {
+    namespace geom = iii_drone::behavior::powerline_geometry;
+    EXPECT_NEAR(geom::MinimumOutsideCorridorProjection(3.0, 0.1, 0.0), 3.21, 1e-12);
+    EXPECT_NEAR(geom::MinimumOutsideCorridorProjection(3.0, 0.1, 1.0), 4.01, 1e-12);
+    EXPECT_NEAR(geom::MinimumOutsideCorridorProjection(3.0, 0.1, 0.15), 3.21, 1e-12);
+    // An outer conductor near the middle point: the band margin decides.
+    const auto near = geom::OutsideCorridorClearancePoint(
+        Point(0.0, 0.8, 8.0), kMiddle, kCross, true, kThreshold, 0.1, 2.0, 1.0);
+    ASSERT_TRUE(near);
+    EXPECT_NEAR(near->y(), 4.01, 1e-5);
+    // A farther conductor: its horizontal clearance decides, as before.
+    const auto far = geom::OutsideCorridorClearancePoint(
+        Point(0.0, 2.5, 8.0), kMiddle, kCross, true, kThreshold, 0.1, 2.0, 1.0);
+    ASSERT_TRUE(far);
+    EXPECT_NEAR(far->y(), 4.5, 1e-5);
+    EXPECT_FALSE(geom::OutsideCorridorClearancePoint(
+        Point(0.0, 0.8, 8.0), kMiddle, kCross, true, kThreshold, 0.1, 2.0, -1.0));
+    // The boundary corner then blends into the corridor without a stop.
+    EXPECT_TRUE(geom::CorridorStopIndices(
+        Point(-6.0, 8.0, 12.0), {*near, Point(0.0, 0.8, 6.0)}, 1.0,
+        kMiddle, kCross, kThreshold, kOverCorridorZ).empty());
+}
+
+TEST(CorridorBlendValidation, SameSideExteriorRouteBlendsItsBoundaryCorner) {
+    namespace geom = iii_drone::behavior::powerline_geometry;
+    // Outer conductors 0.8 m either side of the middle point: the clearance
+    // margin (not the 2 m horizontal clearance) places the boundary.
+    const point_t positive_outer = Point(0.0, 0.8, 10.0);
+    const point_t negative_outer = Point(0.0, -0.8, 10.0);
+    const point_t start = Point(0.0, 3.5, 9.0);
+    const point_t entry_under = Point(0.0, 0.8, 8.0);
+    const auto route = geom::BuildInsideCorridorReturnRoute(
+        start, kMiddle, entry_under, positive_outer, negative_outer, kCross, true,
+        kThreshold, 0.1, 2.0, 1.0);
+    ASSERT_EQ(route.kind, geom::InsideCorridorRouteKind::same_side_exterior_clearance);
+    ASSERT_EQ(route.waypoints.size(), 4U);
+    EXPECT_NEAR(route.waypoints[2].y(), 4.01, 1e-5);
+    const std::vector<point_t> path(route.waypoints.begin() + 1, route.waypoints.end());
+    EXPECT_TRUE(geom::CorridorStopIndices(
+        start, path, 1.0, kMiddle, kCross, kThreshold, kOverCorridorZ).empty());
+}
+
+TEST(CorridorBlendValidation, StopDescriptionNamesTheBlendTriangle) {
+    namespace geom = iii_drone::behavior::powerline_geometry;
+    const point_t start = Point(-6.0, 8.0, 12.0);
+    const point_t boundary = Point(0.0, 3.41, 8.0);
+    const point_t sensing = Point(0.0, 1.5, 8.0);
+    const std::string text = geom::DescribeCornerStop(
+        start, {boundary, sensing}, 0, 1.0, kMiddle, kCross, kThreshold, kOverCorridorZ);
+    EXPECT_NE(text.find("entry/corner/exit lateral"), std::string::npos) << text;
+    // exit: 0.45 of the 1.91 m outgoing leg (0.86 m) inward of the corner
+    EXPECT_NE(text.find("/3.410/2.55"), std::string::npos) << text;
+    EXPECT_NE(text.find("band +-3.000 m"), std::string::npos) << text;
+    EXPECT_EQ(geom::DescribeCornerStop(
+        std::nullopt, {sensing, boundary, start}, 0, 1.0, kMiddle, kCross, kThreshold, kOverCorridorZ),
+        "no incoming leg (the route starts where the vehicle is)");
+    EXPECT_EQ(geom::DescribeCornerStop(
+        start, {boundary, boundary, sensing}, 0, 1.0, kMiddle, kCross, kThreshold, kOverCorridorZ),
+        "a zero-length leg");
 }
