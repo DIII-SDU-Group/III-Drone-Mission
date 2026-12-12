@@ -5,6 +5,7 @@
 #include <iii_drone_mission/px4/mode_executors/generic_mode_executor.hpp>
 #include <iii_drone_mission/mission/pl_mapper_end_gate.hpp>
 #include <iii_drone_mission/mission/capabilities.hpp>
+#include <iii_drone_mission/px4/takeoff_altitude.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -1003,8 +1004,8 @@ bool GenericModeExecutor::scheduleActionIfAny(schedule_t & previous_schedule_cur
             // PX4 takes off to an altitude above mean sea level. Without a
             // global position (e.g. indoors) there is no such reference; NaN
             // makes PX4 use its default takeoff altitude (MIS_TAKEOFF_ALT).
-            const double ground_altitude_amsl =
-                combined_drone_awareness_adapter_history_[0].ground_altitude_estimate_amsl();
+            const auto awareness = combined_drone_awareness_adapter_history_[0];
+            const double ground_altitude_amsl = awareness.ground_altitude_estimate_amsl();
             float takeoff_altitude_amsl = NAN;
             if (std::isnan(ground_altitude_amsl)) {
                 RCLCPP_WARN(
@@ -1014,7 +1015,18 @@ bool GenericModeExecutor::scheduleActionIfAny(schedule_t & previous_schedule_cur
                     static_cast<double>(takeoff_altitude_.Load())
                 );
             } else {
-                takeoff_altitude_amsl = static_cast<float>(takeoff_altitude_.Load() + ground_altitude_amsl);
+                // Above the point it takes off from: where it rests when Core
+                // held a rest above the ground estimate (on a structure).
+                const double ground_local = awareness.ground_altitude_estimate();
+                const double vehicle_local = awareness.state().position()(2);
+                takeoff_altitude_amsl = static_cast<float>(iii_drone::px4::TakeoffAltitudeAmsl(
+                    ground_altitude_amsl, ground_local, vehicle_local, takeoff_altitude_.Load()));
+                RCLCPP_INFO(
+                    node_.get_logger(),
+                    "GenericModeExecutor::scheduleActionIfAny(): Take-off to %.2f m AMSL: %.2f m above the "
+                    "take-off point (vehicle z %.2f m, ground estimate %.2f m local, %.2f m AMSL).",
+                    static_cast<double>(takeoff_altitude_amsl), static_cast<double>(takeoff_altitude_.Load()),
+                    vehicle_local, ground_local, ground_altitude_amsl);
             }
 
             (*current_mode_)->StartControls();
