@@ -493,6 +493,8 @@ private:
         bool handoff_begun{false};
         bool forwarded_accepted{false};
         std::function<void()> cancel_forwarded_goal;
+        // For the outcome line's duration.
+        std::chrono::steady_clock::time_point accepted_at{std::chrono::steady_clock::now()};
     };
 
     using ForwardedOperationContextPtr = std::shared_ptr<ForwardedOperationContext>;
@@ -831,10 +833,13 @@ private:
 
         const auto goal = goal_handle->get_goal();
         const std::string & operation = context->operation;
+        // The operation's arguments (target, yaw, path) and the operator's
+        // request id join the line with the command in the Runtime API's events.
         RCLCPP_INFO(
             node_.get_logger(),
-            "CustomOperationMode::handleOperationAccepted(): Dispatching operation '%s'.",
-            operation.c_str()
+            "CustomOperationMode::handleOperationAccepted(): Dispatching operation '%s' (request %s): %s",
+            operation.c_str(), goal->request_id.empty() ? "none" : goal->request_id.c_str(),
+            goal->arguments_json.empty() ? "{}" : goal->arguments_json.c_str()
         );
         try {
             if (operation == "fly_to_position") {
@@ -1142,7 +1147,8 @@ private:
         result->result_json = resultJson(wrapped_result.result);
         result->error = result->success ? "" :
             (cancelled ? "operation cancelled" :
-            (succeeded && !reference_retired ? "maneuver reference ownership was lost" : "underlying maneuver action failed"));
+            (succeeded && !reference_retired ? "maneuver reference ownership was lost" :
+                failedManeuverMessage(claim->request_identity)));
         auto complete = [this, claim = *claim, result, cancelled]() {
             if (claim.operation_goal) {
                 if (cancelled) {
@@ -1165,6 +1171,7 @@ private:
                 std::move(complete)
             );
         }
+        logOperationOutcome(*claim, operation_name, *result, cancelled);
     }
 
     iii_drone_interfaces::action::FlyToPosition::Goal makeFlyToPositionGoal(const std::string & args) {
@@ -1304,6 +1311,31 @@ private:
         };
     }
 
+    // One line per operation that ran: how it ended, why, and after how long
+    // (the soak's S006 fly-to "not successful": the operation's own record
+    // had only "Dispatching"). A failure is a WARN: the operator acts on it.
+    void logOperationOutcome(
+        const TerminalClaim & claim,
+        const std::string & operation_name,
+        const CustomOperation::Result & result,
+        bool cancelled
+    ) {
+        const double seconds = claim.context
+            ? std::chrono::duration<double>(std::chrono::steady_clock::now() - claim.context->accepted_at).count()
+            : 0.0;
+        const char * request = claim.request_identity.empty() ? "none" : claim.request_identity.c_str();
+        if (result.success) {
+            RCLCPP_INFO(node_.get_logger(), "Custom operation '%s' succeeded after %.1f s (maneuver request %s)",
+                operation_name.c_str(), seconds, request);
+        } else if (cancelled) {
+            RCLCPP_INFO(node_.get_logger(), "Custom operation '%s' cancelled after %.1f s (maneuver request %s): %s",
+                operation_name.c_str(), seconds, request, result.error.c_str());
+        } else {
+            RCLCPP_WARN(node_.get_logger(), "Custom operation '%s' failed after %.1f s (maneuver request %s): %s",
+                operation_name.c_str(), seconds, request, result.error.c_str());
+        }
+    }
+
     void completeTerminal(const ForwardedOperationContextPtr & context) {
         std::lock_guard<std::mutex> lock(operation_mutex_);
         if (operation_context_ == context && context->phase == OperationPhase::TerminalInProgress) {
@@ -1372,6 +1404,16 @@ private:
             }
         }
         return std::nullopt;
+    }
+
+    // A maneuver the controller failed with a reason (the transit
+    // following-error guard publishes it on the goal-rejection topic when it
+    // trips, well before the action result) names it; otherwise the generic
+    // failure.
+    std::string failedManeuverMessage(const std::string & request_identity) {
+        const auto reason = goalRejectionReason(request_identity);
+        return reason ? "underlying maneuver action failed: " + *reason
+                      : std::string("underlying maneuver action failed");
     }
 
     // The controller publishes the reason before it answers the goal, but the

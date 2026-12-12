@@ -102,6 +102,10 @@ public:
         return mode.publishOperationFeedback(context, "hover");
     }
 
+    static std::string failedManeuverMessage(CustomOperationMode & mode, const std::string & identity) {
+        return mode.failedManeuverMessage(identity);
+    }
+
     static void allowManeuverDispatch(CustomOperationMode & mode) {
         mode.maneuver_registered_as_offboard_ = true;
     }
@@ -1212,6 +1216,33 @@ TEST(CustomOperationIdentity, LateResponseCancelAndResultForRetiredALeaveBActive
     EXPECT_TRUE(waitWithoutSpinning([&] { return !fixture.mode.operationActive(); }));
     (void)first_goal;
     (void)second_goal;
+}
+
+TEST(CustomOperationIdentity, FailedManeuverResultNamesTheControllersReason) {
+    // The transit following-error guard publishes why it failed an executing
+    // maneuver on the goal-rejection topic; the failed result names it.
+    RclcppContext context;
+    Fixture fixture;
+    const std::string identity = "transit-following-error-request";
+    const std::string reason =
+        "fly_to_position stopped following its reference (straight leg): 2.61 m behind it";
+    EXPECT_EQ(CustomOperationModeTestAccess::failedManeuverMessage(fixture.mode, identity),
+        "underlying maneuver action failed");
+    auto publisher = fixture.maneuver_node->create_publisher<iii_drone_interfaces::msg::ManeuverGoalRejection>(
+        "/control/maneuver_controller/goal_rejections", rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
+    iii_drone_interfaces::msg::ManeuverGoalRejection message;
+    message.endpoint = "fly_to_position";
+    message.request_identity = identity;
+    message.reason = reason;
+    ASSERT_TRUE(spinUntil(fixture.executor, [&] {
+        publisher->publish(message);
+        return CustomOperationModeTestAccess::failedManeuverMessage(fixture.mode, identity) !=
+            "underlying maneuver action failed";
+    }));
+    EXPECT_EQ(CustomOperationModeTestAccess::failedManeuverMessage(fixture.mode, identity),
+        "underlying maneuver action failed: " + reason);
+    EXPECT_EQ(CustomOperationModeTestAccess::failedManeuverMessage(fixture.mode, "another-request"),
+        "underlying maneuver action failed");
 }
 
 TEST(CustomOperationIdentity, FailedBeginSendsNoInnerGoal) {
