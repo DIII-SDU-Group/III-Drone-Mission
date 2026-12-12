@@ -44,12 +44,25 @@ namespace mission {
 
     const char * missionExitReasonLabel(MissionExitReason reason);
 
+    /**
+     * The ReleaseConsumerControl reason Core logs for this Mission Exit
+     * (REASON_OPERATOR_MODE_CHANGE, ..._STICK_OVERRIDE, ..._FAILSAFE,
+     * ..._CABLE_LATCH_LOST; REASON_OTHER for None).
+     */
+    uint8_t consumerReleaseReason(MissionExitReason reason);
+
+    /**
+     * PX4 nav_state not seen yet (ReleaseConsumerControl NAV_STATE_UNKNOWN,
+     * px4_ros2 kModeIDInvalid). PX4 states are 0..31; 0 is Manual.
+     */
+    constexpr uint8_t kPx4NavStateUnknown = 255;
+
     /** Operator exits are normal operation and log INFO only. */
     bool isOperatorMissionExit(MissionExitReason reason);
 
     struct MissionExitRecord {
         MissionExitReason reason = MissionExitReason::None;
-        uint8_t px4_nav_state = 0;
+        uint8_t px4_nav_state = kPx4NavStateUnknown;
         uint64_t px4_timestamp_us = 0;
         uint64_t run = 0;
         std::chrono::system_clock::time_point stamp{};
@@ -87,7 +100,7 @@ namespace mission {
 
     struct MissionExitDecision {
         MissionExitReason reason = MissionExitReason::None;
-        uint8_t px4_nav_state = 0;
+        uint8_t px4_nav_state = kPx4NavStateUnknown;
         uint64_t px4_timestamp_us = 0;
     };
 

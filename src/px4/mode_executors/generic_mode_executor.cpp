@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 
+#include <iii_drone_core/control/maneuver/consumer_release_description.hpp>
 #include <iii_drone_core/diagnostics/hil_trace.hpp>
 
 using namespace iii_drone::px4;
@@ -375,7 +376,8 @@ void GenericModeExecutor::onDeactivate(DeactivateReason reason) {
         decision.reason = reason == DeactivateReason::FailsafeActivated
             ? MissionExitReason::Failsafe
             : MissionExitReason::OperatorModeChange;
-        decision.px4_nav_state = mission_control.LatestNavState().value_or(0);
+        decision.px4_nav_state =
+            mission_control.LatestNavState().value_or(iii_drone::mission::kPx4NavStateUnknown);
         triggerMissionExit(decision);
     }
     const bool mission_exit = mission_control.ExitLatched();
@@ -948,10 +950,11 @@ bool GenericModeExecutor::scheduleActionIfAny(schedule_t & previous_schedule_cur
             }
 
             // PX4 flies the landing: retire the hold Core still streams for
-            // this consumer, or Core reports it as a lost consumer.
+            // this consumer, or Core reports it as a lost consumer. A handoff,
+            // not a new run (Core logged it as "New run ... (other, ...)").
             if (const auto client = mode_provider_->maneuver_reference_client()) {
                 client->ReleaseConsumerControl(
-                    iii_drone_interfaces::srv::ReleaseConsumerControl::Request::REASON_OTHER,
+                    iii_drone_interfaces::srv::ReleaseConsumerControl::Request::REASON_PX4_HANDOFF,
                     px4_ros2::ModeBase::kModeIDLand
                 );
             }
@@ -2128,27 +2131,12 @@ void GenericModeExecutor::triggerMissionExit(const MissionExitDecision & decisio
         completeActionGoalForMissionExit();
     };
     steps.release_consumer_control = [this, decision]() {
-        using Release = iii_drone_interfaces::srv::ReleaseConsumerControl;
         const auto client = mode_provider_->maneuver_reference_client();
         if (!client) {
             return;
         }
-        uint8_t reason = Release::Request::REASON_OTHER;
-        switch (decision.reason) {
-            case MissionExitReason::OperatorModeChange:
-                reason = Release::Request::REASON_OPERATOR_MODE_CHANGE;
-                break;
-            case MissionExitReason::OperatorStickOverride:
-                reason = Release::Request::REASON_OPERATOR_STICK_OVERRIDE;
-                break;
-            case MissionExitReason::Failsafe:
-                reason = Release::Request::REASON_FAILSAFE;
-                break;
-            case MissionExitReason::None:
-            default:
-                break;
-        }
-        client->ReleaseConsumerControl(reason, decision.px4_nav_state);
+        client->ReleaseConsumerControl(
+            iii_drone::mission::consumerReleaseReason(decision.reason), decision.px4_nav_state);
     };
     steps.stop_side_effects = [this]() {
         // The mission-end settlement (plMapperEndTick) stops it once nothing
@@ -2183,22 +2171,24 @@ void GenericModeExecutor::triggerMissionExit(const MissionExitDecision & decisio
 
     const auto current_mode = current_mode_.Load();
     const std::string mode_name = current_mode != nullptr ? current_mode->mode_name() : "";
+    const std::string nav_state_label =
+        iii_drone::control::maneuver::Px4NavStateLabel(record->px4_nav_state);
     if (iii_drone::mission::isOperatorMissionExit(record->reason)) {
         RCLCPP_INFO(
             node_.get_logger(),
-            "GenericModeExecutor::triggerMissionExit(): Mission Exit (%s, PX4 nav_state %u) during %s: "
+            "GenericModeExecutor::triggerMissionExit(): Mission Exit (%s, PX4 nav_state %s) during %s: "
             "dispatch closed, trees stopped, consumer released",
             iii_drone::mission::missionExitReasonLabel(record->reason),
-            static_cast<unsigned>(record->px4_nav_state),
+            nav_state_label.c_str(),
             mode_name.c_str()
         );
     } else {
         RCLCPP_ERROR(
             node_.get_logger(),
-            "GenericModeExecutor::triggerMissionExit(): Mission Exit (%s, PX4 nav_state %u) during %s: "
+            "GenericModeExecutor::triggerMissionExit(): Mission Exit (%s, PX4 nav_state %s) during %s: "
             "dispatch closed, trees stopped, consumer released",
             iii_drone::mission::missionExitReasonLabel(record->reason),
-            static_cast<unsigned>(record->px4_nav_state),
+            nav_state_label.c_str(),
             mode_name.c_str()
         );
     }

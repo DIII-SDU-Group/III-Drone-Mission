@@ -5,12 +5,31 @@
 #include <iii_drone_mission/mission/mission_exit.hpp>
 
 #include <iii_drone_interfaces/msg/pl_mapper_command.hpp>
+#include <iii_drone_interfaces/srv/release_consumer_control.hpp>
 
 using namespace iii_drone::mission;
 
 /*****************************************************************************/
 // Implementation
 /*****************************************************************************/
+
+uint8_t iii_drone::mission::consumerReleaseReason(MissionExitReason reason) {
+    using Request = iii_drone_interfaces::srv::ReleaseConsumerControl::Request;
+    switch (reason) {
+        case MissionExitReason::OperatorModeChange:
+            return Request::REASON_OPERATOR_MODE_CHANGE;
+        case MissionExitReason::OperatorStickOverride:
+            return Request::REASON_OPERATOR_STICK_OVERRIDE;
+        case MissionExitReason::Failsafe:
+            return Request::REASON_FAILSAFE;
+        case MissionExitReason::CableLatchLost:
+            // Core logged it as "New run ... (other, ...)" before 2026-12-12.
+            return Request::REASON_CABLE_LATCH_LOST;
+        case MissionExitReason::None:
+        default:
+            return Request::REASON_OTHER;
+    }
+}
 
 const char * iii_drone::mission::missionExitReasonLabel(MissionExitReason reason) {
     switch (reason) {

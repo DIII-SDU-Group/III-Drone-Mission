@@ -24,6 +24,7 @@
 #include <iii_drone_configuration/configurator.hpp>
 #include <iii_drone_core/adapters/px4/vehicle_odometry_adapter.hpp>
 #include <iii_drone_core/adapters/reference_adapter.hpp>
+#include <iii_drone_core/control/maneuver/consumer_release_description.hpp>
 #include <iii_drone_core/control/maneuver/maneuver_reference_client.hpp>
 #include <iii_drone_core/control/maneuver/maneuver_request_identity.hpp>
 #include <iii_drone_core/control/reference.hpp>
@@ -181,6 +182,7 @@ public:
                 if (msg->timestamp != 0) {
                     vehicle_timestamp_.store(msg->timestamp);
                 }
+                latest_nav_state_.store(msg->nav_state);
             }
         );
 
@@ -288,7 +290,8 @@ public:
         // next operation's requests are outside that scope).
         maneuver_reference_client_->ResetForFreshRun();
         maneuver_reference_client_->ReleaseConsumerControl(
-            iii_drone_interfaces::srv::ReleaseConsumerControl::Request::REASON_OTHER, 0);
+            iii_drone_interfaces::srv::ReleaseConsumerControl::Request::REASON_FRESH_RUN,
+            iii_drone_interfaces::srv::ReleaseConsumerControl::Request::NAV_STATE_UNKNOWN);
         maneuver_reference_client_->SetReferenceModeHover(true);
         {
             std::lock_guard<std::mutex> lock(operation_mutex_);
@@ -297,7 +300,10 @@ public:
     }
 
     void onDeactivate() override {
-        RCLCPP_INFO(node_.get_logger(), "CustomOperationMode::onDeactivate(): Deactivating.");
+        const uint8_t nav_state = navStateAfterDeactivation();
+        RCLCPP_INFO(node_.get_logger(),
+            "CustomOperationMode::onDeactivate(): Deactivating: PX4 left the mode (PX4 nav_state %s).",
+            iii_drone::control::maneuver::Px4NavStateLabel(nav_state).c_str());
         {
             std::lock_guard<std::mutex> lock(operation_mutex_);
             active_.store(false);
@@ -310,9 +316,14 @@ public:
         // mission executor does on Mission Exit. Nothing applies that hold any
         // more; kept, it waited as the predecessor of the next mode's first
         // goal and failed that hand-off (SIM 2026-12-10: Powerline Approach
-        // started after a CustomOperation move).
+        // started after a CustomOperation move). It is not a Mission Exit and
+        // not necessarily an operator's choice: Core logs it as a mode
+        // deactivation with the state PX4 switched to (proof soak 2026-12-12:
+        // the operator's Hold was logged as "Mission Exit ... operator mode
+        // change, PX4 nav_state 0").
         maneuver_reference_client_->ReleaseConsumerControl(
-            iii_drone_interfaces::srv::ReleaseConsumerControl::Request::REASON_OPERATOR_MODE_CHANGE, 0);
+            iii_drone_interfaces::srv::ReleaseConsumerControl::Request::REASON_MODE_DEACTIVATED,
+            nav_state);
         maneuver_reference_client_->SetReferenceModeHover(true);
     }
 
@@ -458,6 +469,9 @@ private:
     std::atomic_uint8_t vehicle_system_id_{1};
     std::atomic_uint8_t vehicle_component_id_{1};
     std::atomic_uint64_t vehicle_timestamp_{0};
+    // Latest PX4 nav_state seen on vehicle_status; NAV_STATE_UNKNOWN before any.
+    std::atomic<uint8_t> latest_nav_state_{
+        iii_drone_interfaces::srv::ReleaseConsumerControl::Request::NAV_STATE_UNKNOWN};
     bool maneuver_registered_as_offboard_{false};
     std::string runtime_profile_;
 
@@ -659,6 +673,17 @@ private:
         }
 
         publishSetNavStateCommand(px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_POSCTL);
+    }
+
+    // The PX4 state this mode was deactivated into: the latest vehicle_status
+    // nav_state, unless that still shows this mode (px4_ros2 deactivates on its
+    // own subscription, which may run before this node's) or none was seen.
+    uint8_t navStateAfterDeactivation() const {
+        const uint8_t nav_state = latest_nav_state_.load();
+        if (nav_state == id()) {
+            return iii_drone_interfaces::srv::ReleaseConsumerControl::Request::NAV_STATE_UNKNOWN;
+        }
+        return nav_state;
     }
 
     void publishSetNavStateCommand(uint8_t nav_state) {

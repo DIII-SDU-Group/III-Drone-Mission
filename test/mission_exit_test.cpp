@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <iii_drone_interfaces/msg/pl_mapper_command.hpp>
+#include <iii_drone_interfaces/srv/release_consumer_control.hpp>
 #include <px4_msgs/msg/vehicle_status.hpp>
 
 #include <iii_drone_mission/mission/mission_exit.hpp>
@@ -426,4 +427,25 @@ TEST(MissionExit, TheMapperIsLeftToACustomOperationOrALineManeuver) {
     // Unknown (missing or stale) statuses: the mapper is left alone.
     EXPECT_TRUE(PlMapperEndGateRefusal(false, std::nullopt, no_maneuver));
     EXPECT_TRUE(PlMapperEndGateRefusal(false, idle, std::nullopt));
+}
+
+// Core names each Mission Exit by the reason the executor sends; a cable
+// latch loss was sent as REASON_OTHER and logged as "New run". A Mission Exit
+// whose PX4 state was never seen reports it unknown, not Manual (0).
+TEST(MissionExit, ConsumerReleaseNamesEveryExitReasonAndAnUnknownNavState) {
+    using Request = iii_drone_interfaces::srv::ReleaseConsumerControl::Request;
+    EXPECT_EQ(iii_drone::mission::consumerReleaseReason(MissionExitReason::OperatorModeChange),
+        Request::REASON_OPERATOR_MODE_CHANGE);
+    EXPECT_EQ(iii_drone::mission::consumerReleaseReason(MissionExitReason::OperatorStickOverride),
+        Request::REASON_OPERATOR_STICK_OVERRIDE);
+    EXPECT_EQ(iii_drone::mission::consumerReleaseReason(MissionExitReason::Failsafe),
+        Request::REASON_FAILSAFE);
+    EXPECT_EQ(iii_drone::mission::consumerReleaseReason(MissionExitReason::CableLatchLost),
+        Request::REASON_CABLE_LATCH_LOST);
+    EXPECT_EQ(iii_drone::mission::consumerReleaseReason(MissionExitReason::None),
+        Request::REASON_OTHER);
+
+    EXPECT_EQ(iii_drone::mission::kPx4NavStateUnknown, Request::NAV_STATE_UNKNOWN);
+    EXPECT_EQ(MissionExitDecision{}.px4_nav_state, Request::NAV_STATE_UNKNOWN);
+    EXPECT_EQ(iii_drone::mission::MissionExitRecord{}.px4_nav_state, Request::NAV_STATE_UNKNOWN);
 }

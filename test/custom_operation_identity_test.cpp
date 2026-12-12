@@ -142,6 +142,15 @@ public:
         return mode.manual_position_control_triggered_.load();
     }
 
+    // What the node's vehicle_status subscription stores.
+    static void seedNavState(CustomOperationMode & mode, uint8_t nav_state) {
+        mode.latest_nav_state_.store(nav_state);
+    }
+
+    static uint8_t navStateAfterDeactivation(const CustomOperationMode & mode) {
+        return mode.navStateAfterDeactivation();
+    }
+
     static void seedStationaryOdometry(CustomOperationMode & mode) {
         px4_msgs::msg::VehicleOdometry odometry;
         odometry.pose_frame = iii_drone::adapters::px4::POSE_FRAME_LOCAL_NED;
@@ -1427,6 +1436,10 @@ TEST(CustomOperationIdentity, MissingScopedClearResponseRetriesWithoutOpeningAdm
 // Powerline Approach took over; nothing released the custom operation's hold,
 // the mission's first goal waited as its successor and failed. Deactivation
 // releases this consumer's Core ownership like the executor's Mission Exit.
+// Proof soak 2026-12-12: that release claimed an operator mode change with PX4
+// nav_state 0 (Manual) although PX4 had switched to Hold (4); it is a mode
+// deactivation with the state PX4 switched to, and an activation's release a
+// fresh run.
 TEST(CustomOperationIdentity, DeactivationReleasesTheConsumerInCore) {
     RclcppContext context;
     Fixture fixture;
@@ -1448,25 +1461,38 @@ TEST(CustomOperationIdentity, DeactivationReleasesTheConsumerInCore) {
     const auto scope = iii_drone::control::maneuver::processManeuverRequestScope();
     ASSERT_TRUE(scope.valid());
     fixture.startBackgroundSpin();
-    const auto mode_change_release = [&]() {
+    const auto deactivation_release = [&]() {
         std::lock_guard<std::mutex> lock(release_mutex);
         for (const auto & request : releases) {
-            if (request.reason == Release::Request::REASON_OPERATOR_MODE_CHANGE) return true;
+            if (request.reason == Release::Request::REASON_MODE_DEACTIVATED) return true;
         }
         return false;
     };
+    // No vehicle_status seen yet: the state is unknown, not Manual (0).
+    EXPECT_EQ(CustomOperationModeTestAccess::navStateAfterDeactivation(fixture.mode),
+        Release::Request::NAV_STATE_UNKNOWN);
+    // PX4 switched from this mode to Hold.
+    CustomOperationModeTestAccess::seedNavState(
+        fixture.mode, px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_LOITER);
     // The mode's client discovers the service asynchronously.
     bool released = false;
     for (int attempt = 0; attempt < 15 && !released; ++attempt) {
         fixture.mode.onDeactivate();
-        released = waitWithoutSpinning(mode_change_release, 200ms);
+        released = waitWithoutSpinning(deactivation_release, 200ms);
         if (!released) fixture.mode.onActivate();
     }
     ASSERT_TRUE(released);
     std::lock_guard<std::mutex> lock(release_mutex);
     bool matched = false;
     for (const auto & request : releases) {
-        if (request.reason != Release::Request::REASON_OPERATOR_MODE_CHANGE) continue;
+        if (request.reason == Release::Request::REASON_FRESH_RUN) {
+            // An activation releases what earlier activations left.
+            EXPECT_EQ(request.px4_nav_state, Release::Request::NAV_STATE_UNKNOWN);
+            continue;
+        }
+        // Nothing else: no operator mode change, no unspecified reason.
+        EXPECT_EQ(request.reason, Release::Request::REASON_MODE_DEACTIVATED);
+        EXPECT_EQ(request.px4_nav_state, px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_LOITER);
         EXPECT_EQ(request.producer_epoch, scope.epoch);
         EXPECT_GE(request.last_request_counter, scope.last_counter);
         EXPECT_TRUE(scope.contains(minted));
