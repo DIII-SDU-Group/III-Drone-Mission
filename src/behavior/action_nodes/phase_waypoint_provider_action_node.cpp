@@ -1,4 +1,6 @@
 #include <sstream>
+
+#include <iii_drone_core/control/cable_clearance.hpp>
 /*****************************************************************************/
 // Includes
 /*****************************************************************************/
@@ -62,7 +64,9 @@ namespace {
         return (delta - delta.dot(unit_direction) * unit_direction).norm();
     }
 
-    // Closest approach of segment a-b to any conductor, sampled every 0.1 m.
+    // Exact closest approach of segment a-b to any conductor (as the
+    // cable-aware planner measures its edges; samples miss the closest point
+    // between two of them).
     double segmentClearance(
         const point_t & a,
         const point_t & b,
@@ -70,16 +74,15 @@ namespace {
         const vector_t & unit_direction,
         std::size_t * closest_conductor = nullptr
     ) {
-        const int samples = std::max(1, static_cast<int>(std::ceil((b - a).norm() / 0.1)));
+        namespace cable_clearance = iii_drone::control::cable_clearance;
+        const Eigen::Vector3d direction = unit_direction.cast<double>().normalized();
         double minimum = std::numeric_limits<double>::infinity();
-        for (int i = 0; i <= samples; ++i) {
-            const point_t sample = a + (static_cast<double>(i) / samples) * (b - a);
-            for (std::size_t k = 0; k < conductors.size(); ++k) {
-                const double distance = distanceToConductor(sample, conductors[k], unit_direction);
-                if (distance < minimum) {
-                    minimum = distance;
-                    if (closest_conductor) *closest_conductor = k;
-                }
+        for (std::size_t k = 0; k < conductors.size(); ++k) {
+            const double distance = cable_clearance::ClosestApproach(
+                a.cast<double>(), b.cast<double>(), conductors[k].cast<double>(), direction).distance_m;
+            if (distance < minimum) {
+                minimum = distance;
+                if (closest_conductor) *closest_conductor = k;
             }
         }
         return minimum;
@@ -586,13 +589,17 @@ std::optional<std::string> iii_drone::behavior::FindCorridorRouteClearanceViolat
     if (waypoints.empty() || conductor_points.empty()) {
         return std::nullopt;
     }
-    const vector_t unit_direction = unitDirection(powerline_direction);
+    // The conductors run along the horizontal powerline direction, as the
+    // route builder (and Core's cable-aware planner) models them.
+    vector_t horizontal_direction = powerline_direction;
+    horizontal_direction[2] = 0.0;
+    const vector_t unit_direction = unitDirection(horizontal_direction);
     const auto describe = [&](const std::string & where, double distance, std::size_t conductor) {
         const int id = conductor < conductor_ids.size() ? conductor_ids[conductor] : static_cast<int>(conductor);
-        char buffer[200];
+        char buffer[240];
         std::snprintf(
-            buffer, sizeof(buffer), "%s passes %.2f m from conductor id %d, clearance %.2f m",
-            where.c_str(), distance, id, required_clearance_m);
+            buffer, sizeof(buffer), "%s passes %.4f m from conductor id %d, clearance %.3f m (tolerance %.3f m)",
+            where.c_str(), distance, id, required_clearance_m, tolerance_m);
         return std::string(buffer);
     };
     for (std::size_t i = 0; i < waypoints.size(); ++i) {

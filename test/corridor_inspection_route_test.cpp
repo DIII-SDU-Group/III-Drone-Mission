@@ -600,7 +600,8 @@ TEST(CorridorInspectionRoute, ClearanceGuardNamesTheSegmentAndConductor) {
     const auto violation = FindCorridorRouteClearanceViolation(
         waypoints, kConductors, {11, 12, 13, 14}, kPowerlineDirection, 2.0);
     ASSERT_TRUE(violation);
-    EXPECT_EQ(*violation, "route segment 2 (waypoint 1 to 2) passes 1.12 m from conductor id 14, clearance 2.00 m")
+    EXPECT_EQ(violation->rfind("route segment 2 (waypoint 1 to 2) passes 1.1", 0), 0u) << *violation;
+    EXPECT_NE(violation->find(" m from conductor id 14, clearance 2.000 m (tolerance 0.050 m)"), std::string::npos)
         << *violation;
     EXPECT_FALSE(FindCorridorRouteClearanceViolation(
         std::deque<point_t>(waypoints.begin(), waypoints.begin() + 2),

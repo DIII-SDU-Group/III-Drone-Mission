@@ -4,6 +4,8 @@
 
 #include <iii_drone_mission/behavior/action_nodes/cable_takeoff_maneuver_action_node.hpp>
 
+#include <iii_drone_core/control/cable_clearance.hpp>
+
 using namespace iii_drone::behavior;
 using namespace iii_drone::control::maneuver;
 
@@ -55,10 +57,16 @@ bool CableTakeoffManeuverActionNode::setManeuverGoal(Goal & goal) {
         return false;
     }
 
-    if (goal.target_cable_distance < configuration_->GetParameter("/control/maneuver_controller/cable_takeoff_min_target_cable_distance").as_double() 
-        || goal.target_cable_distance > configuration_->GetParameter("/control/maneuver_controller/cable_takeoff_max_target_cable_distance").as_double()) {
+    // target_cable_distance is a float32 field: a distance equal to a limit
+    // may round a few ulps past it (1.2 is 1.20000005), as Core allows.
+    const double min_distance = configuration_->GetParameter("/control/maneuver_controller/cable_takeoff_min_target_cable_distance").as_double();
+    const double max_distance = configuration_->GetParameter("/control/maneuver_controller/cable_takeoff_max_target_cable_distance").as_double();
+    if (!iii_drone::control::cable_clearance::AtLeastLimit(goal.target_cable_distance, min_distance)
+        || !iii_drone::control::cable_clearance::AtMostLimit(goal.target_cable_distance, max_distance)) {
 
-        RCLCPP_WARN(node_ptr_->get_logger(), "CableTakeoffManeuverActionNode::setManeuverGoal(): Target cable distance out of range.");
+        RCLCPP_WARN(node_ptr_->get_logger(),
+            "CableTakeoffManeuverActionNode::setManeuverGoal(): Target cable distance %.4f m is outside [%.4f, %.4f] m.",
+            static_cast<double>(goal.target_cable_distance), min_distance, max_distance);
         return false;
     }
 
