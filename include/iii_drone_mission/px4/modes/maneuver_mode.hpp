@@ -31,6 +31,7 @@
 // III-Drone-Mission:
 
 #include <iii_drone_mission/px4/setpoints/trajectory_setpoint.hpp>
+#include <iii_drone_mission/px4/control_mode_config_guard.hpp>
 
 #include <iii_drone_mission/px4/modes/pending_activation_callback.hpp>
 
@@ -131,6 +132,13 @@ namespace px4 {
         bool emergency_reference_hold_active() const;
         std::string degraded_reason() const;
 
+        /**
+         * @brief True while PX4 runs this mode with a control mode other than
+         * the one it registered (ControlModeConfigGuard re-sends it);
+         * description then says which flags differ.
+         */
+        bool control_mode_mismatch(std::string * description = nullptr) const;
+
         typedef std::shared_ptr<ManeuverMode> SharedPtr;
 
         typedef std::unique_ptr<ManeuverMode> UniquePtr;
@@ -144,6 +152,9 @@ namespace px4 {
         iii_drone::behavior::TreeExecutor::SharedPtr tree_executor_;
 
         std::shared_ptr<iii_drone::px4::TrajectorySetpoint> traj_setpoint_;
+
+        // Re-sends the registered control mode while PX4 runs the mode without it.
+        ControlModeConfigGuard::SharedPtr control_mode_guard_;
 
         std::string mode_name_;
 

@@ -31,6 +31,7 @@ MissionSwitchMode::MissionSwitchMode(
     owned_mode_id_(std::move(owned_mode_id)) {
 
     goto_setpoint_ = std::make_shared<px4_ros2::GotoSetpointType>(*this);
+    control_mode_guard_ = std::make_shared<ControlModeConfigGuard>(node, kName);
     local_position_ = std::make_shared<px4_ros2::OdometryLocalPosition>(*this);
     // It holds a position until PX4 has switched to the mission.
     modeRequirements().local_position = true;
@@ -111,6 +112,12 @@ void MissionSwitchMode::requestOwnedMode() {
             "holding position. Switch to Position or Hold, and check the mission in the GUI.",
             static_cast<unsigned>(owned), kMaxRequests
         );
+    }
+}
+
+void MissionSwitchMode::GuardControlMode() {
+    if (id() != px4_ros2::ModeBase::kModeIDInvalid) {
+        control_mode_guard_->Expect(id(), goto_setpoint_->getConfiguration());
     }
 }
 

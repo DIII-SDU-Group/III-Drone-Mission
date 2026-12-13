@@ -50,6 +50,7 @@
 #include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
 #include <iii_drone_mission/px4/setpoints/trajectory_setpoint.hpp>
+#include <iii_drone_mission/px4/control_mode_config_guard.hpp>
 #include <iii_drone_mission/px4/stick_takeover.hpp>
 #include <px4_msgs/msg/manual_control_setpoint.hpp>
 #include <px4_msgs/msg/vehicle_command.hpp>
@@ -139,6 +140,7 @@ public:
       ),
       node_(node),
       trajectory_setpoint_(std::make_shared<iii_drone::px4::TrajectorySetpoint>(*this)),
+      control_mode_guard_(std::make_shared<iii_drone::px4::ControlModeConfigGuard>(node, "Custom Operation")),
       vehicle_odometry_history_(std::make_shared<VehicleOdometryHistory>(2)) {
 
         configureReferenceClient();
@@ -367,6 +369,14 @@ public:
         return maneuver_registered_as_offboard_;
     }
 
+    // After doRegister(): PX4 must run the mode with the control mode
+    // px4_ros2 sent at registration (ControlModeConfigGuard).
+    void guardControlMode() {
+        if (id() != px4_ros2::ModeBase::kModeIDInvalid) {
+            control_mode_guard_->Expect(id(), trajectory_setpoint_->getConfiguration());
+        }
+    }
+
     bool unregisterAsOffboardMode() {
         maneuver_registered_as_offboard_ = false;
         return setRegisteredOffboardMode(true);
@@ -410,6 +420,8 @@ public:
 private:
     rclcpp::Node & node_;
     std::shared_ptr<iii_drone::px4::TrajectorySetpoint> trajectory_setpoint_;
+    // Re-sends the registered control mode while PX4 runs the mode without it.
+    iii_drone::px4::ControlModeConfigGuard::SharedPtr control_mode_guard_;
     std::shared_ptr<VehicleOdometryHistory> vehicle_odometry_history_;
     rclcpp::CallbackGroup::SharedPtr odometry_callback_group_;
     rclcpp::Subscription<px4_msgs::msg::VehicleOdometry>::SharedPtr vehicle_odometry_sub_;
@@ -1714,6 +1726,7 @@ int main(int argc, char * argv[]) {
     bool registered = false;
     for (int attempt = 1; attempt <= 12; ++attempt) {
         if (mode->doRegister()) {
+            mode->guardControlMode();
             registered = true;
             break;
         }

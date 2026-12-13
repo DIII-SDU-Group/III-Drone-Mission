@@ -1983,6 +1983,24 @@ bool GenericModeExecutor::canArm() {
 
     }
 
+    // Armed in a mode PX4 runs without its registered control mode (no
+    // offboard flag), PX4 never takes off from the ground or the cable: its
+    // take-off logic ignores the mode's upward setpoints (soak-5 S014). The
+    // guard re-sends the control mode; an arm retry follows it.
+    const auto mode = current_mode_.Load();
+    std::string mismatch;
+    if (mode && mode->control_mode_mismatch(&mismatch)) {
+
+        RCLCPP_WARN(
+            node_.get_logger(),
+            "GenericModeExecutor::canArm(): Arming rejected: %s.",
+            mismatch.c_str()
+        );
+
+        return false;
+
+    }
+
     return true;
 
 }

@@ -74,6 +74,8 @@ set(III_DRONE_MISSION_INCLUDE_DIRS
 # Library files:
 set(III_DRONE_MISSION_HDRS
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/maneuver_mode.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/control_mode_config.hpp"
+  "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/control_mode_config_guard.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/mission_switch_mode.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/pending_activation_callback.hpp"
   "${PROJECT_SOURCE_DIR}/include/iii_drone_mission/px4/modes/mode_provider.hpp"
@@ -149,6 +151,7 @@ set(III_DRONE_MISSION_HDRS
 
 set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/px4/modes/maneuver_mode.cpp"
+  "${PROJECT_SOURCE_DIR}/src/px4/control_mode_config_guard.cpp"
   "${PROJECT_SOURCE_DIR}/src/px4/modes/mission_switch_mode.cpp"
   "${PROJECT_SOURCE_DIR}/src/px4/modes/mode_provider.cpp"
 
@@ -658,6 +661,9 @@ if(BUILD_TESTING)
   iii_drone_mission_add_isolated_gtest(iii_drone_handoff_failsafe_deferral_test
     test/handoff_failsafe_deferral_test.cpp
   )
+  iii_drone_mission_add_isolated_gtest(iii_drone_control_mode_config_test
+    test/control_mode_config_test.cpp
+  )
   iii_drone_mission_add_isolated_gtest(iii_drone_executor_activation_test
     test/executor_activation_test.cpp
   )
@@ -839,6 +845,11 @@ if(BUILD_TESTING)
   if(TARGET iii_drone_handoff_failsafe_deferral_test)
     target_include_directories(iii_drone_handoff_failsafe_deferral_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     ament_target_dependencies(iii_drone_handoff_failsafe_deferral_test px4_msgs)
+  endif()
+  if(TARGET iii_drone_control_mode_config_test)
+    target_include_directories(iii_drone_control_mode_config_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    target_link_libraries(iii_drone_control_mode_config_test iii_drone_mission_lib)
+    ament_target_dependencies(iii_drone_control_mode_config_test ${dependencies})
   endif()
   if(TARGET iii_drone_executor_activation_test)
     target_include_directories(iii_drone_executor_activation_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})

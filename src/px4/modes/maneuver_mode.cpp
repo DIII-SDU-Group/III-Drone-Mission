@@ -47,6 +47,8 @@ ManeuverMode::ManeuverMode(
 
     traj_setpoint_ = std::make_shared<iii_drone::px4::TrajectorySetpoint>(*this);
 
+    control_mode_guard_ = std::make_shared<ControlModeConfigGuard>(node, mode_name);
+
     dt_ = dt;
 
     register_offboard_mode_client_ = node.create_client<iii_drone_interfaces::srv::RegisterOffboardMode>(
@@ -193,6 +195,12 @@ void ManeuverMode::Register(
         }
     }
 
+    // px4_ros2 sent the control mode once at registration (an owned mode's
+    // with the executor's); PX4 must apply it for the whole registration.
+    if (id() != px4_ros2::ModeBase::kModeIDInvalid) {
+        control_mode_guard_->Expect(id(), traj_setpoint_->getConfiguration());
+    }
+
     sendRegisterOffboardModeRequest(false);
 
     is_registered_ = true;
@@ -215,6 +223,8 @@ void ManeuverMode::Unregister(bool force) {
     maneuver_reference_client_.reset();
 
     tree_executor_.reset();
+
+    control_mode_guard_->Clear();
 
     fresh_run_hooks_ = {};
     start_pending_ = false;
@@ -953,6 +963,10 @@ std::string ManeuverMode::degraded_reason() const {
         return "emergency reference hold is active";
     }
     return "";
+}
+
+bool ManeuverMode::control_mode_mismatch(std::string * description) const {
+    return control_mode_guard_->Mismatch(description);
 }
 
 void ManeuverMode::publishStatus(const char * trigger) {

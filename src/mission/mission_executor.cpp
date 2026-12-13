@@ -313,6 +313,7 @@ void MissionExecutor::registerMissionSwitchMode() {
         mission_switch_mode_.reset();
         return;
     }
+    mission_switch_mode_->GuardControlMode();
 
     RCLCPP_INFO(
         node_->get_logger(),

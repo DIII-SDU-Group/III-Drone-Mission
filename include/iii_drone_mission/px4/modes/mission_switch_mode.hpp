@@ -13,6 +13,8 @@
 #include <px4_ros2/control/setpoint_types/goto.hpp>
 #include <px4_ros2/odometry/local_position.hpp>
 
+#include <iii_drone_mission/px4/control_mode_config_guard.hpp>
+
 #include <Eigen/Core>
 
 #include <functional>
@@ -83,12 +85,19 @@ namespace px4 {
         void onDeactivate() override;
         void updateSetpoint(float dt_s) override;
 
+        /**
+         * After doRegister(): check that PX4 runs the mode with the control
+         * mode px4_ros2 sent at registration (ControlModeConfigGuard).
+         */
+        void GuardControlMode();
+
     private:
         void requestOwnedMode();
 
         std::function<px4_ros2::ModeBase::ModeID()> owned_mode_id_;
         std::shared_ptr<px4_ros2::GotoSetpointType> goto_setpoint_;
         std::shared_ptr<px4_ros2::OdometryLocalPosition> local_position_;
+        ControlModeConfigGuard::SharedPtr control_mode_guard_;
         rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr vehicle_command_publisher_;
 
         std::optional<Eigen::Vector3f> hold_position_;
