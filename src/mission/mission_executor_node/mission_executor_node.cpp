@@ -4,6 +4,7 @@
 
 #include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <iii_drone_mission/mission/mission_executor_node/mission_executor_node.hpp>
+#include <iii_drone_core/utils/transition_watch.hpp>
 #include <iii_drone_mission/mission/camera_direction_state.hpp>
 #include <iii_drone_mission/behavior/action_nodes/phase_waypoint_provider_action_node.hpp>
 #include <iii_drone_core/diagnostics/hil_trace.hpp>
@@ -351,15 +352,15 @@ void MissionExecutorNode::startOdometryIngress() {
     odometry_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
     odometry_executor_->add_callback_group(
         odometry_sub_callback_group_, get_node_base_interface());
-    odometry_thread_ = std::thread([executor = odometry_executor_]() {
-        executor->spin();
-    });
+    odometry_thread_ = std::make_unique<iii_drone::utils::ExecutorThread>(
+        get_logger(), "MissionExecutorNode", "odometry ingress");
+    odometry_thread_->Start(odometry_executor_);
 }
 
 void MissionExecutorNode::stopOdometryIngress() {
     if (!odometry_executor_) return;
-    odometry_executor_->cancel();
-    if (odometry_thread_.joinable()) odometry_thread_.join();
+    odometry_thread_->Stop();
+    odometry_thread_.reset();
     odometry_executor_->remove_callback_group(odometry_sub_callback_group_);
     odometry_executor_.reset();
 }
@@ -550,6 +551,9 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
     activate.number("lifecycle_activation_generation", activation_generation);
     activate.commit();
     RCLCPP_INFO(get_logger(), "MissionExecutorNode::on_activate()");
+    // PX4 mode registration takes a few seconds on a normal start: warn later.
+    iii_drone::utils::TransitionWatch watch(
+        get_logger(), "MissionExecutorNode::on_activate()", std::chrono::seconds(10));
 
     CallbackReturn ret = rclcpp_lifecycle::LifecycleNode::on_activate(state);
 
@@ -567,6 +571,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
         "MissionExecutorNode::on_activate(): Starting mission executor"
     );
 
+    watch.Step("waiting up to 5 s for a fresh PX4 vehicle status");
     if (!WaitForVehicleStatusMessage(*this, "/fmu/out/vehicle_status_v1", std::chrono::seconds(5))) {
         RCLCPP_ERROR(
             get_logger(),
@@ -579,6 +584,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
         return rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::ERROR;
     }
 
+    watch.Step("starting the mission executor (PX4 mode registration)");
     try {
         mission_executor_->Start(configurator_, activation_generation);
     } catch (const std::exception & exc) {
@@ -621,6 +627,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
     deactivate.number("lifecycle_activation_generation", lifecycle_activation_generation_);
     deactivate.commit();
     RCLCPP_INFO(get_logger(), "MissionExecutorNode::on_deactivate()");
+    iii_drone::utils::TransitionWatch watch(get_logger(), "MissionExecutorNode::on_deactivate()");
 
     CallbackReturn ret = rclcpp_lifecycle::LifecycleNode::on_deactivate(state);
 
@@ -637,6 +644,7 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn Missio
         get_logger(), 
         "MissionExecutorNode::on_deactivate(): Deactivating mission executor"
     );
+    watch.Step("stopping the mission executor (the tree, the modes and the mode executor)");
     mission_executor_->Stop();
     publishMissionModeStatus();
 

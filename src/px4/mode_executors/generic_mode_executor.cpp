@@ -178,9 +178,9 @@ GenericModeExecutor::GenericModeExecutor(
     mission_exit_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
     mission_exit_executor_->add_callback_group(
         mission_exit_callback_group_, node_.get_node_base_interface());
-    mission_exit_thread_ = std::thread([executor = mission_exit_executor_]() {
-        executor->spin();
-    });
+    mission_exit_thread_ = std::make_unique<iii_drone::utils::ExecutorThread>(
+        node_.get_logger(), "GenericModeExecutor", "mission exit");
+    mission_exit_thread_->Start(mission_exit_executor_);
 
     MissionControl::Process().SetExitHandler(
         [this](const MissionExitDecision & decision) {
@@ -193,11 +193,8 @@ GenericModeExecutor::GenericModeExecutor(
 GenericModeExecutor::~GenericModeExecutor() {
 
     MissionControl::Process().ClearExitHandler();
-    if (mission_exit_executor_) {
-        mission_exit_executor_->cancel();
-    }
-    if (mission_exit_thread_.joinable()) {
-        mission_exit_thread_.join();
+    if (mission_exit_thread_) {
+        mission_exit_thread_->Stop();
     }
     if (mission_exit_executor_ && mission_exit_callback_group_) {
         mission_exit_executor_->remove_callback_group(mission_exit_callback_group_);

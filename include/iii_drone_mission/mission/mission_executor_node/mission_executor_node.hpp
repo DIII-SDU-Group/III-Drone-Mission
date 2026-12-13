@@ -25,6 +25,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 
+#include <iii_drone_core/utils/executor_thread.hpp>
+
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 
@@ -186,7 +188,8 @@ namespace mission {
         // the node's executor every message woke a pool thread over a wait
         // set of ~80 entities.
         std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> odometry_executor_;
-        std::thread odometry_thread_;
+        // Stop() ends and joins it even before it entered spin() (N94).
+        std::unique_ptr<iii_drone::utils::ExecutorThread> odometry_thread_;
         void startOdometryIngress();
         void stopOdometryIngress();
 

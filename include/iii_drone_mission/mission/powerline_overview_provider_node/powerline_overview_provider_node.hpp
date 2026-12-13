@@ -28,6 +28,8 @@
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
 
+#include <iii_drone_core/utils/executor_thread.hpp>
+
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <px4_msgs/msg/sensor_gps.hpp>
@@ -122,7 +124,8 @@ namespace powerline_overview_provider_node {
         // executor instead of waking the node's executor for every message.
         rclcpp::CallbackGroup::SharedPtr sensor_callback_group_;
         std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> sensor_executor_;
-        std::thread sensor_thread_;
+        // Stop ends and joins it even before it entered spin() (N94).
+        std::unique_ptr<iii_drone::utils::ExecutorThread> sensor_thread_;
         void stopSensorIngress();
 
         utils::Atomic<iii_drone_interfaces::msg::Powerline> latest_powerline_;
