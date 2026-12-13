@@ -102,8 +102,14 @@ public:
         return mode.publishOperationFeedback(context, "hover");
     }
 
+    // A failed result without its own code (an older Core head): the
+    // failure published on goal_rejections names it.
     static std::string failedManeuverMessage(CustomOperationMode & mode, const std::string & identity) {
-        return mode.failedManeuverMessage(identity);
+        return iii_drone::mission::FailedManeuver("", "", mode.goalRejection(identity)).message;
+    }
+
+    static std::string failedManeuverCode(CustomOperationMode & mode, const std::string & identity) {
+        return iii_drone::mission::FailedManeuver("", "", mode.goalRejection(identity)).code;
     }
 
     static void allowManeuverDispatch(CustomOperationMode & mode) {
@@ -117,7 +123,7 @@ public:
     }
 
     static bool abortCurrentOperation(CustomOperationMode & mode, const std::string & reason) {
-        return mode.abortCurrentOperation(reason);
+        return mode.abortCurrentOperation(reason, iii_drone_interfaces::msg::ManeuverReasonCode::MANEUVER_FAILED);
     }
 
     template <typename ContextT>
@@ -1234,6 +1240,8 @@ TEST(CustomOperationIdentity, FailedManeuverResultNamesTheControllersReason) {
     message.endpoint = "fly_to_position";
     message.request_identity = identity;
     message.reason = reason;
+    message.reason_code = iii_drone_interfaces::msg::ManeuverReasonCode::TRANSIT_FOLLOWING_ERROR;
+    message.admission = false;
     ASSERT_TRUE(spinUntil(fixture.executor, [&] {
         publisher->publish(message);
         return CustomOperationModeTestAccess::failedManeuverMessage(fixture.mode, identity) !=
@@ -1241,6 +1249,11 @@ TEST(CustomOperationIdentity, FailedManeuverResultNamesTheControllersReason) {
     }));
     EXPECT_EQ(CustomOperationModeTestAccess::failedManeuverMessage(fixture.mode, identity),
         "underlying maneuver action failed: " + reason);
+    // The published stable code goes into the operation's error_code.
+    EXPECT_EQ(CustomOperationModeTestAccess::failedManeuverCode(fixture.mode, identity),
+        iii_drone_interfaces::msg::ManeuverReasonCode::TRANSIT_FOLLOWING_ERROR);
+    EXPECT_EQ(CustomOperationModeTestAccess::failedManeuverCode(fixture.mode, "another-request"),
+        iii_drone_interfaces::msg::ManeuverReasonCode::MANEUVER_FAILED);
     EXPECT_EQ(CustomOperationModeTestAccess::failedManeuverMessage(fixture.mode, "another-request"),
         "underlying maneuver action failed");
 }

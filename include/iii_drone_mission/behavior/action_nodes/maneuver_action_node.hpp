@@ -158,6 +158,10 @@ namespace behavior {
         // Generated once per successful goal build, before ROS dispatch.
         // The client retains the identity after a matching stream commits.
         std::string pending_request_identity_;
+        // The failed result's stable code and message (ManeuverReasonCode), for
+        // the failure line; empty when the server sent none (a rejected goal).
+        std::string failure_reason_code_;
+        std::string failure_reason_;
 
         /**
          * @brief Sets the maneuver running flag to true and calls the StartManeuver() method with the maneuver reference client

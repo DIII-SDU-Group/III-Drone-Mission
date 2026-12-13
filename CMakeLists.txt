@@ -635,6 +635,11 @@ if(BUILD_TESTING)
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_operation_args_test
     test/operation_args_test.cpp
   )
+
+  # The Custom Operation's error_code from Core's reason codes.
+  iii_drone_mission_add_isolated_gtest(iii_drone_mission_operation_failure_test
+    test/operation_failure_test.cpp
+  )
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_reactivation_test
     test/mission_reactivation_test.cpp
   )
@@ -797,6 +802,10 @@ if(BUILD_TESTING)
     target_include_directories(iii_drone_maneuver_action_node_handoff_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_maneuver_action_node_handoff_test iii_drone_mission_lib)
     ament_target_dependencies(iii_drone_maneuver_action_node_handoff_test ${dependencies})
+  endif()
+  if(TARGET iii_drone_mission_operation_failure_test)
+    target_include_directories(iii_drone_mission_operation_failure_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
+    ament_target_dependencies(iii_drone_mission_operation_failure_test ${dependencies})
   endif()
   if(TARGET iii_drone_mission_operation_args_test)
     target_include_directories(iii_drone_mission_operation_args_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
