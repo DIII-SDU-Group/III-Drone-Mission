@@ -54,12 +54,7 @@ namespace gripper_safety {
     constexpr double kBoardStatusMaxAgeS = 2.5;
     /** The board's status period. */
     constexpr double kBoardPeriodS = 1.0;
-    /**
-     * How long after a failed cable landing attempt a board frame is due
-     * (1.5 board periods): past it without a frame the board counts as
-     * silent (logged; the gripper is not known to be OPEN).
-     */
-    constexpr double kFreshFrameWaitS = 1.5 * kBoardPeriodS;
+
     /** The charger/gripper node republishes its commanded state at least every 1 s. */
     constexpr double kCommandedMaxAgeS = 2.5;
     /** PX4 republishes its land detector at least at 1 Hz. */

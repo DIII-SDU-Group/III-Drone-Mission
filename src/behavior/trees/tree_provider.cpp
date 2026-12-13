@@ -45,6 +45,7 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
     configurator.DeclareParameter("/behavior/gripper_alignment_corridor_tolerance_rad", double_t);
     configurator.DeclareParameter("/behavior/cable_landing_max_attempts", int_t);
     configurator.DeclareParameter("/behavior/cable_landing_release_confirm_timeout_s", double_t);
+    configurator.DeclareParameter("/control/maneuver_controller/cable_landing_board_fresh_frame_wait_s", double_t);
     configurator.DeclareParameter("/tf/drone_frame_id", string_t);
     configurator.DeclareParameter("/tf/cable_gripper_frame_id", string_t);
     configurator.DeclareParameter("/tf/world_frame_id", string_t);
@@ -121,6 +122,7 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
     });
     configurator.CreateConfiguration("cable_landing_release_decision_action_node", {
         ConfigurationEntry("/behavior/cable_landing_release_confirm_timeout_s", double_t),
+        ConfigurationEntry("/control/maneuver_controller/cable_landing_board_fresh_frame_wait_s", double_t),
     });
     configurator.CreateConfiguration("cable_charging_monitor_action_node", {
         ConfigurationEntry("/mission/bypass_battery_checks", bool_t),

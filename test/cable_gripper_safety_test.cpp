@@ -1554,8 +1554,14 @@ struct ReleaseDecisionFixture
           "release_decision", Config(), node,
           TestConfiguration(
               "cable_landing_release_decision_action_node",
-              [this](const std::string & parameter) { return rclcpp::Parameter(parameter, timeout); },
+              [this](const std::string & parameter) {
+                  return rclcpp::Parameter(parameter,
+                      parameter == iii_drone::behavior::CableLandingReleaseDecisionActionNode::kFreshFrameWaitParameter
+                          ? fresh_frame_wait : timeout);
+              },
               {{iii_drone::behavior::CableLandingReleaseDecisionActionNode::kTimeoutParameter,
+                rclcpp::ParameterType::PARAMETER_DOUBLE},
+               {iii_drone::behavior::CableLandingReleaseDecisionActionNode::kFreshFrameWaitParameter,
                 rclcpp::ParameterType::PARAMETER_DOUBLE}})) {}
 
     static BT::NodeConfig Config()
@@ -1577,6 +1583,8 @@ struct ReleaseDecisionFixture
     BoardClock board;
     FlightPublisher flight;
     double timeout;
+    // /control/maneuver_controller/cable_landing_board_fresh_frame_wait_s (the tracked default).
+    double fresh_frame_wait = 1.5;
     iii_drone::behavior::CableLandingReleaseDecisionActionNode decision;
 };
 
