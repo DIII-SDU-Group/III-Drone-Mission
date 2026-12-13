@@ -176,8 +176,12 @@ the status says why. Selection holds arming at the arming authority
 (`mission_executor/mission_selection/<n>`, an operation hold that ends after
 60 s at the latest) and is refused while PX4 reports the vehicle armed or in
 the air, and when the authority does not accept the hold within 1.5 s
-(nothing is changed then). See docs/mission-and-behavior-layer.md, "Mission
-selection".
+(nothing is changed then). After each selection (and each catalog query on
+the ground) the executor returns its free heap to the system (`malloc_trim`)
+and logs the resident size and the heap in use on the `mission selected`
+line: without it every executor thread that once served a selection kept
+about 8-10 MB of free memory (soak-4b S022, N93). See
+docs/mission-and-behavior-layer.md, "Mission selection".
 
 ## Power-Line Approach Without Contact
 

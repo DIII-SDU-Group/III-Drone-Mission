@@ -10,6 +10,7 @@
 #include <iii_drone_mission/mission/mission_exit.hpp>
 #include <iii_drone_mission/mission/profile_restrictions.hpp>
 #include <iii_drone_mission/mission/overview_gnss_persistence.hpp>
+#include <iii_drone_mission/mission/heap_release.hpp>
 
 #include <iii_drone_core/adapters/powerline_adapter.hpp>
 
@@ -717,6 +718,25 @@ void MissionExecutorNode::getMissionCatalogService(
         response->message = exception.what();
         RCLCPP_WARN(get_logger(), "MissionExecutorNode: mission catalog listing failed: %s", response->message.c_str());
     }
+    // Building the catalog document briefly takes a few MB on whichever
+    // executor thread took this call; return it as after a selection, and
+    // only where a selection could be made (the trim holds each arena's lock
+    // for some ms: never under a running mission or an armed vehicle).
+    SelectionVehicleEvidence vehicle;
+    {
+        std::lock_guard<std::mutex> lock(selection_vehicle_mutex_);
+        vehicle = selection_vehicle_;
+    }
+    if (
+        (mission_executor_ == nullptr || !mission_executor_->mission_active()) &&
+        SelectionVehicleRefusal(vehicle, selection_steady_clock_.now(), active_profile_).empty()
+    ) {
+        RCLCPP_DEBUG(
+            get_logger(),
+            "MissionExecutorNode: after the mission catalog listing, %s",
+            DescribeHeapRelease(ReleaseFreeHeap()).c_str()
+        );
+    }
 }
 
 void MissionExecutorNode::restoreStoredSelection()
@@ -875,7 +895,12 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
         get_reference_cb_group_,
         message
     );
+    replacement.reset();
+    // The rebuild ran on whichever executor thread took this call; what it
+    // freed would stay resident in that thread's arena (S022, N93).
+    const std::string heap_release = DescribeHeapRelease(ReleaseFreeHeap());
     if (!success) {
+        RCLCPP_INFO(get_logger(), "MissionExecutorNode: after the refused selection, %s", heap_release.c_str());
         refuse(message);
         return;
     }
@@ -929,7 +954,12 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
     response->warning = warning;
     publish_active_identity();
     publishMissionModeStatus();
-    RCLCPP_INFO(get_logger(), "MissionExecutorNode: mission selected: %s", response->message.c_str());
+    RCLCPP_INFO(
+        get_logger(),
+        "MissionExecutorNode: mission selected: %s; %s",
+        response->message.c_str(),
+        heap_release.c_str()
+    );
 }
 
 void MissionExecutorNode::cleanup() {

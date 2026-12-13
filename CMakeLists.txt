@@ -212,6 +212,7 @@ set(III_DRONE_MISSION_SRCS
   "${PROJECT_SOURCE_DIR}/src/mission/mission_specification.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/mission_catalog.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/mission_selection.cpp"
+  "${PROJECT_SOURCE_DIR}/src/mission/heap_release.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/profile_restrictions.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/capabilities.cpp"
   "${PROJECT_SOURCE_DIR}/src/mission/fault_injector.cpp"
@@ -687,6 +688,12 @@ if(BUILD_TESTING)
     test/mission_selection_test.cpp
     TIMEOUT 120
   )
+  # ROS-free: the helper alone, so the test measures only its own allocations.
+  ament_add_gtest(iii_drone_heap_release_test
+    test/heap_release_test.cpp
+    src/mission/heap_release.cpp
+    TIMEOUT 60
+  )
 
   iii_drone_mission_add_isolated_gtest(iii_drone_fault_injection_test
     test/fault_injection_test.cpp
@@ -869,6 +876,9 @@ if(BUILD_TESTING)
       ament_target_dependencies(${arming_test} ${III_ARMING_AUTHORITY_DEPENDENCIES})
     endif()
   endforeach()
+  if(TARGET iii_drone_heap_release_test)
+    target_include_directories(iii_drone_heap_release_test PRIVATE "${PROJECT_SOURCE_DIR}/include")
+  endif()
   if(TARGET iii_drone_mission_selection_test)
     target_include_directories(iii_drone_mission_selection_test PRIVATE ${III_DRONE_MISSION_INCLUDE_DIRS})
     target_link_libraries(iii_drone_mission_selection_test iii_drone_mission_lib iii_drone_arming_authority_lib)
