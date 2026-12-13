@@ -626,7 +626,19 @@ if(BUILD_TESTING)
     src/mission/powerline_overview_provider_node/powerline_overview_provider_node.cpp
     src/mission/pylon_overview_provider_node/pylon_overview_provider_node.cpp
     TIMEOUT 120
+    ENV GTEST_FILTER=-*CyclesLeaveNoThreadUnderLoad
   )
+  # N94: the providers' activate/deactivate cycles load every CPU themselves:
+  # the same binary, only those cases, labelled timing (run alone, last).
+  if(TARGET iii_drone_overview_provider_node_test)
+    ament_add_gtest_test(iii_drone_overview_provider_node_test
+      TEST_NAME iii_drone_overview_provider_lifecycle_cycles_test
+      RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/test/ros_domain_isolated_runner.py"
+      TIMEOUT 600
+      ENV GTEST_FILTER=*CyclesLeaveNoThreadUnderLoad
+    )
+    set_property(TEST iii_drone_overview_provider_lifecycle_cycles_test APPEND PROPERTY LABELS timing)
+  endif()
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_exit_test
     test/mission_exit_test.cpp
   )

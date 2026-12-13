@@ -288,7 +288,9 @@ rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn PylonO
     );
     sensor_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
     sensor_executor_->add_callback_group(sensor_callback_group_, get_node_base_interface());
-    sensor_thread_ = std::thread([executor = sensor_executor_]() { executor->spin(); });
+    sensor_thread_ = std::make_unique<iii_drone::utils::ExecutorThread>(
+        get_logger(), "PylonOverviewProviderNode", "sensor ingress");
+    sensor_thread_->Start(sensor_executor_);
 
     return rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS;
 }
@@ -298,10 +300,8 @@ void PylonOverviewProviderNode::stopSensorIngress()
     if (!sensor_executor_) {
         return;
     }
-    sensor_executor_->cancel();
-    if (sensor_thread_.joinable()) {
-        sensor_thread_.join();
-    }
+    sensor_thread_->Stop();
+    sensor_thread_.reset();
     sensor_executor_->remove_callback_group(sensor_callback_group_);
     sensor_executor_.reset();
 }

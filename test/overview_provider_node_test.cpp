@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -15,12 +16,14 @@
 #include <type_traits>
 #include <vector>
 
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <gtest/gtest.h>
 
 #include <rclcpp/rclcpp.hpp>
+#include <lifecycle_msgs/msg/state.hpp>
 
 #include <iii_drone_interfaces/srv/pl_mapper_command.hpp>
 #include <iii_drone_mission/mission/overview_gnss_persistence.hpp>
@@ -704,4 +707,87 @@ TEST_F(OverviewProviderNodeTest, HeldMapperLinesAreRefusedAndTheMapperKeepsItsSt
     EXPECT_NE(response->message.find("not measured"), std::string::npos) << response->message;
     EXPECT_FALSE(std::filesystem::exists(file));
     EXPECT_EQ(mapper.commands(), 0);
+}
+
+namespace {
+
+size_t ThreadCount() {
+    size_t count = 0;
+    if (DIR * directory = ::opendir("/proc/self/task")) {
+        while (dirent * entry = ::readdir(directory)) {
+            if (entry->d_name[0] != '.') ++count;
+        }
+        ::closedir(directory);
+    }
+    return count;
+}
+
+// Busy threads on every CPU (twice over), as on a loaded Pi.
+class CpuStress {
+public:
+    CpuStress() {
+        const unsigned count = std::max(2U, std::thread::hardware_concurrency()) * 2U;
+        for (unsigned i = 0; i < count; ++i) {
+            threads_.emplace_back([this]() {
+                volatile std::uint64_t spin = 0;
+                while (!stop_.load(std::memory_order_relaxed)) ++spin;
+            });
+        }
+    }
+    ~CpuStress() {
+        stop_ = true;
+        for (auto & thread : threads_) thread.join();
+    }
+private:
+    std::atomic<bool> stop_{false};
+    std::vector<std::thread> threads_;
+};
+
+}  // namespace
+
+// N94: each provider's sensor ingress runs its own executor thread, started by
+// on_activate and stopped by on_deactivate. A deactivation right after an
+// activation, with every CPU busy, used to lose the executor's cancel when the
+// new thread had not yet entered spin(), and the join then hung the
+// transition. Activate/deactivate cycles (back to back and with PX4 traffic
+// in between) must all complete and leave no thread behind.
+template <typename NodeT>
+void CycleUnderLoad(rclcpp_lifecycle::LifecycleNode & node) {
+    node.deactivate();
+    node.activate();
+    std::this_thread::sleep_for(200ms);
+    const size_t baseline = ThreadCount();
+    {
+        CpuStress stress;
+        std::promise<void> done;
+        auto finished = done.get_future();
+        std::thread cycles([&]() {
+            for (int cycle = 0; cycle < 60; ++cycle) {
+                EXPECT_EQ(node.deactivate().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+                EXPECT_EQ(node.activate().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+                if (cycle % 4 == 0) std::this_thread::sleep_for(30ms);
+            }
+            done.set_value();
+        });
+        ASSERT_EQ(finished.wait_for(240s), std::future_status::ready) << node.get_name() << ": a transition hung";
+        cycles.join();
+    }
+    std::this_thread::sleep_for(200ms);
+    EXPECT_EQ(ThreadCount(), baseline) << node.get_name();
+}
+
+TEST_F(OverviewProviderNodeTest, PowerlineActivateDeactivateCyclesLeaveNoThreadUnderLoad) {
+    const auto directory = freshDirectory("powerline_lifecycle_cycles");
+    px4_->setOrigin(makeOrigin(55.3675, 10.4312, 12.0F, 5000000));
+    auto provider = start<PowerlineOverviewProviderNode>("sim", directory / "powerline_overview.yaml");
+    CycleUnderLoad<PowerlineOverviewProviderNode>(*provider);
+    auto response = call<GetPowerline>(kGetPowerline);
+    EXPECT_NE(response, nullptr) << "the provider no longer answers after the cycles";
+}
+
+TEST_F(OverviewProviderNodeTest, PylonActivateDeactivateCyclesLeaveNoThreadUnderLoad) {
+    const auto directory = freshDirectory("pylon_lifecycle_cycles");
+    px4_->setOrigin(makeOrigin(55.3675, 10.4312, 12.0F, 5000000));
+    auto provider = start<PylonOverviewProviderNode>("sim", directory / "pylon_overview.yaml");
+    CycleUnderLoad<PylonOverviewProviderNode>(*provider);
 }

@@ -29,6 +29,7 @@
 #include <iii_drone_core/control/maneuver/maneuver_request_identity.hpp>
 #include <iii_drone_core/control/reference.hpp>
 #include <iii_drone_core/utils/history.hpp>
+#include <iii_drone_core/utils/executor_thread.hpp>
 #include <iii_drone_interfaces/action/cable_aware_fly_to_position.hpp>
 #include <iii_drone_interfaces/action/cable_landing.hpp>
 #include <iii_drone_interfaces/action/cable_takeoff.hpp>
@@ -164,9 +165,9 @@ public:
         odometry_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
         odometry_executor_->add_callback_group(
             odometry_callback_group_, node.get_node_base_interface());
-        odometry_thread_ = std::thread([executor = odometry_executor_]() {
-            executor->spin();
-        });
+        odometry_thread_ = std::make_unique<iii_drone::utils::ExecutorThread>(
+            node.get_logger(), "CustomOperationMode", "odometry ingress");
+        odometry_thread_->Start(odometry_executor_);
 
         // A HIL SITL instance intentionally has its own PX4 system ID.  Keep
         // commands bound to the identity observed on DDS instead of assuming
@@ -411,8 +412,7 @@ public:
 
     ~CustomOperationMode() override {
         if (odometry_executor_) {
-            odometry_executor_->cancel();
-            if (odometry_thread_.joinable()) odometry_thread_.join();
+            odometry_thread_->Stop();
             odometry_executor_->remove_callback_group(odometry_callback_group_);
         }
     }
@@ -426,7 +426,8 @@ private:
     rclcpp::CallbackGroup::SharedPtr odometry_callback_group_;
     rclcpp::Subscription<px4_msgs::msg::VehicleOdometry>::SharedPtr vehicle_odometry_sub_;
     std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> odometry_executor_;
-    std::thread odometry_thread_;
+    // Joined by the destructor even before it entered spin() (N94).
+    std::unique_ptr<iii_drone::utils::ExecutorThread> odometry_thread_;
     rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr vehicle_status_sub_;
     rclcpp::Subscription<px4_msgs::msg::ManualControlSetpoint>::SharedPtr manual_control_setpoint_sub_;
     static constexpr std::size_t kRecentGoalRejections = 16;

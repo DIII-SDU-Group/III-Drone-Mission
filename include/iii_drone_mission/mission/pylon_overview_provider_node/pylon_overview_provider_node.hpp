@@ -11,6 +11,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
+
+#include <iii_drone_core/utils/executor_thread.hpp>
 #include <optional>
 #include <vector>
 
@@ -104,7 +106,8 @@ namespace pylon_overview_provider_node {
         // EKF origin of the same PX4 frame.
         rclcpp::CallbackGroup::SharedPtr sensor_callback_group_;
         std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> sensor_executor_;
-        std::thread sensor_thread_;
+        // Stop ends and joins it even before it entered spin() (N94).
+        std::unique_ptr<iii_drone::utils::ExecutorThread> sensor_thread_;
         void stopSensorIngress();
 
         rclcpp_lifecycle::LifecyclePublisher<iii_drone_interfaces::msg::StringStamped>::SharedPtr status_pub_;

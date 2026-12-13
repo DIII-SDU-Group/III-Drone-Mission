@@ -37,6 +37,7 @@
 
 #include <iii_drone_core/utils/atomic.hpp>
 #include <iii_drone_core/utils/history.hpp>
+#include <iii_drone_core/utils/executor_thread.hpp>
 
 /*****************************************************************************/
 // III-Drone-Mission:
@@ -180,7 +181,8 @@ namespace px4 {
         // The Mission Exit monitor runs on its own executor thread so no
         // other callback of the Mission process can delay its latest sample.
         std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> mission_exit_executor_;
-        std::thread mission_exit_thread_;
+        // Joined by the destructor even before it entered spin() (N94).
+        std::unique_ptr<iii_drone::utils::ExecutorThread> mission_exit_thread_;
 
         bool checkScheduleAndActionValidity();
 
