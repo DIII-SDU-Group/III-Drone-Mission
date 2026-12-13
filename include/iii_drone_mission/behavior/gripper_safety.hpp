@@ -23,6 +23,7 @@
 /*****************************************************************************/
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -53,6 +54,12 @@ namespace gripper_safety {
     constexpr double kBoardStatusMaxAgeS = 2.5;
     /** The board's status period. */
     constexpr double kBoardPeriodS = 1.0;
+    /**
+     * How long after a failed cable landing attempt a board frame is due
+     * (1.5 board periods): past it without a frame the board counts as
+     * silent (logged; the gripper is not known to be OPEN).
+     */
+    constexpr double kFreshFrameWaitS = 1.5 * kBoardPeriodS;
     /** The charger/gripper node republishes its commanded state at least every 1 s. */
     constexpr double kCommandedMaxAgeS = 2.5;
     /** PX4 republishes its land detector at least at 1 Hz. */
@@ -204,6 +211,7 @@ namespace gripper_safety {
             }
             last_closed_ = closed;
             last_received_at_ = received_at;
+            recent_[frames_ % recent_.size()] = Frame{closed, received_at};
             ++frames_;
             if (!closed || closed_frames_ == 1) run_confirmed_ = false;
             // A run is confirmed once, at a frame.
@@ -241,6 +249,48 @@ namespace gripper_safety {
          * OPEN (it can report a false CLOSED): the gripper holds nothing.
          */
         bool OpenFrameFresh(const rclcpp::Time & now) const { return Fresh(now) && !last_closed_; }
+
+        /** When the last frame was received (none: no frame yet). */
+        std::optional<rclcpp::Time> LastReceivedAt() const { return last_received_at_; }
+
+        /** A frame was received after since. */
+        bool FrameSince(const rclcpp::Time & since) const {
+            return last_received_at_ && *last_received_at_ > since;
+        }
+
+        /**
+         * @brief The last frame is fresh, OPEN and was received after since.
+         * A frame from before since says nothing about the gripper after it:
+         * the board reports at 1 Hz, so the gripper may have latched in the
+         * up to one second after its last frame (soak-4b S018: the last
+         * OPEN frame was 0.8 s old and the gripper had latched 0.4 s before
+         * the failed attempt ended).
+         */
+        bool OpenFrameSince(const rclcpp::Time & since, const rclcpp::Time & now) const {
+            return OpenFrameFresh(now) && FrameSince(since);
+        }
+
+        /**
+         * @brief ReleaseConfirmed counting only the frames received after
+         * since (the OPEN command): at least kReleaseMinFrames consecutive
+         * OPEN frames after since, the first and the last at least
+         * kReleaseMinSpanS apart, the last one fresh. OPEN frames from before
+         * the command never confirm a release.
+         */
+        bool ReleaseConfirmedSince(const rclcpp::Time & since, const rclcpp::Time & now) const {
+            if (!Fresh(now) || last_closed_ || !FrameSince(since)) return false;
+            int count = 0;
+            std::optional<rclcpp::Time> first;
+            const std::uint64_t available = std::min<std::uint64_t>(frames_, recent_.size());
+            for (std::uint64_t back = 0; back < available; ++back) {
+                const Frame & frame = recent_[(frames_ - 1 - back) % recent_.size()];
+                if (frame.closed || !(frame.received_at > since)) break;
+                ++count;
+                first = frame.received_at;
+            }
+            return count >= kReleaseMinFrames && first &&
+                (*last_received_at_ - *first).seconds() >= kReleaseMinSpanS;
+        }
 
         int ClosedFrames() const { return closed_frames_; }
 
@@ -324,8 +374,15 @@ namespace gripper_safety {
                 ClosedSpanS() >= criteria_.RequiredSpanS();
         }
 
+        struct Frame {
+            bool closed = false;
+            rclcpp::Time received_at;
+        };
+
         LatchCriteria criteria_;
         bool process_criteria_ = false;
+        // The last frames received, oldest overwritten (ReleaseConfirmedSince).
+        std::array<Frame, 8> recent_{};
         bool last_closed_ = false;
         std::optional<rclcpp::Time> last_received_at_;
         std::optional<rclcpp::Time> closed_since_;

@@ -1395,6 +1395,31 @@ TEST(CableLandPolicy, ALatchLossAbortsTheLand)
 // A reader that remembers the loss count when it starts (Leave Cable's
 // reuse) sees every confirmed latch lost since: an OPEN frame or a silent
 // board ending a confirmed run; an OPEN before any confirmation is none.
+TEST(GripperBoardHistory, OpenAndReleaseCountOnlyFramesAfterSince)
+{
+    safety::GripperBoardHistory history{safety::LatchCriteria{}};
+    history.OnFrame(false, T(9.0));
+    history.OnFrame(false, T(10.0));
+    EXPECT_TRUE(history.OpenFrameFresh(T(10.5)));
+    EXPECT_FALSE(history.OpenFrameSince(T(10.2), T(10.5))) << "the frame predates since";
+    EXPECT_FALSE(history.FrameSince(T(10.0))) << "strictly after";
+    EXPECT_TRUE(history.ReleaseConfirmed(T(10.5)));
+    EXPECT_FALSE(history.ReleaseConfirmedSince(T(10.2), T(10.5)));
+    history.OnFrame(false, T(11.0));
+    EXPECT_TRUE(history.OpenFrameSince(T(10.2), T(11.0)));
+    EXPECT_FALSE(history.ReleaseConfirmedSince(T(10.2), T(11.0))) << "one frame after since";
+    history.OnFrame(false, T(12.0));
+    EXPECT_TRUE(history.ReleaseConfirmedSince(T(10.2), T(12.0)));
+    history.OnFrame(true, T(13.0));
+    EXPECT_FALSE(history.OpenFrameSince(T(10.2), T(13.0)));
+    EXPECT_FALSE(history.ReleaseConfirmedSince(T(10.2), T(13.0)));
+    history.OnFrame(false, T(14.0));
+    EXPECT_FALSE(history.ReleaseConfirmedSince(T(10.2), T(14.0))) << "the CLOSED frame starts the run over";
+    for (double t = 15.0; t < 26.0; t += 1.0) history.OnFrame(false, T(t));
+    EXPECT_TRUE(history.ReleaseConfirmedSince(T(10.2), T(25.0))) << "beyond the frames kept: still counted";
+    EXPECT_FALSE(history.OpenFrameSince(T(10.2), T(28.0))) << "stale";
+}
+
 TEST(GripperBoardHistory, LossesCountEveryConfirmedLatchLost)
 {
     safety::LatchCriteria criteria;
@@ -1557,14 +1582,57 @@ struct ReleaseDecisionFixture
 
 }  // namespace
 
-// The board reports OPEN: an OPEN is always real, the gripper may open at
-// once, whatever PX4 reports.
-TEST_F(TreeSafety, ReleaseDecisionOpensAtOnceOnAnOpenFrame)
+// The board reports OPEN in a frame received after the failed attempt
+// ended: an OPEN is always real, the gripper may open at once, whatever PX4
+// reports.
+TEST_F(TreeSafety, ReleaseDecisionOpensOnAnOpenFrameAfterTheAttempt)
 {
     ReleaseDecisionFixture fixture("release_decision_open_test");
-    fixture.board.Frame(100.0, false);
+    fixture.board.Frame(99.5, false);
     fixture.Px4(100.0, true, 0.0);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "the frame predates the decision";
+    fixture.board.Frame(100.4, false);
+    fixture.Px4(100.4, true, 0.0);
     EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS);
+}
+
+// Soak-4b S018 (2026-12-13), the board frames as received, relative to the
+// failed attempt (Core's abort 532.667, the decision 16 ms later): OPEN
+// frames once a second up to -0.761, the gripper latched at -0.36 (Gazebo),
+// the board's CLOSED frame at +0.239. The decision then opened the gripper
+// on the 0.8 s old OPEN frame. Now it waits; the CLOSED frame sends it the
+// CLOSED way (own-thrust hover confirmed for hold_ms), never the OPEN one.
+TEST_F(TreeSafety, ReleaseDecisionS018FrameTimingNeverOpensOnTheFrameBeforeTheAttemptEnded)
+{
+    ReleaseDecisionFixture fixture("release_decision_s018_test");
+    for (double t = 90.239; t < 100.0; t += 1.0) fixture.board.Frame(t, false);  // last at 99.239
+    fixture.Px4(100.0, false, 0.5);  // Core's failure hold: airborne, at hover thrust
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING)
+        << "the 0.76 s old OPEN frame is no evidence";
+    fixture.board.Frame(100.239, true);
+    fixture.Px4(100.3, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "CLOSED: own-thrust hover not yet held 1 s";
+    fixture.Px4(100.9, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING);
+    fixture.Px4(101.05, false, 0.5);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS) << "own-thrust hover held 1 s";
+}
+
+// The board falls silent after the failed attempt: not known OPEN. Landed on
+// the conductor (no own-thrust hover) the decision never opens and hands
+// over at the deadline.
+TEST_F(TreeSafety, ReleaseDecisionWithASilentBoardNeverOpensOnItsLastOpenFrame)
+{
+    ReleaseDecisionFixture fixture("release_decision_silent_test", 3.0);
+    fixture.board.Frame(99.9, false);
+    fixture.Px4(100.0, true, 0.2);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING);
+    fixture.Px4(101.0, true, 0.2);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "the OPEN frame is fresh but predates it";
+    fixture.Px4(102.0, true, 0.2);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "silent board: not known OPEN";
+    fixture.Px4(103.05, true, 0.2);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::FAILURE) << "hand-over, gripper not opened";
 }
 
 // The board reports CLOSED: the gripper may open once PX4 reports the
@@ -1669,6 +1737,27 @@ TEST_F(TreeSafety, CableLandingReleaseConfirmedByFreshOpenFrames)
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::SUCCESS);
 }
 
+// OPEN frames received before the OPEN command (this node's start) never
+// confirm the release: they predate the command and may predate a latch the
+// board had not reported yet (S018: OPEN frames until 0.76 s before the
+// failed attempt ended, latched 0.36 s before it).
+TEST_F(TreeSafety, CableLandingReleaseIsNotConfirmedByOpenFramesFromBeforeTheCommand)
+{
+    ReleaseConfirmedFixture fixture("cable_landing_release_before_command_test", 5.0);
+    fixture.board.Frame(98.5, false);
+    fixture.board.Frame(99.5, false);
+    fixture.board.Set(100.0);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "two OPEN frames, both before the command";
+    fixture.board.Set(100.3);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "not even held: never confirmed";
+    fixture.board.Frame(100.5, false);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "one OPEN frame after the command";
+    fixture.board.Frame(101.5, false);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "confirmed, not yet held";
+    fixture.board.Set(101.75);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::SUCCESS);
+}
+
 TEST_F(TreeSafety, CableLandingReleaseNeverConfirmedFailsAtTheConfiguredDeadline)
 {
     ReleaseConfirmedFixture fixture("cable_landing_release_never_confirmed_test", 3.0);
@@ -1725,7 +1814,9 @@ TEST_F(TreeSafety, InjectedReleaseHoverUnconfirmedFailsAtTheDeadline)
     EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::FAILURE);
 
     fixture.decision.haltNode();  // the tree resets it before the next decision
-    fixture.board.Frame(104.0, false);
+    fixture.board.Set(104.0);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "the next decision waits for a frame";
+    fixture.board.Frame(104.5, false);
     EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS) << "the next decision: the real OPEN";
 }
 
@@ -1746,6 +1837,8 @@ TEST_F(TreeSafety, InjectedReleaseOpenUnconfirmedTimesOut)
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::FAILURE);
 
     fixture.wait.haltNode();  // the tree resets it before the next wait
+    fixture.board.Set(103.5);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "the next wait starts (the OPEN command)";
     fixture.board.Frame(104.0, false);
     fixture.board.Frame(105.0, false);
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "the next wait: confirmed, not yet held";
@@ -1760,6 +1853,8 @@ TEST_F(TreeSafety, ReleaseFaultsApplyOnlyInTheirMode)
     ArmReachCableFault(FaultKind::ReleaseHoverUnconfirmed);
     FaultInjector::Instance().SetActiveMode("leave_cable");
     fixture.board.Frame(100.0, false);
+    EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::RUNNING) << "the frame predates the decision";
+    fixture.board.Frame(100.5, false);
     EXPECT_EQ(fixture.decision.executeTick(), BT::NodeStatus::SUCCESS);
     EXPECT_TRUE(FaultInjector::Instance().AnyArmed());
 }

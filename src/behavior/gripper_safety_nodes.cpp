@@ -368,19 +368,18 @@ NodeStatus CableLandingReleaseDecisionActionNode::onStart() {
             name().c_str(), timeout_s);
     }
 
+    // Only a frame received after the failed attempt ended tells what the
+    // gripper holds now: the board reports at 1 Hz, and the gripper may have
+    // latched after its last frame (soak-4b S018: the last frame, OPEN, was
+    // 0.8 s old and the gripper had latched 0.4 s before the attempt ended).
+    silent_board_logged_ = false;
+    closed_after_attempt_logged_ = false;
     const auto board = board_.history();
-    if (!injected_unconfirmed_ && board.OpenFrameFresh(start_time_)) {
-        RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
-            node_->get_logger(),
-            "CableLandingReleaseDecisionActionNode::onStart(): %s: the board reports OPEN (%s): the gripper holds "
-            "nothing; it may be opened.",
-            name().c_str(), board.Describe(start_time_).c_str());
-        return NodeStatus::SUCCESS;
-    }
     RCLCPP_INFO(  // log: once-per-goal
         node_->get_logger(),
-        "CableLandingReleaseDecisionActionNode::onStart(): %s: the board does not report OPEN (%s): waiting up to "
-        "%.1f s for PX4 to confirm the aircraft hovers on its own thrust before the gripper may open.",
+        "CableLandingReleaseDecisionActionNode::onStart(): %s: the last board frame is from before the failed "
+        "attempt ended (%s) and is no evidence: an OPEN frame received from now on lets the gripper open; "
+        "otherwise PX4 must confirm the aircraft hovers on its own thrust, within %.1f s.",
         name().c_str(), board.Describe(start_time_).c_str(), timeout_s);
     return onRunning();
 }
@@ -388,13 +387,32 @@ NodeStatus CableLandingReleaseDecisionActionNode::onStart() {
 NodeStatus CableLandingReleaseDecisionActionNode::onRunning() {
     const rclcpp::Time now = node_->get_clock()->now();
     const auto board = board_.history();
-    if (!injected_unconfirmed_ && board.OpenFrameFresh(now)) {
+    if (!injected_unconfirmed_ && board.OpenFrameSince(start_time_, now)) {
         RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
             node_->get_logger(),
-            "CableLandingReleaseDecisionActionNode::onRunning(): %s: the board now reports OPEN (%s): the gripper "
-            "may be opened.",
-            name().c_str(), board.Describe(now).c_str());
+            "CableLandingReleaseDecisionActionNode::onRunning(): %s: the board reports OPEN in a frame received "
+            "%.1f s after the failed attempt ended (%s): the gripper holds nothing; it may be opened.",
+            name().c_str(), (*board.LastReceivedAt() - start_time_).seconds(), board.Describe(now).c_str());
         return NodeStatus::SUCCESS;
+    }
+    if (board.FrameSince(start_time_)) {
+        if (!closed_after_attempt_logged_) {
+            closed_after_attempt_logged_ = true;
+            RCLCPP_INFO(  // log: edge closed_after_attempt_logged_
+                node_->get_logger(),
+                "CableLandingReleaseDecisionActionNode::onRunning(): %s: the board reports CLOSED after the failed "
+                "attempt (%s): the gripper may open only once PX4 confirms the aircraft hovers on its own thrust.",
+                name().c_str(), board.Describe(now).c_str());
+        }
+    } else if (!silent_board_logged_ &&
+               (now - start_time_).seconds() > gripper_safety::kFreshFrameWaitS) {
+        silent_board_logged_ = true;
+        RCLCPP_WARN(  // log: edge silent_board_logged_
+            node_->get_logger(),
+            "CableLandingReleaseDecisionActionNode::onRunning(): %s: no board frame within %.1f s of the failed "
+            "attempt (%s): the gripper is not known to be OPEN; it may open only once PX4 confirms the aircraft "
+            "hovers on its own thrust, otherwise the mode hands over without opening.",
+            name().c_str(), gripper_safety::kFreshFrameWaitS, board.Describe(now).c_str());
     }
 
     if (iii_drone::mission::MissionControl::Process().ExitLatched()) {
@@ -446,6 +464,8 @@ NodeStatus CableLandingReleaseDecisionActionNode::onRunning() {
 void CableLandingReleaseDecisionActionNode::onHalted() {
     confirmed_since_.reset();
     injected_unconfirmed_ = false;
+    silent_board_logged_ = false;
+    closed_after_attempt_logged_ = false;
 }
 
 /*****************************************************************************/
@@ -610,7 +630,10 @@ NodeStatus WaitGripperReleaseConfirmedActionNode::onStart() {
 NodeStatus WaitGripperReleaseConfirmedActionNode::onRunning() {
     const rclcpp::Time now = node_->get_clock()->now();
     const auto board = board_.history();
-    if (!injected_unconfirmed_ && board.ReleaseConfirmed(now)) {
+    // Only frames received after the OPEN command (this node's start) confirm
+    // the release; earlier OPEN frames predate the command (and may predate
+    // a latch the board had not reported yet).
+    if (!injected_unconfirmed_ && board.ReleaseConfirmedSince(start_time_, now)) {
         if (!confirmed_since_) confirmed_since_ = now;
         if ((now - *confirmed_since_).seconds() >= settle_s_) {
             RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
