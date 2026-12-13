@@ -82,17 +82,56 @@ TEST(ControlModeConfigCheck, S014LeaveCableWithoutOffboardIsResentUntilApplied) 
     EXPECT_EQ(check.applied()->DescribeDifference(check.expected()), "offboard 0 (registered 1)");
 
     // PX4's 2 Hz republish: still without it; at most one re-send per 0.5 s.
+    // Each cycle's control mode is judged once its cycle's status arrives.
     EXPECT_EQ(check.OnStatus(kLeaveCable, 10148164000ULL, t0 + 100ms), Action::kNone);
-    EXPECT_EQ(check.OnControlMode(px4_defaults(), 10148668000ULL, t0 + 516ms), Action::kResend);
+    EXPECT_EQ(check.OnControlMode(px4_defaults(), 10148668000ULL, t0 + 516ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 10148668000ULL, t0 + 516ms), Action::kResend);
     EXPECT_EQ(check.resends(), 2);
     EXPECT_EQ(check.OnControlMode(px4_defaults(), 10148680000ULL, t0 + 528ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 10148680000ULL, t0 + 528ms), Action::kNone);
 
     // PX4 applies the re-sent control mode (it republishes on the change).
-    EXPECT_EQ(check.OnControlMode(registered(), 10148692000ULL, t0 + 540ms), Action::kRestored);
+    EXPECT_EQ(check.OnControlMode(registered(), 10148692000ULL, t0 + 540ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 10148692000ULL, t0 + 540ms), Action::kRestored);
     EXPECT_FALSE(check.mismatch());
     EXPECT_EQ(check.resends(), 2);
     EXPECT_NEAR(check.episode_seconds(t0 + 540ms), 0.528, 1e-9);
     EXPECT_EQ(check.OnControlMode(registered(), 10149184000ULL, t0 + 1040ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 10149184000ULL, t0 + 1040ms), Action::kNone);
+}
+
+// PX4 publishes the control mode before the status in each cycle, so at a
+// switch out of the mode the next mode's flags arrive while the last status
+// still names this mode. They are judged only with their own cycle's status
+// (2026-12-13 SIM, before this rule: Land's flags reported as Reach Cable's,
+// and Leave Cable's as Cable Charging's).
+TEST(ControlModeConfigCheck, SwitchOutOfTheModeIsNotAMismatch) {
+    constexpr uint8_t kReachCable = 26;
+    ControlModeConfigCheck check;
+    check.Expect(kReachCable, registered());
+    const auto t0 = ControlModeConfigCheck::Clock::time_point{} + 1000s;
+
+    EXPECT_EQ(check.OnControlMode(registered(), 7000000ULL, t0), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kReachCable, 7000000ULL, t0), Action::kNone);
+
+    ControlModeFlags land = hold();
+    land.acceleration = false;
+    EXPECT_EQ(check.OnControlMode(land, 7012000ULL, t0 + 12ms), Action::kNone);
+    EXPECT_FALSE(check.mismatch());
+    EXPECT_EQ(check.OnStatus(kLand, 7012000ULL, t0 + 12ms), Action::kNone);
+    EXPECT_FALSE(check.mismatch());
+    EXPECT_EQ(check.resends(), 0);
+
+    // Cable Charging -> Leave Cable with Leave Cable's control mode lost:
+    // Cable Charging's check sees nothing wrong.
+    ControlModeConfigCheck charging;
+    charging.Expect(kCableCharging, registered());
+    EXPECT_EQ(charging.OnControlMode(registered(), 9000000ULL, t0), Action::kNone);
+    EXPECT_EQ(charging.OnStatus(kCableCharging, 9000000ULL, t0), Action::kNone);
+    EXPECT_EQ(charging.OnControlMode(px4_defaults(), 9012000ULL, t0 + 12ms), Action::kNone);
+    EXPECT_EQ(charging.OnStatus(kLeaveCable, 9012000ULL, t0 + 12ms), Action::kNone);
+    EXPECT_FALSE(charging.mismatch());
+    EXPECT_EQ(charging.resends(), 0);
 }
 
 // A control-mode sample from before the switch describes the previous mode
@@ -227,14 +266,18 @@ TEST_F(ControlModeConfigGuardTest, ResendsTheRegisteredControlModeAndReportsTheM
 
     applied.flag_control_offboard_enabled = true;
     applied.timestamp += 12000;
+    status.timestamp = applied.timestamp;
     guard.HandleControlMode(applied);
+    guard.HandleStatus(status);
     EXPECT_FALSE(guard.Mismatch());
 
     // The mode unregistered: nothing is judged.
     guard.Clear();
     applied.flag_control_offboard_enabled = false;
     applied.timestamp += 12000;
+    status.timestamp = applied.timestamp;
     guard.HandleControlMode(applied);
+    guard.HandleStatus(status);
     EXPECT_FALSE(guard.Mismatch());
 }
 

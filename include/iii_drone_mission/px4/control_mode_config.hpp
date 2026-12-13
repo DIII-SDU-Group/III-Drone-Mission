@@ -92,19 +92,21 @@ struct ControlModeFlags {
  * mode also depends on the flag (COM_RC_OVERRIDE).
  *
  * A vehicle_control_mode sample shows the flags PX4 applies for the
- * nav_state it runs. PX4 publishes vehicle_control_mode and vehicle_status in
- * the same commander cycle, with timestamps at most kSameCycleUs apart; a
- * sample older than the vehicle_status that switched to the mode describes
- * the previous mode and is not judged. While PX4 runs the mode with other
- * flags, the check asks for the control mode to be sent again, at most every
- * kResendPeriod; the next sample with the registered flags ends the episode.
- * Not thread-safe; the caller serializes.
+ * nav_state it runs at that moment. PX4's commander always publishes
+ * vehicle_control_mode and then vehicle_status in the same cycle, with
+ * timestamps at most kSameCycleUs apart, so a sample is judged only with the
+ * vehicle_status of its own cycle: the control mode arrives first, and at a
+ * switch to another mode it already shows that mode's flags (2026-12-13 SIM:
+ * Land's flags judged against Reach Cable before the status said Land). While
+ * PX4 runs the mode with other flags, the check asks for the control mode to
+ * be sent again, at most every kResendPeriod; the next sample with the
+ * registered flags ends the episode. Not thread-safe; the caller serializes.
  */
 class ControlModeConfigCheck {
 public:
     using Clock = std::chrono::steady_clock;
 
-    /** A control-mode sample this much older than the switch still counts (same cycle). */
+    /** A vehicle_status and a vehicle_control_mode this close (us) are of one commander cycle. */
     static constexpr uint64_t kSameCycleUs = 2000;
 
     /** The control mode is sent again at most this often while PX4 runs other flags. */
@@ -134,10 +136,8 @@ public:
 
     /** PX4's vehicle_status: the nav_state it runs, with the message's timestamp (us). */
     Action OnStatus(uint8_t nav_state, uint64_t timestamp_us, Clock::time_point now) {
-        if (!nav_state_ || *nav_state_ != nav_state) {
-            nav_state_ = nav_state;
-            nav_state_since_us_ = timestamp_us;
-        }
+        nav_state_ = nav_state;
+        nav_state_at_us_ = timestamp_us;
         return evaluate(now);
     }
 
@@ -173,7 +173,8 @@ private:
             last_resend_.reset();
             return Action::kNone;
         }
-        if (!applied_ || applied_at_us_ + kSameCycleUs < nav_state_since_us_) {
+        // Judge a sample only with the status of its own commander cycle.
+        if (!applied_ || !sameCycle(applied_at_us_, nav_state_at_us_)) {
             return Action::kNone;
         }
         if (*applied_ == expected_) {
@@ -197,6 +198,10 @@ private:
         return Action::kResend;
     }
 
+    static bool sameCycle(uint64_t a_us, uint64_t b_us) {
+        return (a_us > b_us ? a_us - b_us : b_us - a_us) <= kSameCycleUs;
+    }
+
     void resetEpisode() {
         mismatch_since_.reset();
         last_resend_.reset();
@@ -207,7 +212,7 @@ private:
     std::optional<uint8_t> mode_id_;
     ControlModeFlags expected_{};
     std::optional<uint8_t> nav_state_;
-    uint64_t nav_state_since_us_ = 0;
+    uint64_t nav_state_at_us_ = 0;
     std::optional<ControlModeFlags> applied_;
     uint64_t applied_at_us_ = 0;
     std::optional<Clock::time_point> mismatch_since_;
