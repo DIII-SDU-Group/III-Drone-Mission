@@ -135,7 +135,7 @@ namespace behavior {
      *   is no evidence: the board reports at 1 Hz and the gripper may have
      *   latched since its last frame (soak-4b S018);
      * - otherwise (CLOSED, or no frame since; a board silent for
-     *   gripper_safety::kFreshFrameWaitS is logged): SUCCESS once PX4 confirms the
+     *   cable_landing_board_fresh_frame_wait_s is logged): SUCCESS once PX4 confirms the
      *   aircraft hovers on its own thrust (armed; not landed, maybe landed,
      *   in ground contact or free fall; commanding at least
      *   hover_thrust_fraction x the hover thrust), held without a break for
@@ -162,6 +162,8 @@ namespace behavior {
         void onHalted() override;
 
         static constexpr const char * kTimeoutParameter = "/behavior/cable_landing_release_confirm_timeout_s";
+        /** After it without a frame since the failed attempt the board counts as silent (read at use). */
+        static constexpr const char * kFreshFrameWaitParameter = "/control/maneuver_controller/cable_landing_board_fresh_frame_wait_s";
 
     private:
         rclcpp::Node::SharedPtr node_;

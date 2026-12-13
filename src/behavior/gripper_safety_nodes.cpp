@@ -404,15 +404,16 @@ NodeStatus CableLandingReleaseDecisionActionNode::onRunning() {
                 "attempt (%s): the gripper may open only once PX4 confirms the aircraft hovers on its own thrust.",
                 name().c_str(), board.Describe(now).c_str());
         }
-    } else if (!silent_board_logged_ &&
-               (now - start_time_).seconds() > gripper_safety::kFreshFrameWaitS) {
+    } else if (const double wait_s = configuration_->GetParameter(kFreshFrameWaitParameter).as_double();
+               !silent_board_logged_ && (now - start_time_).seconds() > wait_s) {
+        // The wait is read at use (every tick).
         silent_board_logged_ = true;
         RCLCPP_WARN(  // log: edge silent_board_logged_
             node_->get_logger(),
             "CableLandingReleaseDecisionActionNode::onRunning(): %s: no board frame within %.1f s of the failed "
             "attempt (%s): the gripper is not known to be OPEN; it may open only once PX4 confirms the aircraft "
             "hovers on its own thrust, otherwise the mode hands over without opening.",
-            name().c_str(), gripper_safety::kFreshFrameWaitS, board.Describe(now).c_str());
+            name().c_str(), wait_s, board.Describe(now).c_str());
     }
 
     if (iii_drone::mission::MissionControl::Process().ExitLatched()) {
