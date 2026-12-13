@@ -772,8 +772,14 @@ void CycleUnderLoad(rclcpp_lifecycle::LifecycleNode & node) {
         ASSERT_EQ(finished.wait_for(240s), std::future_status::ready) << node.get_name() << ": a transition hung";
         cycles.join();
     }
-    std::this_thread::sleep_for(200ms);
-    EXPECT_EQ(ThreadCount(), baseline) << node.get_name();
+    // A thread just joined can still be listed while the kernel finishes
+    // its exit: wait up to 3 s for the count to settle.
+    size_t count = ThreadCount();
+    for (int i = 0; i < 150 && count > baseline; ++i) {
+        std::this_thread::sleep_for(20ms);
+        count = ThreadCount();
+    }
+    EXPECT_EQ(count, baseline) << node.get_name();
 }
 
 TEST_F(OverviewProviderNodeTest, PowerlineActivateDeactivateCyclesLeaveNoThreadUnderLoad) {
