@@ -98,10 +98,15 @@ struct ControlModeFlags {
  * timestamps at most kSameCycleUs apart, so a sample is judged only with the
  * vehicle_status of its own cycle: the control mode arrives first, and at a
  * switch to another mode it already shows that mode's flags (2026-12-13 SIM:
- * Land's flags judged against Reach Cable before the status said Land). While
- * PX4 runs the mode with other flags, the check asks for the control mode to
- * be sent again, at most every kResendPeriod; the next sample with the
- * registered flags ends the episode. Not thread-safe; the caller serializes.
+ * Land's flags judged against Reach Cable before the status said Land). The
+ * cycle that switches to the mode is not judged either: PX4 may publish the
+ * previous mode's flags in it before the mode's own (2026-12-13 W7 n89-a:
+ * Hold's flags, then Custom Operation's, both stamped with the switch), so
+ * the first cycle judged is the next one (at most 0.5 s later: PX4
+ * republishes both at 2 Hz). While PX4 runs the mode with other flags, the
+ * check asks for the control mode to be sent again, at most every
+ * kResendPeriod; the next sample with the registered flags ends the episode.
+ * Not thread-safe; the caller serializes.
  */
 class ControlModeConfigCheck {
 public:
@@ -137,6 +142,9 @@ public:
 
     /** PX4's vehicle_status: the nav_state it runs, with the message's timestamp (us). */
     Action OnStatus(uint8_t nav_state, uint64_t timestamp_us, Clock::time_point now) {
+        if (!nav_state_ || *nav_state_ != nav_state) {
+            nav_state_since_us_ = timestamp_us;
+        }
         nav_state_ = nav_state;
         nav_state_at_us_ = timestamp_us;
         return evaluate(now);
@@ -174,8 +182,10 @@ private:
             last_resend_.reset();
             return Action::kNone;
         }
-        // Judge a sample only with the status of its own commander cycle.
-        if (!applied_ || !sameCycle(applied_at_us_, nav_state_at_us_)) {
+        // Judge a sample only with the status of its own commander cycle,
+        // and not in the cycle that switched to the mode.
+        if (!applied_ || !sameCycle(applied_at_us_, nav_state_at_us_) ||
+            sameCycle(applied_at_us_, nav_state_since_us_)) {
             return Action::kNone;
         }
         if (*applied_ == expected_) {
@@ -213,6 +223,7 @@ private:
     std::optional<uint8_t> mode_id_;
     ControlModeFlags expected_{};
     std::optional<uint8_t> nav_state_;
+    uint64_t nav_state_since_us_ = 0;
     uint64_t nav_state_at_us_ = 0;
     std::optional<ControlModeFlags> applied_;
     uint64_t applied_at_us_ = 0;

@@ -60,10 +60,11 @@ constexpr uint8_t kLand = 18;
 // Soak-5 S014 (int3, flight 2026-12-13_05-15-48Z), replayed from its bag:
 // Leave Cable (nav_state 25) registered at activation 6, but PX4 never applied
 // its config_control_setpoints. Cable Charging (24) ran with the offboard flag;
-// at the switch to 25, PX4 published vehicle_control_mode and vehicle_status
-// in the same commander cycle (timestamp 10148164000 us) with offboard 0. The
-// check sends the control mode again at once and every 0.5 s while it lasts,
-// and reports the restore when PX4 applies it.
+// at the switch to 25 (timestamp 10148164000 us) and in every cycle after it,
+// PX4 published Leave Cable's flags without offboard. The switch cycle is not
+// judged; the next cycle (PX4's 2 Hz republish, 0.5 s later) is: the check
+// sends the control mode again, every 0.5 s while it lasts, and reports the
+// restore when PX4 applies it. Leave Cable armed 2.3 s after the switch.
 TEST(ControlModeConfigCheck, S014LeaveCableWithoutOffboardIsResentUntilApplied) {
     ControlModeConfigCheck check;
     check.Expect(kLeaveCable, registered());
@@ -74,30 +75,57 @@ TEST(ControlModeConfigCheck, S014LeaveCableWithoutOffboardIsResentUntilApplied) 
     EXPECT_EQ(check.OnStatus(kCableCharging, 10148152000ULL, t0), Action::kNone);
     EXPECT_FALSE(check.mismatch());
 
-    // Same cycle: PX4 publishes the control mode before the status.
+    // The switch cycle: PX4 publishes the control mode before the status.
     EXPECT_EQ(check.OnControlMode(px4_defaults(), 10148164000ULL, t0 + 12ms), Action::kNone);
-    EXPECT_EQ(check.OnStatus(kLeaveCable, 10148164000ULL, t0 + 12ms), Action::kResend);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 10148164000ULL, t0 + 12ms), Action::kNone);
+    EXPECT_FALSE(check.mismatch());
+
+    // PX4's 2 Hz republish: still without it. Each cycle's control mode is
+    // judged once its cycle's status arrives; one re-send per 0.5 s.
+    EXPECT_EQ(check.OnControlMode(px4_defaults(), 10148668000ULL, t0 + 516ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 10148668000ULL, t0 + 516ms), Action::kResend);
     EXPECT_TRUE(check.mismatch());
     EXPECT_EQ(check.resends(), 1);
     EXPECT_EQ(check.applied()->DescribeDifference(check.expected()), "offboard 0 (registered 1)");
-
-    // PX4's 2 Hz republish: still without it; at most one re-send per 0.5 s.
-    // Each cycle's control mode is judged once its cycle's status arrives.
-    EXPECT_EQ(check.OnStatus(kLeaveCable, 10148164000ULL, t0 + 100ms), Action::kNone);
-    EXPECT_EQ(check.OnControlMode(px4_defaults(), 10148668000ULL, t0 + 516ms), Action::kNone);
-    EXPECT_EQ(check.OnStatus(kLeaveCable, 10148668000ULL, t0 + 516ms), Action::kResend);
-    EXPECT_EQ(check.resends(), 2);
     EXPECT_EQ(check.OnControlMode(px4_defaults(), 10148680000ULL, t0 + 528ms), Action::kNone);
     EXPECT_EQ(check.OnStatus(kLeaveCable, 10148680000ULL, t0 + 528ms), Action::kNone);
+    EXPECT_EQ(check.OnControlMode(px4_defaults(), 10149184000ULL, t0 + 1032ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 10149184000ULL, t0 + 1032ms), Action::kResend);
+    EXPECT_EQ(check.resends(), 2);
 
     // PX4 applies the re-sent control mode (it republishes on the change).
-    EXPECT_EQ(check.OnControlMode(registered(), 10148692000ULL, t0 + 540ms), Action::kNone);
-    EXPECT_EQ(check.OnStatus(kLeaveCable, 10148692000ULL, t0 + 540ms), Action::kRestored);
+    EXPECT_EQ(check.OnControlMode(registered(), 10149196000ULL, t0 + 1044ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 10149196000ULL, t0 + 1044ms), Action::kRestored);
     EXPECT_FALSE(check.mismatch());
     EXPECT_EQ(check.resends(), 2);
-    EXPECT_NEAR(check.episode_seconds(t0 + 540ms), 0.528, 1e-9);
-    EXPECT_EQ(check.OnControlMode(registered(), 10149184000ULL, t0 + 1040ms), Action::kNone);
-    EXPECT_EQ(check.OnStatus(kLeaveCable, 10149184000ULL, t0 + 1040ms), Action::kNone);
+    EXPECT_NEAR(check.episode_seconds(t0 + 1044ms), 0.528, 1e-9);
+    EXPECT_EQ(check.OnControlMode(registered(), 10149688000ULL, t0 + 1540ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 10149688000ULL, t0 + 1540ms), Action::kNone);
+}
+
+// W7 n89-a (2026-12-13, env1, flight 07-27-21Z), replayed from its bag: at
+// the switch from Hold to Custom Operation (28), PX4 published two
+// vehicle_control_mode samples stamped with the switch, Hold's flags first
+// (offboard 0, acceleration 0) and then the mode's. The switch cycle is not
+// judged, so this is no mismatch.
+TEST(ControlModeConfigCheck, W7TransientPreviousFlagsInTheSwitchCycleAreNotAMismatch) {
+    constexpr uint8_t kCustomOperation = 28;
+    ControlModeConfigCheck check;
+    check.Expect(kCustomOperation, registered());
+    const auto t0 = ControlModeConfigCheck::Clock::time_point{} + 1000s;
+    ControlModeFlags hold_flags = hold();
+    hold_flags.acceleration = false;
+
+    EXPECT_EQ(check.OnControlMode(hold_flags, 51428000ULL, t0), Action::kNone);
+    EXPECT_EQ(check.OnStatus(4, 51428000ULL, t0), Action::kNone);
+    EXPECT_EQ(check.OnControlMode(hold_flags, 51608000ULL, t0 + 181ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kCustomOperation, 51608000ULL, t0 + 181ms), Action::kNone);
+    EXPECT_EQ(check.OnControlMode(registered(), 51608000ULL, t0 + 181ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kCustomOperation, 51608000ULL, t0 + 182ms), Action::kNone);
+    EXPECT_EQ(check.OnControlMode(registered(), 51620000ULL, t0 + 192ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kCustomOperation, 51620000ULL, t0 + 192ms), Action::kNone);
+    EXPECT_FALSE(check.mismatch());
+    EXPECT_EQ(check.resends(), 0);
 }
 
 // PX4 publishes the control mode before the status in each cycle, so at a
@@ -162,16 +190,22 @@ TEST(ControlModeConfigCheck, LeavingTheModeEndsTheEpisode) {
     const auto t0 = ControlModeConfigCheck::Clock::time_point{} + 1000s;
 
     EXPECT_EQ(check.OnStatus(kLeaveCable, 1000ULL, t0), Action::kNone);
-    EXPECT_EQ(check.OnControlMode(px4_defaults(), 1000ULL, t0), Action::kResend);
+    EXPECT_EQ(check.OnControlMode(px4_defaults(), 1000ULL, t0), Action::kNone);  // the switch cycle
+    EXPECT_EQ(check.OnControlMode(px4_defaults(), 500000ULL, t0 + 500ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 500000ULL, t0 + 500ms), Action::kResend);
     EXPECT_TRUE(check.mismatch());
 
     EXPECT_EQ(check.OnStatus(kLand, 2000000ULL, t0 + 2s), Action::kNone);
     EXPECT_FALSE(check.mismatch());
     // Land's own flags are not judged.
     EXPECT_EQ(check.OnControlMode(hold(), 2000000ULL, t0 + 2s), Action::kNone);
+    EXPECT_EQ(check.OnControlMode(hold(), 2500000ULL, t0 + 2500ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLand, 2500000ULL, t0 + 2500ms), Action::kNone);
 
     EXPECT_EQ(check.OnStatus(kLeaveCable, 3000000ULL, t0 + 3s), Action::kNone);
-    EXPECT_EQ(check.OnControlMode(px4_defaults(), 3000000ULL, t0 + 3s), Action::kResend);
+    EXPECT_EQ(check.OnControlMode(px4_defaults(), 3000000ULL, t0 + 3s), Action::kNone);
+    EXPECT_EQ(check.OnControlMode(px4_defaults(), 3500000ULL, t0 + 3500ms), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 3500000ULL, t0 + 3500ms), Action::kResend);
     EXPECT_EQ(check.resends(), 1);
 }
 
@@ -183,10 +217,12 @@ TEST(ControlModeConfigCheck, NothingIsJudgedWithoutARegistration) {
     EXPECT_EQ(check.OnControlMode(px4_defaults(), 1000ULL, t0), Action::kNone);
 
     check.Expect(kLeaveCable, registered());
-    EXPECT_EQ(check.OnControlMode(px4_defaults(), 2000ULL, t0 + 1s), Action::kResend);
+    EXPECT_EQ(check.OnControlMode(px4_defaults(), 600000ULL, t0 + 1s), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 600000ULL, t0 + 1s), Action::kResend);
     check.Clear();
     EXPECT_FALSE(check.mismatch());
-    EXPECT_EQ(check.OnControlMode(px4_defaults(), 3000ULL, t0 + 2s), Action::kNone);
+    EXPECT_EQ(check.OnControlMode(px4_defaults(), 1100000ULL, t0 + 2s), Action::kNone);
+    EXPECT_EQ(check.OnStatus(kLeaveCable, 1100000ULL, t0 + 2s), Action::kNone);
 }
 
 TEST(ControlModeFlags, DescribesEveryDifferingFlag) {
@@ -244,8 +280,14 @@ TEST_F(ControlModeConfigGuardTest, ResendsTheRegisteredControlModeAndReportsTheM
     applied.flag_control_allocation_enabled = true;
     applied.flag_control_offboard_enabled = false;
 
-    guard.HandleStatus(status);
+    // The switch cycle is not judged; the next one (PX4's 2 Hz republish) is.
     guard.HandleControlMode(applied);
+    guard.HandleStatus(status);
+    EXPECT_FALSE(guard.Mismatch());
+    applied.timestamp += 504000;
+    status.timestamp = applied.timestamp;
+    guard.HandleControlMode(applied);
+    guard.HandleStatus(status);
 
     std::string description;
     ASSERT_TRUE(guard.Mismatch(&description));
