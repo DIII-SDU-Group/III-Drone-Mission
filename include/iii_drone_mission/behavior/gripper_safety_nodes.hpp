@@ -129,9 +129,13 @@ namespace behavior {
      * @brief The release decision after a failed CableLanding (spec
      * 2026-12-11, G1), while Core holds the aircraft in position on its own
      * thrust:
-     * - the board reports OPEN in a fresh frame (an OPEN is always real, so
-     *   the gripper holds nothing): SUCCESS at once, the gripper may open;
-     * - otherwise (CLOSED, or no fresh frame): SUCCESS once PX4 confirms the
+     * - the board reports OPEN in a frame received after the failed attempt
+     *   ended (this node's start; an OPEN is always real, so the gripper
+     *   holds nothing): SUCCESS, the gripper may open. A frame from before
+     *   is no evidence: the board reports at 1 Hz and the gripper may have
+     *   latched since its last frame (soak-4b S018);
+     * - otherwise (CLOSED, or no frame since; a board silent for
+     *   gripper_safety::kFreshFrameWaitS is logged): SUCCESS once PX4 confirms the
      *   aircraft hovers on its own thrust (armed; not landed, maybe landed,
      *   in ground contact or free fall; commanding at least
      *   hover_thrust_fraction x the hover thrust), held without a break for
@@ -139,7 +143,7 @@ namespace behavior {
      *   (read at each tick). FAILURE when that deadline elapses (or a Mission
      *   Exit is latched): the gripper is not opened, no further attempt is
      *   made, and the mode hands over in Hold where the aircraft is.
-     * A fresh OPEN frame during the wait decides at once. Times run on the
+     * An OPEN frame received during the wait decides at once. Times run on the
      * node's clock (simulation time in SIM).
      */
     class CableLandingReleaseDecisionActionNode : public BT::StatefulActionNode {
@@ -172,6 +176,8 @@ namespace behavior {
         // Fault injection (release_hover_unconfirmed, fault-* missions only):
         // this decision sees no OPEN and no own-thrust hover until its deadline.
         bool injected_unconfirmed_ = false;
+        bool silent_board_logged_ = false;
+        bool closed_after_attempt_logged_ = false;
     };
 
     /**
@@ -214,8 +220,9 @@ namespace behavior {
     /**
      * @brief After the gripper's OPEN command on the cable, before
      * CableTakeoff: waits until the board confirms the release as Core does
-     * before it accepts a take-off (GripperBoardHistory::ReleaseConfirmed:
-     * fresh OPEN frames over a board period), held for settle_ms so Core has
+     * before it accepts a take-off (GripperBoardHistory::ReleaseConfirmedSince:
+     * fresh OPEN frames over a board period, all received after this node
+     * started, i.e. after the OPEN command), held for settle_ms so Core has
      * the same frames. RUNNING meanwhile; FAILURE after timeout_ms (logged
      * once with the board's state). Times are the node's clock (simulation
      * time in SIM). The take-off is then requested once, never against an
