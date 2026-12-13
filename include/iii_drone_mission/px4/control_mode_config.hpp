@@ -88,8 +88,9 @@ struct ControlModeFlags {
  * as a take-off request only with the offboard flag, so a mode that arms on
  * the ground or on the cable never gets thrust: PX4 stays in its take-off
  * state machine's ready-for-takeoff state at zero thrust (soak-5 S014,
- * 2026-12-13: Leave Cable's push on the cable). PX4's stick override of a
- * mode also depends on the flag (COM_RC_OVERRIDE).
+ * 2026-12-13: Leave Cable's push on the cable). (PX4's own stick override
+ * would also need it with COM_RC_OVERRIDE's offboard bit, which no III
+ * baseline sets; III's stick takeover does not use it.)
  *
  * A vehicle_control_mode sample shows the flags PX4 applies for the
  * nav_state it runs at that moment. PX4's commander always publishes
