@@ -19,6 +19,12 @@ class OperationResult:
     success: bool
     message: str = ""
     feedback_count: int = 0
+    # The stable reason code of a failure (ManeuverReasonCode, the result's
+    # error_code; empty on success or from a head without codes). Decide on it,
+    # never on `message`'s wording.
+    reason_code: str = ""
+    # Core refused the underlying goal at admission.
+    goal_refused: bool = False
 
 
 class OperationsClient:
@@ -87,7 +93,15 @@ class OperationsClient:
         self._active_goal = None
         success = wrapped_result.status == GoalStatus.STATUS_SUCCEEDED and bool(getattr(result, "success", True))
         message = "" if success else str(getattr(result, "error", ""))
-        return OperationResult(True, bool(success), message=message, feedback_count=feedback_count)
+        reason_code = "" if success else str(getattr(result, "error_code", "") or "")
+        return OperationResult(
+            True,
+            bool(success),
+            message=message,
+            feedback_count=feedback_count,
+            reason_code=reason_code,
+            goal_refused=bool(getattr(result, "goal_refused", False)) and not success,
+        )
 
     def fly_to_position(
         self,

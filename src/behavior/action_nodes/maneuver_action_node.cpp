@@ -17,6 +17,8 @@
 #include <iii_drone_mission/mission/fault_injector.hpp>
 
 #include <atomic>
+#include <tuple>
+#include <utility>
 #include <iomanip>
 #include <type_traits>
 #include <sstream>
@@ -90,6 +92,29 @@ template <typename ResultT>
 struct has_reason_field<ResultT, std::void_t<decltype(std::declval<ResultT>().reason)>>
     : std::true_type {};
 
+template <typename ResultT, typename = void>
+struct has_reason_code_field : std::false_type {};
+
+template <typename ResultT>
+struct has_reason_code_field<ResultT, std::void_t<decltype(std::declval<ResultT>().reason_code)>>
+    : std::true_type {};
+
+// The result's stable reason code and message (empty when it has none).
+template <typename ResultT>
+std::pair<std::string, std::string> resultReasonOf(const std::shared_ptr<ResultT> & result) {
+    std::pair<std::string, std::string> out;
+    if (!result) {
+        return out;
+    }
+    if constexpr (has_reason_code_field<ResultT>::value) {
+        out.first = result->reason_code;
+    }
+    if constexpr (has_reason_field<ResultT>::value) {
+        out.second = result->reason;
+    }
+    return out;
+}
+
 template <typename ResultT>
 void appendResultFields(
     iii_drone::diagnostics::HilTrace::Event & event,
@@ -103,6 +128,9 @@ void appendResultFields(
     }
     if constexpr (has_reason_field<ResultT>::value) {
         event.text("result_reason", result->reason);
+    }
+    if constexpr (has_reason_code_field<ResultT>::value) {
+        event.text("result_reason_code", result->reason_code);
     }
 }
 
@@ -445,10 +473,14 @@ BT::NodeStatus ManeuverActionNode<ActionT>::onResultReceived(const typename RosA
 
         ManeuverActionNode<ActionT>::setOutput("terminal_state", actionResultCodeToString(wr.code));
 
+        const auto [reason_code, reason] = resultReasonOf(wr.result);
         RCLCPP_INFO(
             node_ptr_->get_logger(),
-            "ManeuverActionNode::onResultReceived(): %s: Maneuver action failed",
-            name_.c_str()
+            "ManeuverActionNode::onResultReceived(): %s: Maneuver action failed [reason_code=%s]%s%s",
+            name_.c_str(),
+            reason_code.empty() ? "none" : reason_code.c_str(),
+            reason.empty() ? "" : ": ",
+            reason.c_str()
         );
 
         safeSetManeuverNotRunning("failed result cleanup");
@@ -472,9 +504,13 @@ BT::NodeStatus ManeuverActionNode<ActionT>::onFailure(
         event.text("goal_id", goalUuidToString(result->goal_id));
         event.text("result_code", actionResultCodeToString(result->code));
         appendResultFields(event, result->result);
+        std::tie(failure_reason_code_, failure_reason_) = resultReasonOf(result->result);
     }
     event.commit();
-    return onFailure(error);
+    const BT::NodeStatus status = onFailure(error);
+    failure_reason_code_.clear();
+    failure_reason_.clear();
+    return status;
 }
 
 template <typename ActionT>
@@ -499,9 +535,10 @@ BT::NodeStatus ManeuverActionNode<ActionT>::onFailure(BT::ActionNodeErrorCode er
         // Core ended the goal on purpose. Server faults stay loud below.
         RCLCPP_INFO(
             node_ptr_->get_logger(),
-            "ManeuverActionNode::onFailure(): %s: Maneuver ended by Mission Exit (%s)",
+            "ManeuverActionNode::onFailure(): %s: Maneuver ended by Mission Exit (%s) [reason_code=%s]",
             name_.c_str(),
-            actionNodeErrorCodeToString(error).c_str()
+            actionNodeErrorCodeToString(error).c_str(),
+            failure_reason_code_.empty() ? "none" : failure_reason_code_.c_str()
         );
         return NodeStatus::FAILURE;
     }
@@ -510,15 +547,19 @@ BT::NodeStatus ManeuverActionNode<ActionT>::onFailure(BT::ActionNodeErrorCode er
         case ActionNodeErrorCode::ACTION_ABORTED:
             RCLCPP_WARN(
                 node_ptr_->get_logger(), 
-                "ManeuverActionNode::onFailure(): %s: Maneuver action aborted",
-                name_.c_str()
+                "ManeuverActionNode::onFailure(): %s: Maneuver action aborted [reason_code=%s]%s%s",
+                name_.c_str(),
+                failure_reason_code_.empty() ? "none" : failure_reason_code_.c_str(),
+                failure_reason_.empty() ? "" : ": ",
+                failure_reason_.c_str()
             );
             break;
         case ActionNodeErrorCode::ACTION_CANCELLED:
             RCLCPP_WARN(
                 node_ptr_->get_logger(),
-                "ManeuverActionNode::onFailure(): %s: Maneuver action cancelled",
-                name_.c_str()
+                "ManeuverActionNode::onFailure(): %s: Maneuver action cancelled [reason_code=%s]",
+                name_.c_str(),
+                failure_reason_code_.empty() ? "none" : failure_reason_code_.c_str()
             );
             break;
         case ActionNodeErrorCode::GOAL_REJECTED_BY_SERVER:

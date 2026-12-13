@@ -47,6 +47,8 @@
 #include <iii_drone_interfaces/srv/register_offboard_mode.hpp>
 #include <iii_drone_mission/mission/profile_restrictions.hpp>
 #include <iii_drone_mission/operations/operation_args.hpp>
+#include <iii_drone_mission/operations/operation_failure.hpp>
+#include <iii_drone_interfaces/msg/maneuver_reason_code.hpp>
 #include <iii_drone_mission/behavior/gripper_safety.hpp>
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
 #include <iii_drone_mission/px4/setpoints/trajectory_setpoint.hpp>
@@ -105,6 +107,18 @@ std::optional<iii_drone::control::Reference> resultReference(const std::shared_p
         return iii_drone::adapters::ReferenceAdapter(result->target_reference).reference().CopyWithNans();
     }
     return std::nullopt;
+}
+
+// The maneuver result's stable code and message (empty for a head without them).
+template <typename ResultT>
+std::pair<std::string, std::string> resultReason(const std::shared_ptr<ResultT> & result) {
+    if (!result) {
+        return {};
+    }
+    if constexpr (requires { result->reason_code; result->reason; }) {
+        return {result->reason_code, result->reason};
+    }
+    return {};
 }
 
 template <typename ResultT>
@@ -206,7 +220,8 @@ public:
             rclcpp::QoS(rclcpp::KeepLast(10)).reliable(),
             [this](const iii_drone_interfaces::msg::ManeuverGoalRejection::SharedPtr msg) {
                 std::lock_guard<std::mutex> lock(goal_rejection_mutex_);
-                recent_goal_rejections_.emplace_back(msg->request_identity, msg->reason);
+                recent_goal_rejections_.emplace_back(msg->request_identity,
+                    iii_drone::mission::PublishedManeuverRejection{msg->reason, msg->reason_code, msg->admission});
                 while (recent_goal_rejections_.size() > kRecentGoalRejections) {
                     recent_goal_rejections_.pop_front();
                 }
@@ -284,7 +299,8 @@ public:
         manual_position_control_triggered_.store(false);
         stick_takeover_detector_.Rebaseline();
         runShutdownStep("retire stale operation", [this]() {
-            abortCurrentOperation("CustomOperation mode activated while a prior operation was still owned");
+            abortCurrentOperation("CustomOperation mode activated while a prior operation was still owned",
+                iii_drone_interfaces::msg::ManeuverReasonCode::MANEUVER_BUSY);
         });
         // A new activation starts fresh: hover at the measured state (never a
         // degraded or stopped hold of an earlier activation) and have Core
@@ -311,7 +327,7 @@ public:
             active_.store(false);
         }
         runShutdownStep("retire active operation", [this]() {
-            abortCurrentOperation("CustomOperation mode deactivated");
+            abortCurrentOperation("CustomOperation mode deactivated", iii_drone_interfaces::msg::ManeuverReasonCode::NOT_IN_CONTROL);
         });
         // Another mode (or PX4) flies now: release what this consumer still
         // owns in Core, the terminal hold of its last move included, as the
@@ -433,7 +449,7 @@ private:
     static constexpr int kGoalRejectionReasonWaitMs = 300;
     rclcpp::Subscription<iii_drone_interfaces::msg::ManeuverGoalRejection>::SharedPtr goal_rejection_sub_;
     std::mutex goal_rejection_mutex_;
-    std::deque<std::pair<std::string, std::string>> recent_goal_rejections_;
+    std::deque<std::pair<std::string, iii_drone::mission::PublishedManeuverRejection>> recent_goal_rejections_;
     std::set<rclcpp::TimerBase::SharedPtr> pending_rejection_timers_;
     rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr vehicle_command_pub_;
     rclcpp::CallbackGroup::SharedPtr get_reference_callback_group_;
@@ -681,7 +697,7 @@ private:
             "CustomOperationMode::manualControlSetpointCallback(): Position control triggered by manual input; requesting POSCTL and cancelling active custom operation."
         );
 
-        const bool retired = abortCurrentOperation("manual position control triggered");
+        const bool retired = abortCurrentOperation("manual position control triggered", iii_drone_interfaces::msg::ManeuverReasonCode::NOT_IN_CONTROL);
         if (!retired) {
             maneuver_reference_client_->SetReferenceModeHover(true);
         }
@@ -839,7 +855,8 @@ private:
             }
         }
         if (cancel_late_acceptance) {
-            finishOperationGoalAsCancelledOrAborted(goal_handle, "operation retired before acceptance");
+            finishOperationGoalAsCancelledOrAborted(goal_handle, "operation retired before acceptance",
+                iii_drone_interfaces::msg::ManeuverReasonCode::MANEUVER_BUSY);
             return;
         }
 
@@ -899,7 +916,8 @@ private:
             } else if (operation == "cable_landing") {
                 const std::string gripper_refusal = cableLandingGripperRefusal();
                 if (!gripper_refusal.empty()) {
-                    abortOperation(context, "cable_landing refused: " + gripper_refusal, AbortSeverity::Refusal);
+                    abortOperation(context, "cable_landing refused: " + gripper_refusal, AbortSeverity::Refusal,
+                        iii_drone_interfaces::msg::ManeuverReasonCode::GRIPPER_NOT_READY);
                     return;
                 }
                 dispatchTyped<iii_drone_interfaces::action::CableLanding>(
@@ -915,7 +933,8 @@ private:
                 );
             }
         } catch (const std::exception & error) {
-            abortOperation(context, error.what());
+            // The operation's arguments could not be turned into a goal.
+            abortOperation(context, error.what(), AbortSeverity::Failure, iii_drone_interfaces::msg::ManeuverReasonCode::INVALID_PARAMETERS);
         }
     }
 
@@ -937,11 +956,13 @@ private:
             return;
         }
         if (!ensureRegisteredAsOffboardMode()) {
-            abortOperation(context, "failed to register CustomOperation as maneuver-controller offboard mode before dispatching: " + operation_name);
+            abortOperation(context, "failed to register CustomOperation as maneuver-controller offboard mode before dispatching: " + operation_name,
+                AbortSeverity::Failure, iii_drone_interfaces::msg::ManeuverReasonCode::NOT_IN_CONTROL);
             return;
         }
         if (!client->wait_for_action_server(std::chrono::seconds(2))) {
-            abortOperation(context, "underlying maneuver action unavailable: " + operation_name);
+            abortOperation(context, "underlying maneuver action unavailable: " + operation_name,
+                AbortSeverity::Failure, iii_drone_interfaces::msg::ManeuverReasonCode::SERVER_UNAVAILABLE);
             return;
         }
         auto stamped_goal = forwarded_goal;
@@ -1006,7 +1027,8 @@ private:
                 }
                 if (!confirmed) {
                     cancelForwardedHandle<ActionT>(client, forwarded_goal_handle, operation_name);
-                    abortOperation(context, "failed to confirm ManeuverReferenceClient handoff for: " + operation_name);
+                    abortOperation(context, "failed to confirm ManeuverReferenceClient handoff for: " + operation_name,
+                        AbortSeverity::Failure, iii_drone_interfaces::msg::ManeuverReasonCode::REFERENCE_OWNERSHIP_LOST);
                     return;
                 }
                 if (cancel_now) {
@@ -1027,6 +1049,7 @@ private:
 
         bool sent = false;
         std::string dispatch_error;
+        std::string dispatch_error_code = iii_drone_interfaces::msg::ManeuverReasonCode::MANEUVER_FAILED;
         try {
             // Begin and async_send_goal form one short ownership transaction.
             // No wait occurs while operation_mutex_ is held. A terminal
@@ -1044,6 +1067,7 @@ private:
             stamped_goal.request_identity = context->request_identity;
             if (!maneuver_reference_client_->BeginManeuverGoalHandoff(context->request_identity)) {
                 dispatch_error = "failed to authorize maneuver reference handoff before dispatching: " + operation_name;
+                dispatch_error_code = iii_drone_interfaces::msg::ManeuverReasonCode::REFERENCE_OWNERSHIP_LOST;
             } else {
                 context->handoff_begun = true;
 #ifdef III_DRONE_CUSTOM_OPERATION_TESTING
@@ -1062,7 +1086,9 @@ private:
                 context,
                 dispatch_error.empty()
                     ? "operation retired before underlying maneuver dispatch: " + operation_name
-                    : dispatch_error
+                    : dispatch_error,
+                AbortSeverity::Failure,
+                dispatch_error_code
             );
         }
     }
@@ -1087,7 +1113,8 @@ private:
         const ForwardedOperationContextPtr & context,
         const std::string & operation_name
     ) {
-        abortOperation(context, "timed out waiting for underlying maneuver goal response: " + operation_name);
+        abortOperation(context, "timed out waiting for underlying maneuver goal response: " + operation_name,
+            AbortSeverity::Failure, iii_drone_interfaces::msg::ManeuverReasonCode::SERVER_UNAVAILABLE);
     }
 
     bool publishOperationFeedback(
@@ -1157,10 +1184,22 @@ private:
         result->operation = operation_name;
         result->success = succeeded && !cancelled && reference_retired;
         result->result_json = resultJson(wrapped_result.result);
-        result->error = result->success ? "" :
-            (cancelled ? "operation cancelled" :
-            (succeeded && !reference_retired ? "maneuver reference ownership was lost" :
-                failedManeuverMessage(claim->request_identity)));
+        if (result->success) {
+            result->error = "";
+            result->error_code = "";
+        } else if (cancelled) {
+            result->error = "operation cancelled";
+            result->error_code = iii_drone_interfaces::msg::ManeuverReasonCode::CANCELLED;
+        } else if (succeeded && !reference_retired) {
+            result->error = "maneuver reference ownership was lost";
+            result->error_code = iii_drone_interfaces::msg::ManeuverReasonCode::REFERENCE_OWNERSHIP_LOST;
+        } else {
+            const auto [code, reason] = resultReason(wrapped_result.result);
+            const auto failure = iii_drone::mission::FailedManeuver(
+                code, reason, goalRejection(claim->request_identity));
+            result->error = failure.message;
+            result->error_code = failure.code;
+        }
         auto complete = [this, claim = *claim, result, cancelled]() {
             if (claim.operation_goal) {
                 if (cancelled) {
@@ -1340,11 +1379,11 @@ private:
             RCLCPP_INFO(node_.get_logger(), "Custom operation '%s' succeeded after %.1f s (maneuver request %s)",
                 operation_name.c_str(), seconds, request);
         } else if (cancelled) {
-            RCLCPP_INFO(node_.get_logger(), "Custom operation '%s' cancelled after %.1f s (maneuver request %s): %s",
-                operation_name.c_str(), seconds, request, result.error.c_str());
+            RCLCPP_INFO(node_.get_logger(), "Custom operation '%s' cancelled after %.1f s (maneuver request %s) [reason_code=%s]: %s",
+                operation_name.c_str(), seconds, request, result.error_code.c_str(), result.error.c_str());
         } else {
-            RCLCPP_WARN(node_.get_logger(), "Custom operation '%s' failed after %.1f s (maneuver request %s): %s",
-                operation_name.c_str(), seconds, request, result.error.c_str());
+            RCLCPP_WARN(node_.get_logger(), "Custom operation '%s' failed after %.1f s (maneuver request %s) [reason_code=%s]: %s",
+                operation_name.c_str(), seconds, request, result.error_code.c_str(), result.error.c_str());
         }
     }
 
@@ -1375,16 +1414,20 @@ private:
     bool abortOperation(
         const ForwardedOperationContextPtr & context,
         const std::string & error,
-        AbortSeverity severity = AbortSeverity::Failure
+        AbortSeverity severity = AbortSeverity::Failure,
+        const std::string & error_code = iii_drone_interfaces::msg::ManeuverReasonCode::MANEUVER_FAILED,
+        bool goal_refused = false
     ) {
         const auto claim = tryClaimTerminal(context);
         if (!claim) {
             return false;
         }
         if (severity == AbortSeverity::Refusal) {
-            RCLCPP_WARN(node_.get_logger(), "CustomOperationMode: operation refused: %s", error.c_str());
+            RCLCPP_WARN(node_.get_logger(), "CustomOperationMode: operation refused [reason_code=%s]: %s",
+                error_code.c_str(), error.c_str());
         } else {
-            RCLCPP_ERROR(node_.get_logger(), "CustomOperationMode: operation aborted: %s", error.c_str());
+            RCLCPP_ERROR(node_.get_logger(), "CustomOperationMode: operation aborted [reason_code=%s]: %s",
+                error_code.c_str(), error.c_str());
         }
         if (claim->cancel_forwarded_goal) {
             claim->cancel_forwarded_goal();
@@ -1394,6 +1437,8 @@ private:
         result->success = false;
         result->operation = claim->context->operation;
         result->error = error;
+        result->error_code = error_code;
+        result->goal_refused = goal_refused;
         result->result_json = "{}";
         {
             std::lock_guard<std::mutex> lock(operation_mutex_);
@@ -1408,7 +1453,8 @@ private:
         return true;
     }
 
-    std::optional<std::string> goalRejectionReason(const std::string & request_identity) {
+    // The latest refusal or failure Core published for request_identity.
+    std::optional<iii_drone::mission::PublishedManeuverRejection> goalRejection(const std::string & request_identity) {
         std::lock_guard<std::mutex> lock(goal_rejection_mutex_);
         for (auto it = recent_goal_rejections_.rbegin(); it != recent_goal_rejections_.rend(); ++it) {
             if (it->first == request_identity) {
@@ -1418,32 +1464,25 @@ private:
         return std::nullopt;
     }
 
-    // A maneuver the controller failed with a reason (the transit
-    // following-error guard publishes it on the goal-rejection topic when it
-    // trips, well before the action result) names it; otherwise the generic
-    // failure.
-    std::string failedManeuverMessage(const std::string & request_identity) {
-        const auto reason = goalRejectionReason(request_identity);
-        return reason ? "underlying maneuver action failed: " + *reason
-                      : std::string("underlying maneuver action failed");
-    }
-
     // The controller publishes the reason before it answers the goal, but the
     // topic and the action response are separate streams: wait briefly for it.
+    // The refusal's stable code goes into the result's error_code.
     void abortWithGoalRejectionReason(const ForwardedOperationContextPtr & context, const std::string & operation_name) {
-        const auto message = [operation_name](const std::optional<std::string> & reason) {
-            return operation_name + " rejected: " + reason.value_or("the maneuver controller refused the goal");
+        const auto refuse = [this, context, operation_name](
+            const std::optional<iii_drone::mission::PublishedManeuverRejection> & published) {
+            const auto failure = iii_drone::mission::RefusedManeuver(operation_name, published);
+            abortOperation(context, failure.message, AbortSeverity::Refusal, failure.code, failure.goal_refused);
         };
-        if (const auto reason = goalRejectionReason(context->request_identity)) {
-            abortOperation(context, message(reason), AbortSeverity::Refusal);
+        if (const auto published = goalRejection(context->request_identity)) {
+            refuse(published);
             return;
         }
         auto timer = std::make_shared<rclcpp::TimerBase::SharedPtr>();
         *timer = node_.create_wall_timer(
             std::chrono::milliseconds(kGoalRejectionReasonWaitMs),
-            [this, context, message, timer]() {
+            [this, context, refuse, timer]() {
                 (*timer)->cancel();
-                abortOperation(context, message(goalRejectionReason(context->request_identity)), AbortSeverity::Refusal);
+                refuse(goalRejection(context->request_identity));
                 std::lock_guard<std::mutex> lock(goal_rejection_mutex_);
                 pending_rejection_timers_.erase(*timer);
             },
@@ -1453,13 +1492,13 @@ private:
         pending_rejection_timers_.insert(*timer);
     }
 
-    bool abortCurrentOperation(const std::string & error) {
+    bool abortCurrentOperation(const std::string & error, const std::string & error_code) {
         ForwardedOperationContextPtr context;
         {
             std::lock_guard<std::mutex> lock(operation_mutex_);
             context = operation_context_;
         }
-        return context && abortOperation(context, error);
+        return context && abortOperation(context, error, AbortSeverity::Failure, error_code);
     }
 
     void failManeuverReference(const ForwardedOperationContextPtr & context) {
@@ -1468,7 +1507,7 @@ private:
             "CustomOperationMode::updateSetpoint(): Maneuver reference unavailable; cancelling the operation that owned the failing read."
         );
         if (context) {
-            abortOperation(context, "maneuver reference unavailable");
+            abortOperation(context, "maneuver reference unavailable", AbortSeverity::Failure, iii_drone_interfaces::msg::ManeuverReasonCode::REFERENCE_LOSS);
         }
         // GetReference owns the fallback hover and checks its captured Core
         // ownership epoch after this callback returns.
@@ -1476,12 +1515,14 @@ private:
 
     void finishOperationGoalAsCancelledOrAborted(
         const std::shared_ptr<CustomOperationGoalHandle> goal_handle,
-        const std::string & error
+        const std::string & error,
+        const std::string & error_code
     ) {
         auto result = std::make_shared<CustomOperation::Result>();
         result->success = false;
         result->operation = goal_handle->get_goal()->operation;
         result->error = error;
+        result->error_code = error_code;
         result->result_json = "{}";
         finishOperationGoalAsCancelledOrAborted(goal_handle, result);
     }
