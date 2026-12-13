@@ -301,6 +301,13 @@ and no per-mission additions; the behavior trees have no recording nodes. See
   became active. A stick resting away from centre (PX4 reports throttle -1 at
   the bottom) does not end the mission; samples PX4 marks invalid are
   ignored. The custom operation mode uses the same rule.
+- PX4 runs each mode with the control mode it registered: px4_ros2 sends it
+  once, best-effort, at registration; while PX4 runs a mode without it (no
+  offboard flag: PX4 then never takes off in the mode, soak-5 S014),
+  `ControlModeConfigGuard` sends it again every 0.5 s until PX4 applies it
+  (WARN, then INFO on the restore), and the executor refuses an arm
+  (docs/mission-and-behavior-layer.md, "PX4 must apply each mode's control
+  mode").
 - PX4 failsafes are deferred (5 s each) only during a mode handoff: from
   scheduling a mode (activation, next mode, land, takeoff) until PX4 runs it.
 - A takeoff without a global ground altitude estimate uses PX4's default
@@ -360,6 +367,10 @@ The package test suite currently validates:
   open after a release gate, every CableLanding after a verified close
   (`test_gripper_safety_tree_lint.py`)
 - literal waypoint lists, stick takeover and handoff-scoped failsafe deferral
+- the control-mode check: soak-5 S014's message sequence (Leave Cable without
+  the offboard flag) re-sent at once and every 0.5 s until applied, samples
+  of the previous mode not judged, episodes ending when PX4 leaves the mode,
+  and the guard re-sending px4_ros2's message (`control_mode_config_test.cpp`)
 
 Typical package-only commands:
 
