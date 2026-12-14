@@ -42,6 +42,9 @@ BT::PortsList FollowWaypointPathManeuverActionNode::providedPorts() {
             "stop_at_indices",
             "Optional: waypoints the path stops at instead of blending through."
         ),
+        BT::InputPort<bool>(
+            "mission_end_arrival", false,
+            "The mission's final maneuver: complete near the endpoint and slow (PX4 Hold takes over)."),
         BT::InputPort<std::string>("selected_route", "", "Canonical inspection route name."),
         BT::InputPort<int>("loop_route_offset", 0, "Canonical offset of waypoint zero."),
         BT::OutputPort<bool>("resume_valid"),
@@ -69,6 +72,11 @@ bool FollowWaypointPathManeuverActionNode::setManeuverGoal(Goal & goal) {
         return false;
     }
     getInput("repeat", goal.repeat);
+    goal.mission_end_arrival = false;
+    getInput("mission_end_arrival", goal.mission_end_arrival);
+    if (goal.repeat) {
+        goal.mission_end_arrival = false;
+    }
     // The path flies at the configured interpolation limits; speed,
     // acceleration and jerk are not mission inputs.
     goal.use_final_yaw = false;

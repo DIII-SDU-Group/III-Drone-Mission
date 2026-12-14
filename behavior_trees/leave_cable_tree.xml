@@ -146,11 +146,19 @@
                            num_attempts="3"
                         >
                             <Decorator ID="VehicleDelay" name="delay_cable_takeoff_retry" delay_msec="500">
+                                <!-- The return route is pre-planned from the
+                                     take-off's frozen target while it
+                                     descends (field 2026-12-14: 1.2 s of
+                                     planning after the take-off). -->
                                 <Action
                                    ID="CableTakeoff"
                                    name="cable_takeoff"
                                    target_cable_id="{@target_cable_id}"
                                    terminal_state="{takeoff_terminal_state}"
+                                   return_waypoints="{@waypoints_return}"
+                                   return_frame_id="world"
+                                   return_target_yaw="{@initial_yaw}"
+                                   return_stop_at_indices="{@return_stop_indices}"
                                 />
                             </Decorator>
                         </RetryUntilSuccessful>
@@ -213,7 +221,11 @@
                  return waypoint below the conductor, and any corner whose
                  blend would cut into the corridor. The path flies at the
                  configured interpolation limits and turns back to the initial
-                 yaw along its first segment. -->
+                 yaw along its first segment. Starting at the first return
+                 waypoint (the take-off's target) it does not stop there.
+                 It is the mission's last maneuver: it completes near the
+                 initial position and slow (mission_end_arrival), and PX4
+                 Hold takes over; no precise settle. -->
             <Action
                 ID="FollowWaypointPath"
                 name="follow_return_route_to_initial_position"
@@ -223,6 +235,7 @@
                 repeat_from_index="0"
                 target_yaw="{initial_yaw}"
                 stop_at_indices="{@return_stop_indices}"
+                mission_end_arrival="true"
             />
         </Sequence>
      </BehaviorTree>

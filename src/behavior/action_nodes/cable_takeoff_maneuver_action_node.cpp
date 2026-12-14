@@ -4,7 +4,12 @@
 
 #include <iii_drone_mission/behavior/action_nodes/cable_takeoff_maneuver_action_node.hpp>
 
+#include <iii_drone_mission/behavior/action_nodes/follow_waypoint_path_maneuver_action_node.hpp>
+
 #include <iii_drone_core/control/cable_clearance.hpp>
+#include <iii_drone_core/utils/types.hpp>
+
+#include <vector>
 
 using namespace iii_drone::behavior;
 using namespace iii_drone::control::maneuver;
@@ -32,7 +37,16 @@ PortsList CableTakeoffManeuverActionNode::providedPorts() {
 
     return providedManeuverActionNodePorts({
         InputPort<int>("target_cable_id"),
-        InputPort<float>("target_cable_distance")
+        InputPort<float>("target_cable_distance"),
+        // Optional: the route flown after the take-off, exactly as the
+        // FollowWaypointPath that flies it gets it (Leave Cable's return
+        // route): Core pre-plans it from the take-off's frozen target.
+        InputPort<BT::SharedQueue<iii_drone::types::point_t>>(
+            "return_waypoints", "Optional: the waypoints of the route flown after the take-off."),
+        InputPort<std::string>("return_frame_id", "world", "Frame of return_waypoints."),
+        InputPort<float>("return_target_yaw", "Yaw of the return route (its FollowWaypointPath target_yaw)."),
+        InputPort<std::vector<int>>(
+            "return_stop_at_indices", "Optional: the return route's stop waypoints (its stop_at_indices).")
     });
 
 }
@@ -70,10 +84,37 @@ bool CableTakeoffManeuverActionNode::setManeuverGoal(Goal & goal) {
         return false;
     }
 
+    goal.return_route_frame_id.clear();
+    goal.return_route_waypoints.clear();
+    BT::SharedQueue<iii_drone::types::point_t> return_waypoints;
+    float return_target_yaw = 0.0F;
+    if (config().input_ports.count("return_waypoints") != 0 &&
+        getInput("return_waypoints", return_waypoints) && return_waypoints && !return_waypoints->empty() &&
+        getInput("return_target_yaw", return_target_yaw) &&
+        getInput("return_frame_id", goal.return_route_frame_id)) {
+        std::vector<int> stop_at_indices;
+        if (config().input_ports.count("return_stop_at_indices") != 0) {
+            getInput("return_stop_at_indices", stop_at_indices);
+        }
+        // The same waypoints FollowWaypointPath sends for the route (its
+        // default blend radius and no speed limit): Core uses the pre-plan
+        // only for an identical route.
+        for (std::size_t index = 0; index < return_waypoints->size(); ++index) {
+            iii_drone_interfaces::msg::Waypoint waypoint;
+            waypoint.position = iii_drone::types::pointMsgFromPoint(return_waypoints->at(index));
+            waypoint.yaw = return_target_yaw;
+            waypoint.transition_mode = FollowWaypointPathTransitionMode(
+                index, return_waypoints->size(), false, 0, stop_at_indices);
+            waypoint.blend_radius_m = 0.0F;
+            waypoint.speed_limit_m_s = 0.0F;
+            goal.return_route_waypoints.push_back(waypoint);
+        }
+    }
+
     RCLCPP_INFO(
-        node_ptr_->get_logger(), 
-        "CableTakeoffManeuverActionNode::setManeuverGoal(): Successfully set goal with target_cable_id=%d, target_cable_distance=%f",
-        goal.target_cable_id, goal.target_cable_distance
+        node_ptr_->get_logger(),
+        "CableTakeoffManeuverActionNode::setManeuverGoal(): Successfully set goal with target_cable_id=%d, target_cable_distance=%f, %zu return-route waypoint(s) to pre-plan",
+        goal.target_cable_id, goal.target_cable_distance, goal.return_route_waypoints.size()
     );
 
     return true;
