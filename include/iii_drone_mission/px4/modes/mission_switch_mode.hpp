@@ -17,8 +17,11 @@
 
 #include <Eigen/Core>
 
+#include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -28,6 +31,38 @@
 
 namespace iii_drone {
 namespace px4 {
+
+    /**
+     * A mission start the pilot cancelled: PX4 left III Mission (the RC
+     * switch's Mission position) during its hold, before the owned mode was
+     * requested, so no mission started (field 2026-12-14 10:23).
+     */
+    struct MissionStartCancellation {
+        std::string mission_id;
+        // Time in III Mission before PX4 left it.
+        double elapsed_s{0.0};
+        // PX4's mode after it left (255: not known).
+        uint8_t px4_nav_state{255};
+        // PX4 left because the vehicle disarmed.
+        bool disarmed{false};
+        std::chrono::system_clock::time_point stamp{};
+    };
+
+    /**
+     * The last cancelled mission start of this process, for the mission
+     * status (/mission/status start_cancelled_*), which carries it to the
+     * flight timeline (mission_start_cancelled) and the GUI.
+     */
+    class MissionStartCancellations {
+    public:
+        static MissionStartCancellations & Process();
+        void Note(const MissionStartCancellation & cancellation);
+        std::optional<MissionStartCancellation> Last() const;
+
+    private:
+        mutable std::mutex mutex_;
+        std::optional<MissionStartCancellation> last_;
+    };
 
     /**
      * @brief Starts the selected mission when PX4's Mission mode is requested.
@@ -68,7 +103,8 @@ namespace px4 {
 
         MissionSwitchMode(
             rclcpp::Node & node,
-            std::function<px4_ros2::ModeBase::ModeID()> owned_mode_id
+            std::function<px4_ros2::ModeBase::ModeID()> owned_mode_id,
+            std::string mission_id = ""
         );
 
         /**
@@ -80,6 +116,27 @@ namespace px4 {
         );
 
         static Settings ModeSettings();
+
+        /**
+         * @brief The cancelled start a deactivation means, if any: PX4 left
+         * before the owned mode was requested (still in the hold) and not
+         * because a missing capability refused the mission (already an ERROR).
+         */
+        static std::optional<MissionStartCancellation> CancelledStart(
+            int requests_sent,
+            bool capability_refused,
+            double elapsed_s,
+            const std::string & mission_id
+        );
+
+        /// PX4's name of a nav_state ("Position", "Hold", "External 2").
+        static std::string Px4NavStateName(uint8_t nav_state);
+
+        /// The WARN line of a cancelled start.
+        static std::string StartCancelledMessage(const MissionStartCancellation & cancellation);
+
+        /// WARN the cancelled start and note it for the mission status.
+        static void ReportStartCancelled(const rclcpp::Logger & logger, const MissionStartCancellation & cancellation);
 
         void onActivate() override;
         void onDeactivate() override;
@@ -93,6 +150,7 @@ namespace px4 {
 
     private:
         void requestOwnedMode();
+        void onVehicleStatus(const px4_msgs::msg::VehicleStatus & status);
 
         std::function<px4_ros2::ModeBase::ModeID()> owned_mode_id_;
         std::shared_ptr<px4_ros2::GotoSetpointType> goto_setpoint_;
@@ -107,6 +165,15 @@ namespace px4 {
         // The selected mission was refused for a missing capability during
         // this activation; hold until the pilot leaves the Mission position.
         bool capability_refused_{false};
+
+        // The selected mission's catalog id, for the cancelled-start report.
+        std::string mission_id_;
+        std::chrono::steady_clock::time_point activated_at_{};
+        // A cancelled start waiting for the vehicle status that names PX4's
+        // new mode (px4_ros2 deactivates on its own subscription's message).
+        std::mutex cancel_mutex_;
+        std::optional<MissionStartCancellation> pending_cancel_;
+        rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr vehicle_status_sub_;
 
     };
 

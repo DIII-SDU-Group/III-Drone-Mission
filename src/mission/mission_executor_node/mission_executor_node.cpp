@@ -25,6 +25,7 @@
 
 #include <lifecycle_msgs/msg/state.hpp>
 #include <px4_msgs/msg/vehicle_status.hpp>
+#include <iii_drone_mission/px4/modes/mission_switch_mode.hpp>
 #include <iii_drone_core/utils/multi_threaded_executor.hpp>
 
 using namespace iii_drone::configuration;
@@ -1120,6 +1121,16 @@ void MissionExecutorNode::publishMissionModeStatus() {
         const auto since_epoch = std::chrono::duration_cast<std::chrono::nanoseconds>(
             exit->stamp.time_since_epoch()).count();
         msg.exit_stamp = rclcpp::Time(static_cast<int64_t>(since_epoch), RCL_SYSTEM_TIME);
+    }
+    if (const auto cancelled = iii_drone::px4::MissionStartCancellations::Process().Last()) {
+        // PX4 left III Mission during its hold: no mission started (flight
+        // timeline mission_start_cancelled, GUI).
+        msg.start_cancelled_mission_id = cancelled->mission_id;
+        msg.start_cancelled_elapsed_s = static_cast<float>(cancelled->elapsed_s);
+        msg.start_cancelled_px4_nav_state = cancelled->px4_nav_state;
+        const auto since_epoch = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            cancelled->stamp.time_since_epoch()).count();
+        msg.start_cancelled_stamp = rclcpp::Time(static_cast<int64_t>(since_epoch), RCL_SYSTEM_TIME);
     }
     msg.degraded_reason = mission_status_degraded_reason_;
     msg.degraded = !mission_status_degraded_reason_.empty() ||

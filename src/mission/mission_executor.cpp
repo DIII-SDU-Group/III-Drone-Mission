@@ -297,7 +297,8 @@ void MissionExecutor::registerMissionSwitchMode() {
             }
             auto mode = locked->GetMode(owned_key);
             return mode ? mode->id() : px4_ros2::ModeBase::kModeIDInvalid;
-        }
+        },
+        mission_specification_->catalog_id()
     );
 
     // The switch is a convenience next to the GUI's start: without it the
