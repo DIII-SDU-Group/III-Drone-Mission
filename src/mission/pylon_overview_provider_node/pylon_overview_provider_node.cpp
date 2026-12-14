@@ -80,12 +80,22 @@ PylonOverviewProviderNode::~PylonOverviewProviderNode()
 void PylonOverviewProviderNode::loadPersistedOverview()
 {
     const auto loaded = overview_gnss::loadPylonOverview(persistence_path_, profile_);
+    // A pre-v3 file at the old shared location is never read: it is moved to
+    // overviews/retired/ (so this is said once); WARN only when the profile
+    // has no usable pylon overview of its own.
+    const auto legacy = overview_gnss::retireLegacyOverview(overview_gnss::kPylonOverviewFileName);
+    const bool usable = loaded.overview.has_value() && !loaded.overview->pylons.empty();
     std::string legacy_note;
-    const auto legacy = overview_gnss::legacyOverviewFile(overview_gnss::kPylonOverviewFileName);
-    std::error_code ignored;
-    if (std::filesystem::exists(legacy, ignored)) {
-        legacy_note = "an overview in the pre-v3 format at " + legacy.string()
-            + " is ignored (it has no capture time, profile or GNSS quality): capture both pylons again";
+    if (legacy.found && usable) {
+        RCLCPP_INFO(
+            get_logger(),
+            "PylonOverviewProviderNode: %s is ignored; the profile's pylon overview (%zu endpoint(s)) is used",
+            overview_gnss::describeLegacyOverview(legacy).c_str(), loaded.overview->pylons.size()
+        );
+    } else if (legacy.found) {
+        legacy_note = "an overview in the pre-v3 format at " + legacy.legacy.string() + " is ignored ("
+            + (legacy.retired.empty() ? legacy.error : "moved to " + legacy.retired.string())
+            + "; it has no capture time, profile or GNSS quality): capture both pylons again";
         RCLCPP_WARN(get_logger(), "PylonOverviewProviderNode: %s", legacy_note.c_str());
     }
 

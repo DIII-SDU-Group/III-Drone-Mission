@@ -265,6 +265,30 @@ std::filesystem::path overviewDirectory(const std::string & profile);
 /** The shared pre-v3 location overviews/<file> that is no longer read. */
 std::filesystem::path legacyOverviewFile(const std::string & file_name);
 
+/** Where a retired pre-v3 overviews/<stem>.yaml goes: overviews/retired/<stem>.pre-v3.yaml. */
+std::filesystem::path retiredLegacyOverviewFile(const std::string & file_name);
+
+/** What retireLegacyOverview found and did. */
+struct LegacyOverviewRetirement {
+    // A pre-v3 file was at the old location.
+    bool found = false;
+    std::filesystem::path legacy;
+    // Where it was moved (empty when it could not be moved).
+    std::filesystem::path retired;
+    // Why it could not be moved.
+    std::string error;
+};
+
+/**
+ * Move a pre-v3 overviews/<file> out of the way, to overviews/retired/
+ * (retiredLegacyOverviewFile; a numbered name when that exists). It is never
+ * deleted; provisioning does the same (deployment/ansible filesystem role).
+ */
+LegacyOverviewRetirement retireLegacyOverview(const std::string & file_name);
+
+/** "the old pre-v3 overview file at <legacy> (moved to <retired>)". */
+std::string describeLegacyOverview(const LegacyOverviewRetirement & retirement);
+
 std::filesystem::path backupPath(const std::filesystem::path & file);
 
 std::string encodePowerlineOverview(const StoredPowerlineOverview & overview);

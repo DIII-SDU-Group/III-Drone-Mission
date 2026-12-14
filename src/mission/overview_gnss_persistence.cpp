@@ -1092,6 +1092,52 @@ std::filesystem::path legacyOverviewFile(const std::string & file_name)
     return overviewRootDirectory() / file_name;
 }
 
+std::filesystem::path retiredLegacyOverviewFile(const std::string & file_name)
+{
+    const std::filesystem::path name(file_name);
+    return overviewRootDirectory() / "retired" / (name.stem().string() + ".pre-v3.yaml");
+}
+
+LegacyOverviewRetirement retireLegacyOverview(const std::string & file_name)
+{
+    LegacyOverviewRetirement result;
+    result.legacy = legacyOverviewFile(file_name);
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(result.legacy, error)) {
+        return result;
+    }
+    result.found = true;
+    auto target = retiredLegacyOverviewFile(file_name);
+    std::filesystem::create_directories(target.parent_path(), error);
+    if (error) {
+        result.error = "cannot create " + target.parent_path().string() + ": " + error.message();
+        return result;
+    }
+    // Never overwrite an earlier retired copy.
+    for (int index = 1; std::filesystem::exists(target, error) && index < 100; ++index) {
+        target = target.parent_path() /
+            (std::filesystem::path(file_name).stem().string() + ".pre-v3." + std::to_string(index) + ".yaml");
+    }
+    std::filesystem::rename(result.legacy, target, error);
+    if (error) {
+        result.error = "cannot move it to " + target.string() + ": " + error.message();
+        return result;
+    }
+    result.retired = target;
+    return result;
+}
+
+std::string describeLegacyOverview(const LegacyOverviewRetirement & retirement)
+{
+    std::string text = "the old pre-v3 overview file at " + retirement.legacy.string();
+    if (!retirement.retired.empty()) {
+        text += " (moved to " + retirement.retired.string() + ")";
+    } else if (!retirement.error.empty()) {
+        text += " (" + retirement.error + ")";
+    }
+    return text;
+}
+
 std::filesystem::path backupPath(const std::filesystem::path & file)
 {
     return file.string() + ".bak";

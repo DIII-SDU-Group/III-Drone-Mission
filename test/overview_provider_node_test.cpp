@@ -21,6 +21,8 @@
 #include <unistd.h>
 
 #include <gtest/gtest.h>
+#include <rcutils/logging.h>
+#include <cstdarg>
 
 #include <rclcpp/rclcpp.hpp>
 #include <lifecycle_msgs/msg/state.hpp>
@@ -620,6 +622,131 @@ TEST_F(OverviewProviderNodeTest, PreV3OverviewIsLookedForOnlyInTheConfiguredRoot
     EXPECT_FALSE(overview->valid);
     EXPECT_NE(overview->message.find("pre-v3 format at " + legacy.string()), std::string::npos)
         << overview->message;
+}
+
+namespace {
+
+// Severity and text of the providers' lines that mention the pre-v3 file.
+class PreV3LogCapture {
+public:
+    PreV3LogCapture() : previous_(rcutils_logging_get_output_handler()) {
+        std::lock_guard<std::mutex> lock(mutex());
+        lines().clear();
+        rcutils_logging_set_output_handler(&PreV3LogCapture::handler);
+    }
+    ~PreV3LogCapture() { rcutils_logging_set_output_handler(previous_); }
+    int count(int severity) const {
+        std::lock_guard<std::mutex> lock(mutex());
+        return static_cast<int>(std::count_if(lines().begin(), lines().end(),
+            [severity](const auto & line) { return line.first == severity; }));
+    }
+    std::string text() const {
+        std::lock_guard<std::mutex> lock(mutex());
+        std::string all;
+        for (const auto & line : lines()) all += line.second + "\n";
+        return all;
+    }
+
+private:
+    static void handler(const rcutils_log_location_t *, int severity, const char *,
+                        rcutils_time_point_value_t, const char * format, va_list * args) {
+        va_list copy;
+        va_copy(copy, *args);
+        char buffer[4096];
+        std::vsnprintf(buffer, sizeof(buffer), format, copy);
+        va_end(copy);
+        if (std::string(buffer).find("pre-v3") == std::string::npos) return;
+        std::lock_guard<std::mutex> lock(mutex());
+        lines().emplace_back(severity, buffer);
+    }
+    static std::mutex & mutex() { static std::mutex value; return value; }
+    static std::vector<std::pair<int, std::string>> & lines() {
+        static std::vector<std::pair<int, std::string>> value;
+        return value;
+    }
+    rcutils_logging_output_handler_t previous_;
+};
+
+}  // namespace
+
+// Field 2026-12-14: a pre-v3 powerline_overview.yaml at the old location next
+// to the profile's valid overview gave a WARN with "capture again" at every
+// start. Now: INFO once, without "capture again", and the file is moved to
+// overviews/retired/ (never deleted).
+TEST_F(OverviewProviderNodeTest, PreV3PowerlineFileNextToAValidOverviewIsAnInfoAndRetired) {
+    const auto legacy = og::legacyOverviewFile("powerline_overview.yaml");
+    std::filesystem::create_directories(legacy.parent_path());
+    std::ofstream(legacy) << "lines: []\n";
+    const auto directory = freshDirectory("powerline_legacy_valid");
+    const auto file = directory / "powerline_overview.yaml";
+    const og::Origin a = makeOrigin(55.3675, 10.4312, 12.0F, 5000000);
+    writeOverview(file, "sim", a);
+    px4_->setOrigin(a);
+
+    PreV3LogCapture capture;
+    auto provider = start<PowerlineOverviewProviderNode>("sim", file);
+    std::this_thread::sleep_for(300ms);
+    EXPECT_EQ(capture.count(RCUTILS_LOG_SEVERITY_INFO), 1) << capture.text();
+    EXPECT_EQ(capture.count(RCUTILS_LOG_SEVERITY_WARN), 0) << capture.text();
+    EXPECT_EQ(capture.text().find("capture again"), std::string::npos) << capture.text();
+    EXPECT_FALSE(std::filesystem::exists(legacy));
+    EXPECT_TRUE(std::filesystem::exists(config_base_ / "overviews" / "retired" / "powerline_overview.pre-v3.yaml"));
+    auto response = call<GetPowerline>(kGetPowerline);
+    ASSERT_TRUE(response && response->success) << (response ? response->message : "");
+    EXPECT_EQ(response->message.find("pre-v3"), std::string::npos) << response->message;
+}
+
+// Without a usable overview of the profile's own, the pre-v3 file is worth a
+// WARN (capture again); it is retired all the same.
+TEST_F(OverviewProviderNodeTest, PreV3PowerlineFileWithoutAValidOverviewWarns) {
+    const auto legacy = og::legacyOverviewFile("powerline_overview.yaml");
+    std::filesystem::create_directories(legacy.parent_path());
+    std::ofstream(legacy) << "lines: []\n";
+    const auto directory = freshDirectory("powerline_legacy_none");
+
+    PreV3LogCapture capture;
+    auto provider = start<PowerlineOverviewProviderNode>("sim", directory / "powerline_overview.yaml");
+    std::this_thread::sleep_for(300ms);
+    EXPECT_EQ(capture.count(RCUTILS_LOG_SEVERITY_WARN), 1) << capture.text();
+    EXPECT_NE(capture.text().find("capture the overview again"), std::string::npos) << capture.text();
+    EXPECT_TRUE(std::filesystem::exists(config_base_ / "overviews" / "retired" / "powerline_overview.pre-v3.yaml"));
+}
+
+// The pylon provider: a valid pylon overview next to a pre-v3 file is an INFO.
+TEST_F(OverviewProviderNodeTest, PreV3PylonFileNextToAValidOverviewIsAnInfoAndRetired) {
+    // An earlier retired copy is kept: the new one gets a numbered name.
+    const auto retired = config_base_ / "overviews" / "retired" / "pylon_overview.pre-v3.yaml";
+    std::filesystem::create_directories(retired.parent_path());
+    std::ofstream(retired) << "earlier\n";
+    const auto legacy = og::legacyOverviewFile("pylon_overview.yaml");
+    std::ofstream(legacy) << "pylons: []\n";
+
+    const auto directory = freshDirectory("pylons_legacy_valid");
+    const auto file = directory / "pylon_overview.yaml";
+    const og::Origin a = makeOrigin(55.3675, 10.4312, 12.0F, 5000000);
+    og::StoredPylonOverview stored;
+    for (int id = 1; id <= 2; ++id) {
+        og::StoredPylon pylon;
+        pylon.id = id;
+        pylon.position = og::worldToGnss(Eigen::Vector3d(id * 40.0, 5.0, 3.0), a);
+        pylon.metadata = metadata("sim", a);
+        pylon.metadata.source = "operator_capture";
+        pylon.metadata.item_count = 1;
+        pylon.metadata.captured_at_unix_ns += id;
+        stored.pylons[id] = pylon;
+    }
+    std::string error;
+    ASSERT_TRUE(og::writeFileDurably(file, og::encodePylonOverview(stored), error)) << error;
+    px4_->setOrigin(a);
+
+    PreV3LogCapture capture;
+    auto provider = start<PylonOverviewProviderNode>("sim", file);
+    std::this_thread::sleep_for(300ms);
+    EXPECT_EQ(capture.count(RCUTILS_LOG_SEVERITY_WARN), 0) << capture.text();
+    EXPECT_EQ(capture.count(RCUTILS_LOG_SEVERITY_INFO), 1) << capture.text();
+    EXPECT_FALSE(std::filesystem::exists(legacy));
+    EXPECT_EQ(readText(retired), "earlier\n");
+    EXPECT_TRUE(std::filesystem::exists(retired.parent_path() / "pylon_overview.pre-v3.1.yaml"));
 }
 
 namespace {

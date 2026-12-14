@@ -23,8 +23,6 @@ namespace overview_gnss = iii_drone::mission::overview_gnss;
 namespace {
 constexpr std::size_t kRequiredStablePowerlineOverviewSamples = 5;
 constexpr double kMaxStableLinePositionDeltaM = 0.30;
-constexpr const char * kLegacyNote =
-    "an overview in the pre-v3 format at %s is ignored (it has no capture time, profile or GNSS quality): capture the overview again";
 
 bool isOverviewStableAgainstPrevious(
     const PowerlineAdapter & previous,
@@ -206,13 +204,23 @@ void PowerlineOverviewProviderNode::publishWorldOrigin()
 void PowerlineOverviewProviderNode::loadPersistedOverview()
 {
     const auto loaded = overview_gnss::loadPowerlineOverview(persistence_path_, profile_);
+    // A pre-v3 file at the old shared location is never read: it is moved to
+    // overviews/retired/ (so this is said once). It matters only when the
+    // profile has no usable overview of its own (field 2026-12-14: a WARN
+    // with "capture again" at every start next to a valid overview).
+    const auto legacy = overview_gnss::retireLegacyOverview(overview_gnss::kPowerlineOverviewFileName);
     std::string note;
-    const auto legacy = overview_gnss::legacyOverviewFile(overview_gnss::kPowerlineOverviewFileName);
-    std::error_code ignored;
-    if (std::filesystem::exists(legacy, ignored)) {
-        char buffer[512];
-        std::snprintf(buffer, sizeof(buffer), kLegacyNote, legacy.string().c_str());
-        note = buffer;
+    if (legacy.found && loaded.overview.has_value()) {
+        RCLCPP_INFO(
+            get_logger(),
+            "PowerlineOverviewProviderNode: %s is ignored; the profile's overview captured %s is used",
+            overview_gnss::describeLegacyOverview(legacy).c_str(),
+            overview_gnss::formatUtc(loaded.overview->metadata.captured_at_unix_ns).c_str()
+        );
+    } else if (legacy.found) {
+        note = "an overview in the pre-v3 format at " + legacy.legacy.string() + " is ignored ("
+            + (legacy.retired.empty() ? legacy.error : "moved to " + legacy.retired.string())
+            + "; it has no capture time, profile or GNSS quality): capture the overview again";
         RCLCPP_WARN(get_logger(), "PowerlineOverviewProviderNode: %s", note.c_str());
     }
 
