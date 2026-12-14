@@ -128,6 +128,9 @@ namespace behavior {
 
         BT::NodeStatus tick() override;
 
+        /** The parameters it may read (each one named, for the schema scan). */
+        static constexpr const char * kPlMapperStartOnDepartureParameter = "/behavior/pl_mapper_start_on_departure";
+
     private:
         iii_drone::configuration::Configuration::SharedPtr configuration_;
     };

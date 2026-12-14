@@ -254,24 +254,24 @@ ConfigurationBoolConditionNode::ConfigurationBoolConditionNode(
 
 PortsList ConfigurationBoolConditionNode::providedPorts() {
     return {
-        InputPort<std::string>("parameter", "A bool configuration parameter, read at every tick")
+        InputPort<std::string>("parameter", "A bool configuration parameter (kPlMapperStartOnDepartureParameter), read at every tick")
     };
 }
 
 NodeStatus ConfigurationBoolConditionNode::tick() {
     std::string parameter;
-    if (!getInput("parameter", parameter) || parameter.empty() || !configuration_) {
+    if (!getInput("parameter", parameter) || !configuration_) {
         return NodeStatus::FAILURE;
     }
-    try {
-        return configuration_->GetParameter(parameter).as_bool() ? NodeStatus::SUCCESS : NodeStatus::FAILURE;
-    } catch (const std::exception & e) {
-        RCLCPP_ERROR(
-            rclcpp::get_logger("behavior_tree"),
-            "ConfigurationBoolConditionNode::tick(): %s: cannot read %s: %s",
-            name().c_str(), parameter.c_str(), e.what());
-        return NodeStatus::FAILURE;
+    if (parameter == kPlMapperStartOnDepartureParameter) {
+        return configuration_->GetParameter(kPlMapperStartOnDepartureParameter).as_bool()
+            ? NodeStatus::SUCCESS : NodeStatus::FAILURE;
     }
+    RCLCPP_ERROR_ONCE(
+        rclcpp::get_logger("behavior_tree"),
+        "ConfigurationBoolConditionNode::tick(): %s: %s is not a parameter this node reads",
+        name().c_str(), parameter.c_str());
+    return NodeStatus::FAILURE;
 }
 
 /*****************************************************************************/

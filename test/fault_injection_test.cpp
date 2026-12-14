@@ -621,6 +621,8 @@ TEST_F(ProcessInjector, ReachCableAbortedLandingsRetryFromTheStagingPositionUpTo
     BT::BehaviorTreeFactory factory;
     NodeScript script;
     auto tree = ProductionLandOnCableTree(factory, script, node);
+    // Not yet at the staging pose: the alignment FlyToPosition runs.
+    script.outcome["already_aligned_at_staging"] = [](int) { return BT::NodeStatus::FAILURE; };
 
     ArmInMode(Spec(FaultKind::CableLandingAborted, "reach_cable", 60.0, 0.0, 4));
     EXPECT_EQ(tree.tickWhileRunning(1ms), BT::NodeStatus::FAILURE);
