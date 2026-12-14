@@ -1,0 +1,62 @@
+<root BTCPP_format="4" main_tree_to_execute="OptiTrackModeLoopTakeoff">
+    <!-- OT Loop Takeoff (mission opti-track-mode-loop, executor-owned mode).
+
+         The mission executor arms a disarmed vehicle when this mode is
+         selected. On the ground the tree requests a takeoff; when PX4
+         already reports the vehicle airborne it skips the takeoff. Without a
+         global position PX4 climbs to its default takeoff altitude
+         (MIS_TAKEOFF_ALT) instead of the requested one. The vehicle then
+         flies to corner A at the lower altitude.
+
+         After this mode the mission loops forever through OT Lower
+         Stop-and-Go, OT Upper Stop-and-Go, OT Lower Blended and OT Upper
+         Blended; the pilot or the ground control ends it with a mode change.
+
+         The system daemon records the flight (docs/flight-data.md in the
+         workspace); the tree does not control recording. -->
+    <BehaviorTree ID="OptiTrackModeLoopTakeoff">
+        <Sequence name="otl_takeoff_sequence">
+
+            <!-- Geometry: world frame (metres), yaw in radians. Corner A of
+                 the loop rectangle at the lower altitude. Adapt to the cage
+                 here. -->
+            <SetBlackboard name="set_takeoff_altitude" output_key="takeoff_altitude" value="1.2"/>
+            <SetBlackboard name="set_corner_a" output_key="corner_a" value="0.4,0.6,1.2"/>
+            <SetBlackboard name="set_yaw_zero" output_key="yaw_zero" value="0"/>
+
+            <Fallback name="take_off_unless_airborne">
+                <Action
+                    ID="WaitForPX4Airborne"
+                    name="already_airborne"
+                    hold_ms="500"
+                    timeout_ms="1500"
+                    probe="true"
+                />
+                <Sequence name="take_off_from_the_ground">
+                    <Action
+                        ID="LogMessage"
+                        name="log_taking_off"
+                        message="OT Loop Takeoff: on the ground, taking off"
+                        log_level="1"
+                    />
+                    <Action
+                        ID="ModeExecutorAction"
+                        name="take_off"
+                        action_request_type="1"
+                        takeoff_altitude="{takeoff_altitude}"
+                    />
+                    <Action
+                        ID="WaitForPX4Airborne"
+                        name="airborne_after_takeoff"
+                        hold_ms="1000"
+                        timeout_ms="8000"
+                    />
+                </Sequence>
+            </Fallback>
+
+            <Action ID="FlyToPosition" name="fly_to_corner_a" frame_id="world" target_position="{corner_a}" target_yaw="{yaw_zero}"/>
+            <Action ID="Hover" name="hover_at_corner_a" duration_s="2" sustain_action="true"/>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

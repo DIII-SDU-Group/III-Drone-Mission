@@ -28,6 +28,7 @@ PortsList LogMessageActionNode::providedPorts() {
     };
 }
 
+// log: once-per-goal (the tree's own log line)
 NodeStatus LogMessageActionNode::tick() {
 
     std::string message;

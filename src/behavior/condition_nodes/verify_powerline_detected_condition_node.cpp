@@ -2,7 +2,9 @@
 // Includes
 /*****************************************************************************/
 
+#include <iii_drone_mission/behavior/powerline_estimate_gate.hpp>
 #include <iii_drone_mission/behavior/condition_nodes/verify_powerline_detected_condition_node.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
 #include <iii_drone_mission/behavior/powerline_geometry.hpp>
 
 #include <limits>
@@ -10,6 +12,16 @@
 using namespace iii_drone::behavior;
 using namespace iii_drone::types;
 using namespace BT;
+
+namespace {
+// The tree ticks at its own rate: a log on a path that repeats while the tree
+// retries is throttled on this steady clock (docs/logging-conventions.md).
+rclcpp::Clock & LogThrottleClock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
+}
+}  // namespace
+
 
 /*****************************************************************************/
 // Implementation
@@ -19,19 +31,25 @@ VerifyPowerlineDetectedConditionNode::VerifyPowerlineDetectedConditionNode(
     const std::string & name, 
     const NodeConfig & conf,
     const RosNodeParams & params,
-    std::shared_ptr<tf2_ros::Buffer> tf_buffer
+    std::shared_ptr<tf2_ros::Buffer> tf_buffer,
+    std::shared_ptr<WorldOriginCache> world_origin
 ) : RosTopicSubNode<iii_drone_interfaces::msg::Powerline>(
         name, 
         conf, 
         params
 ),  node_ptr_(params.nh.lock()),
-    tf_buffer_(tf_buffer) { }
+    tf_buffer_(tf_buffer),
+    world_origin_(std::move(world_origin)) { }
 
 PortsList VerifyPowerlineDetectedConditionNode::providedPorts() {
 
     return providedBasicPorts({
         InputPort<unsigned int>("required_n_lines"),
         InputPort<iii_drone_interfaces::msg::Powerline>("powerline_overview"),
+        InputPort<iii_drone_interfaces::msg::LocalFrameOrigin>(
+            "powerline_overview_origin",
+            "PX4 origin of powerline_overview (GetPowerlineOverview); checked against the current origin."
+        ),
         InputPort<iii_drone_interfaces::msg::PylonOverview>("stored_pylon_overview"),
         InputPort<double>(
             "max_pylon_direction_mismatch_rad",
@@ -166,8 +184,8 @@ NodeStatus VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverv
 
     point_t overview_line_point;
     if (!getOverviewLinePoint(powerline_overview, powerline_overview_required_line_id, overview_line_point)) {
-        RCLCPP_WARN(
-            node_ptr_->get_logger(),
+        RCLCPP_WARN_THROTTLE(
+            node_ptr_->get_logger(), LogThrottleClock(), 2000,
             "VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverview(): %s: Overview line id %d not found",
             name().c_str(),
             powerline_overview_required_line_id
@@ -179,8 +197,8 @@ NodeStatus VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverv
         std::string() :
         powerline_overview.lines.front().header.frame_id;
     if (overview_frame_id.empty()) {
-        RCLCPP_WARN(
-            node_ptr_->get_logger(),
+        RCLCPP_WARN_THROTTLE(
+            node_ptr_->get_logger(), LogThrottleClock(), 2000,
             "VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverview(): %s: Overview frame id unavailable",
             name().c_str()
         );
@@ -266,7 +284,7 @@ NodeStatus VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverv
 
     if (strict_match || relaxed_unambiguous_match) {
         matched_detected_line_id = best_detected_line_id;
-        RCLCPP_INFO(
+        RCLCPP_INFO(  // log: once-per-goal
             node_ptr_->get_logger(),
             "VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverview(): %s: Overview line id %d matched detected line id %d at distance %.3f m (strict=%s relaxed_unambiguous=%s nearest_other_distance=%.3f relaxed_threshold=%.3f ambiguity_margin=%.3f)",
             name().c_str(),
@@ -289,8 +307,9 @@ NodeStatus VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverv
         return NodeStatus::SUCCESS;
     }
 
-    RCLCPP_WARN(
-        node_ptr_->get_logger(),
+    // Per-attempt: every caller retries; exhausting the retry fails the mode.
+    RCLCPP_INFO_THROTTLE(
+        node_ptr_->get_logger(), LogThrottleClock(), 2000,
         "VerifyPowerlineDetectedConditionNode::verifyLineMatchesPowerlineOverview(): %s: Overview line id %d not matched; best detected line id %d distance %.3f m exceeds strict %.3f m and relaxed/unambiguous gate %.3f m with nearest_other_distance %.3f m and ambiguity_margin %.3f m",
         name().c_str(),
         powerline_overview_required_line_id,
@@ -320,6 +339,35 @@ NodeStatus VerifyPowerlineDetectedConditionNode::onTick(const std::shared_ptr<ii
         return NodeStatus::FAILURE;
     }
 
+    // Held lines (mapper paused, frozen or stopped) are no detection.
+    if (IsHeldPowerlineEstimate(last_msg->estimate)) {
+        RCLCPP_WARN_THROTTLE(
+            node_ptr_->get_logger(),
+            *node_ptr_->get_clock(),
+            2000,
+            "VerifyPowerlineDetectedConditionNode::onTick(): %s: the PL mapper's lines are %s, not measured; not a detection",
+            name().c_str(),
+            PowerlineEstimateLabel(last_msg->estimate).c_str()
+        );
+        setOutput("n_lines", 0);
+        return NodeStatus::FAILURE;
+    }
+
+    // Fault injection (fault-* missions only; nothing is armed otherwise).
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed()) {
+        if (const auto effect = injector.Take(iii_drone::mission::FaultKind::PowerlineNotDetected)) {
+            RCLCPP_WARN(  // log: once-per-goal
+                node_ptr_->get_logger(),
+                "FAULT INJECTION powerline_not_detected: %s: reporting the line as not detected (%d)",
+                name().c_str(),
+                effect->effect_number
+            );
+            setOutput("n_lines", 0);
+            return NodeStatus::FAILURE;
+        }
+    }
+
     unsigned int required_n_lines;
     unsigned int n_lines;
 
@@ -336,18 +384,48 @@ NodeStatus VerifyPowerlineDetectedConditionNode::onTick(const std::shared_ptr<ii
     if (powerline_overview_required_line_id >= 0) {
         iii_drone_interfaces::msg::Powerline powerline_overview;
         if (!getInput("powerline_overview", powerline_overview)) {
-            RCLCPP_WARN(
-                node_ptr_->get_logger(),
+            RCLCPP_WARN_THROTTLE(
+                node_ptr_->get_logger(), LogThrottleClock(), 10000,
                 "VerifyPowerlineDetectedConditionNode::onTick(): %s: powerline_overview input not provided",
                 name().c_str()
             );
             return NodeStatus::FAILURE;
         }
 
+        {
+            std::optional<iii_drone_interfaces::msg::LocalFrameOrigin> overview_origin;
+            iii_drone_interfaces::msg::LocalFrameOrigin overview_origin_value;
+            if (getInput("powerline_overview_origin", overview_origin_value)) {
+                overview_origin = overview_origin_value;
+            }
+            std::optional<iii_drone_interfaces::msg::PylonOverview> pylons;
+            iii_drone_interfaces::msg::PylonOverview pylons_value;
+            if (getInput("stored_pylon_overview", pylons_value) && !pylons_value.pylons.empty()) {
+                pylons = pylons_value;
+            }
+            const std::string rejection = OverviewOriginRejection(
+                overview_origin,
+                pylons,
+                world_origin_ ? world_origin_->latest() : std::nullopt,
+                node_ptr_->now()
+            );
+            if (!rejection.empty()) {
+                RCLCPP_ERROR_THROTTLE(
+                    node_ptr_->get_logger(),
+                    *node_ptr_->get_clock(),
+                    5000,
+                    "VerifyPowerlineDetectedConditionNode::onTick(): %s: Refusing the stored overview: %s",
+                    name().c_str(),
+                    rejection.c_str()
+                );
+                return NodeStatus::FAILURE;
+            }
+        }
+
         double line_match_distance_threshold_m;
         if (!getInput("line_match_distance_threshold_m", line_match_distance_threshold_m)) {
-            RCLCPP_WARN(
-                node_ptr_->get_logger(),
+            RCLCPP_WARN_THROTTLE(
+                node_ptr_->get_logger(), LogThrottleClock(), 10000,
                 "VerifyPowerlineDetectedConditionNode::onTick(): %s: line_match_distance_threshold_m input not provided",
                 name().c_str()
             );
@@ -391,8 +469,8 @@ NodeStatus VerifyPowerlineDetectedConditionNode::onTick(const std::shared_ptr<ii
                         overview_axes->direction_no_z,
                         max_mismatch_rad
                     )) {
-                    RCLCPP_WARN(
-                        node_ptr_->get_logger(),
+                    RCLCPP_WARN_THROTTLE(
+                        node_ptr_->get_logger(), LogThrottleClock(), 5000,
                         "VerifyPowerlineDetectedConditionNode::onTick(): %s: mapper direction differs from pylon span by more than %.3f rad; using pylon direction for live-line association",
                         name().c_str(),
                         max_mismatch_rad
@@ -400,8 +478,8 @@ NodeStatus VerifyPowerlineDetectedConditionNode::onTick(const std::shared_ptr<ii
                 }
                 comparison_direction = pylon_axes->direction;
             } else {
-                RCLCPP_WARN(
-                    node_ptr_->get_logger(),
+                RCLCPP_WARN_THROTTLE(
+                    node_ptr_->get_logger(), LogThrottleClock(), 5000,
                     "VerifyPowerlineDetectedConditionNode::onTick(): %s: stored pylon span is degenerate; retaining mapper direction for live-line association",
                     name().c_str()
                 );

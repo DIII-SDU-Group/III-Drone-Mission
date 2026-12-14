@@ -1,0 +1,30 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultReleaseConfirmTimeoutArm">
+    <!-- Fault Release Deadline (mission fault-release-confirm-timeout, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to reach_cable, which runs the production tree unchanged.
+
+         The release-deadline exercise (cable landing rework, spec G1). Reach Cable
+         flies the real approach (FlyToObject and HoverByObject 1.5 m below the
+         conductor), closes the gripper (verified), and the first landing reports
+         ACCEPTED then ACTION_ABORTED without a landing goal (no contact). The
+         release decision then sees neither an OPEN from the board nor PX4's
+         own-thrust hover (injected), as after a landing whose gripper still reports
+         CLOSED: when /behavior/cable_landing_release_confirm_timeout_s (5 s) elapses
+         the gripper is NOT opened, no further attempt is made, and the mode fails
+         into Hold at the staging position with the gripper still commanded CLOSE
+         (armed). End it from the GUI: Open on the Payload page, then Land or fly
+         away.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultReleaseConfirmTimeoutArm">
+        <Sequence name="fault_release_confirm_timeout_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Release Deadline: arming the fault-injection exercise fault-release-confirm-timeout" log_level="2"/>
+            <InjectFault name="abort_first_cable_landing" fault="cable_landing_aborted" mode="reach_cable" duration_s="900" count="1"/>
+            <InjectFault name="release_hover_unconfirmed" fault="release_hover_unconfirmed" mode="reach_cable" duration_s="900" count="1"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

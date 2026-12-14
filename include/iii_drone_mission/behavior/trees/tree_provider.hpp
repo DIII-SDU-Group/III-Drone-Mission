@@ -65,10 +65,19 @@ namespace behavior {
 
     class TreeProvider : public rclcpp::Node {
     public:
+        /**
+         * The node ignores the process's global ROS arguments: the mission
+         * executor's name and namespace remaps would rename it. Its managed
+         * parameters start from managed_parameter_overrides instead (the
+         * executor's own overrides from the profile parameter file); the
+         * configuration server then keeps them in sync (it is a managed
+         * parameter node of the system specification).
+         */
         TreeProvider(
             tf2_ros::Buffer::SharedPtr tf_buffer,
             iii_drone::mission::MissionSpecification::SharedPtr mission_specification,
-            std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer
+            std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer,
+            const std::vector<rclcpp::Parameter> & managed_parameter_overrides = {}
         );
 
         void Configure(
@@ -81,6 +90,19 @@ namespace behavior {
 
         TreeExecutor::SharedPtr GetTreeExecutor(const std::string& name) const;
         void ClearGlobalBlackboard(const std::string & reason);
+        /**
+         * A new mission run (or a standalone mode start) begins from the
+         * beginning: the global blackboard and every tree's own blackboard are
+         * emptied, so nothing an earlier run wrote is read again. Armed fault
+         * injections and pending runtime intents are not touched (they are the
+         * operator's input for this run, cleared when a run ends).
+         */
+        void BeginFreshRun();
+        /** A tree of an earlier execution is still being torn down. */
+        bool AnyTreeStopping() const;
+        // Expires the runtime intents of the previous mode activation that no
+        // tree applied (see RuntimeIntentBuffer).
+        void BeginModeActivation(const std::string & mode_key);
         iii_drone::configuration::Configuration::SharedPtr phaseWaypointConfiguration() const;
 
         const BT::BehaviorTreeFactory & factory() const {
@@ -93,6 +115,9 @@ namespace behavior {
         typedef std::shared_ptr<TreeProvider> SharedPtr;
 
     private:
+        /// Clears every armed fault of a fault-* mission (FaultInjector).
+        void clearFaultInjection(const std::string & reason);
+
         tf2_ros::Buffer::SharedPtr tf_buffer_;
 
         iii_drone::control::maneuver::ManeuverReferenceClient::SharedPtr maneuver_reference_client_;

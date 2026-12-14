@@ -43,7 +43,6 @@ int main(int argc, char **argv) {
     // mode_test.doRegister();
 
     Configurator<rclcpp::Node>::SharedPtr configurator = std::make_shared<Configurator<rclcpp::Node>>(node.get(), node->get_name());
-    configurator->DeclareParameter("/mission/mission_specification_file", rclcpp::ParameterType::PARAMETER_STRING);
     configurator->DeclareParameter("/mission/use_nans_when_hovering", rclcpp::ParameterType::PARAMETER_BOOL);
     configurator->DeclareParameter("/mission/max_failed_attempts_during_maneuver", rclcpp::ParameterType::PARAMETER_INTEGER);
     configurator->DeclareParameter("/mission/wait_for_maneuver_start_timeout_ms", rclcpp::ParameterType::PARAMETER_INTEGER);
@@ -63,6 +62,7 @@ int main(int argc, char **argv) {
     configurator->DeclareParameter("/control/maneuver_controller/controlled_cancel_max_jerk_m_s3", rclcpp::ParameterType::PARAMETER_DOUBLE);
     configurator->DeclareParameter("/control/maneuver_controller/controlled_cancel_max_yaw_deceleration_rad_s2", rclcpp::ParameterType::PARAMETER_DOUBLE);
     configurator->DeclareParameter("/control/maneuver_controller/controlled_cancel_max_yaw_jerk_rad_s3", rclcpp::ParameterType::PARAMETER_DOUBLE);
+    configurator->DeclareParameter("/control/trajectory_interpolator/interpolation_max_jerk_m_s3", rclcpp::ParameterType::PARAMETER_DOUBLE);
     configurator->DeclareParameter("/control/maneuver_controller/controlled_cancel_velocity_threshold_m_s", rclcpp::ParameterType::PARAMETER_DOUBLE);
     configurator->DeclareParameter("/control/maneuver_controller/controlled_cancel_yaw_rate_threshold_rad_s", rclcpp::ParameterType::PARAMETER_DOUBLE);
     configurator->DeclareParameter("/control/maneuver_controller/controlled_cancel_settle_time_s", rclcpp::ParameterType::PARAMETER_DOUBLE);
@@ -87,6 +87,7 @@ int main(int argc, char **argv) {
         iii_drone::configuration::configuration_entry_t("/control/maneuver_controller/controlled_cancel_max_jerk_m_s3", rclcpp::ParameterType::PARAMETER_DOUBLE),
         iii_drone::configuration::configuration_entry_t("/control/maneuver_controller/controlled_cancel_max_yaw_deceleration_rad_s2", rclcpp::ParameterType::PARAMETER_DOUBLE),
         iii_drone::configuration::configuration_entry_t("/control/maneuver_controller/controlled_cancel_max_yaw_jerk_rad_s3", rclcpp::ParameterType::PARAMETER_DOUBLE),
+        iii_drone::configuration::configuration_entry_t("/control/trajectory_interpolator/interpolation_max_jerk_m_s3", rclcpp::ParameterType::PARAMETER_DOUBLE),
         iii_drone::configuration::configuration_entry_t("/control/maneuver_controller/controlled_cancel_velocity_threshold_m_s", rclcpp::ParameterType::PARAMETER_DOUBLE),
         iii_drone::configuration::configuration_entry_t("/control/maneuver_controller/controlled_cancel_yaw_rate_threshold_rad_s", rclcpp::ParameterType::PARAMETER_DOUBLE),
         iii_drone::configuration::configuration_entry_t("/control/maneuver_controller/controlled_cancel_settle_time_s", rclcpp::ParameterType::PARAMETER_DOUBLE),

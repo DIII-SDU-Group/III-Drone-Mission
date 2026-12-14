@@ -1,0 +1,34 @@
+<root BTCPP_format="4" main_tree_to_execute="FieldModeLoopUpperStop">
+    <!-- Field Upper Stop-and-Go (mission field-mode-loop).
+
+         Stop-and-go around the rectangle at 4 m above the take-off
+         point: stop and hover 1 s at every corner, ending at A. Next mode:
+         Field Lower Blended. -->
+    <BehaviorTree ID="FieldModeLoopUpperStop">
+        <Sequence name="FieldModeLoopUpperStop_sequence">
+
+            <!-- Geometry: rectangle corners A (forward-left), B (back-left),
+                 C (back-right), D (forward-right) of a 3 m x 4 m rectangle
+                 centred on the mission origin, as forward,left,up offsets in
+                 metres at this mode's height above the take-off point; the
+                 heading stays at the start heading. Every mode tree of this
+                 mission carries the same corners. -->
+            <Action ID="OffsetFromOrigin" name="compute_corner_a" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="1.5,2,4" position="{corner_a}" yaw="{heading}"/>
+            <Action ID="OffsetFromOrigin" name="compute_corner_b" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="-1.5,2,4" position="{corner_b}"/>
+            <Action ID="OffsetFromOrigin" name="compute_corner_c" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="-1.5,-2,4" position="{corner_c}"/>
+            <Action ID="OffsetFromOrigin" name="compute_corner_d" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="1.5,-2,4" position="{corner_d}"/>
+
+            <Action ID="FlyToPosition" name="leg_1_to_corner_a" frame_id="world" target_position="{corner_a}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_after_leg_1" duration_s="1" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="leg_2_to_corner_b" frame_id="world" target_position="{corner_b}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_after_leg_2" duration_s="1" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="leg_3_to_corner_c" frame_id="world" target_position="{corner_c}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_after_leg_3" duration_s="1" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="leg_4_to_corner_d" frame_id="world" target_position="{corner_d}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_after_leg_4" duration_s="1" sustain_action="true"/>
+            <Action ID="FlyToPosition" name="leg_5_to_corner_a" frame_id="world" target_position="{corner_a}" target_yaw="{heading}"/>
+            <Action ID="Hover" name="hover_after_leg_5" duration_s="1" sustain_action="true"/>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

@@ -1,0 +1,21 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultStartStateRetryArm">
+    <!-- Fault Start State (mission fault-start-state-retry, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to inspection_demo, which runs the production tree unchanged.
+
+         Inspection Demo's start-state check (StoreCurrentState, up to 10 tries 0.5 s
+         apart) fails 5 times, then stores the start state; the inspection flies on.
+         End it with Hold. Without the recovery the mode fails into Hold at the start.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultStartStateRetryArm">
+        <Sequence name="fault_start_state_retry_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Start State: arming the fault-injection exercise fault-start-state-retry" log_level="2"/>
+            <InjectFault name="withhold_inspection_start_state" fault="current_state_unavailable" mode="inspection_demo" duration_s="300" count="5"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

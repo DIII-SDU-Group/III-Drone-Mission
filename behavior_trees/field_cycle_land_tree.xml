@@ -1,0 +1,18 @@
+<root BTCPP_format="4" main_tree_to_execute="FieldCycleLand">
+    <!-- Field Land (mission field-cycle, last mode): PX4 lands the vehicle
+         where it is (above the take-off point after the shuttle); PX4
+         disarms it after landing. -->
+    <BehaviorTree ID="FieldCycleLand">
+        <Sequence name="FieldCycleLand_sequence">
+
+            <Action ID="LogMessage" name="log_landing" message="Field Land: landing" log_level="1"/>
+            <Action
+                ID="ModeExecutorAction"
+                name="land"
+                action_request_type="2"
+            />
+            <Action ID="LogMessage" name="log_landed" message="Field Land: landed" log_level="1"/>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

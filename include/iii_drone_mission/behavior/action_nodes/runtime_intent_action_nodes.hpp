@@ -7,6 +7,7 @@
 /*****************************************************************************/
 // Std:
 
+#include <iii_drone_configuration/configuration.hpp>
 #include <memory>
 #include <string>
 
@@ -36,6 +37,32 @@ namespace behavior {
     class ApplyPendingIntentUpdatesActionNode : public BT::SyncActionNode {
     public:
         ApplyPendingIntentUpdatesActionNode(
+            const std::string & name,
+            const BT::NodeConfig & config,
+            std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer,
+            BT::Blackboard::Ptr global_blackboard,
+            std::shared_ptr<rclcpp::Node> node
+        );
+
+        static BT::PortsList providedPorts();
+
+        BT::NodeStatus tick() override;
+
+    private:
+        std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer_;
+        BT::Blackboard::Ptr global_blackboard_;
+        std::shared_ptr<rclcpp::Node> node_;
+    };
+
+    /**
+     * What the flag asks for is under way: a request of the flag applied
+     * in this tick, pending, or arriving later in this mode activation is
+     * served by it (cleared, logged, and reported as served) instead of
+     * starting it again.
+     */
+    class ServeRuntimeIntentActionNode : public BT::SyncActionNode {
+    public:
+        ServeRuntimeIntentActionNode(
             const std::string & name,
             const BT::NodeConfig & config,
             std::shared_ptr<iii_drone::mission::RuntimeIntentBuffer> runtime_intent_buffer,
@@ -83,6 +110,29 @@ namespace behavior {
 
     private:
         BT::Blackboard::Ptr global_blackboard_;
+    };
+
+    /**
+     * @brief SUCCESS when the bool configuration parameter `parameter` is
+     * true, read at every tick (runtime-editable in the field).
+     */
+    class ConfigurationBoolConditionNode : public BT::SyncActionNode {
+    public:
+        ConfigurationBoolConditionNode(
+            const std::string & name,
+            const BT::NodeConfig & config,
+            iii_drone::configuration::Configuration::SharedPtr configuration
+        );
+
+        static BT::PortsList providedPorts();
+
+        BT::NodeStatus tick() override;
+
+        /** The parameters it may read (each one named, for the schema scan). */
+        static constexpr const char * kPlMapperStartOnDepartureParameter = "/behavior/pl_mapper_start_on_departure";
+
+    private:
+        iii_drone::configuration::Configuration::SharedPtr configuration_;
     };
 
     class SetBlackboardStringActionNode : public BT::SyncActionNode {

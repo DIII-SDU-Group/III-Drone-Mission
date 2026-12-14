@@ -3,9 +3,15 @@
 /*****************************************************************************/
 
 #include <iii_drone_mission/behavior/condition_nodes/get_gripper_alignment_yaw_condition_node.hpp>
+#include <iii_drone_core/utils/vehicle_clock.hpp>
+#include <iii_drone_mission/mission/fault_injector.hpp>
+#include <iii_drone_mission/behavior/powerline_geometry.hpp>
+#include <iii_drone_mission/mission/camera_direction_state.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <optional>
 
 using namespace iii_drone::behavior;
 using namespace iii_drone::adapters;
@@ -15,20 +21,21 @@ using namespace iii_drone::math;
 using namespace BT;
 
 namespace {
-
-double wrapToPi(double angle) {
-    return std::atan2(std::sin(angle), std::cos(angle));
+// The tree ticks at its own rate: a log on a path that repeats while the tree
+// retries is throttled on this steady clock (docs/logging-conventions.md).
+rclcpp::Clock & LogThrottleClock() {
+    static rclcpp::Clock clock(RCL_STEADY_TIME);
+    return clock;
 }
+}  // namespace
 
-double wrapCableAxisYawError(double angle) {
-    angle = wrapToPi(angle);
-    if (angle > M_PI_2) {
-        angle -= M_PI;
-    } else if (angle < -M_PI_2) {
-        angle += M_PI;
-    }
-    return angle;
-}
+
+using iii_drone::behavior::powerline_geometry::WrapCableAxisYawError;
+
+namespace {
+
+constexpr char kCorridorToleranceParameter[] = "/behavior/gripper_alignment_corridor_tolerance_rad";
+constexpr double kDefaultCorridorToleranceRad = 0.35;
 
 }  // namespace
 
@@ -40,13 +47,41 @@ GetGripperAlignmentYawConditionNode::GetGripperAlignmentYawConditionNode(
     const std::string & name, 
     const NodeConfig & conf,
     const RosNodeParams & params,
-    std::shared_ptr<tf2_ros::Buffer> tf_buffer
+    std::shared_ptr<tf2_ros::Buffer> tf_buffer,
+    iii_drone::configuration::Configuration::SharedPtr configuration
 ) : RosTopicSubNode<iii_drone_interfaces::msg::Powerline>(
         name, 
         conf, 
         params
 ),  node_(params.nh.lock()),
-    tf_buffer_(tf_buffer) { }
+    tf_buffer_(tf_buffer),
+    configuration_(std::move(configuration)) { }
+
+double GetGripperAlignmentYawConditionNode::CorridorToleranceRad(
+    const iii_drone::configuration::Configuration::SharedPtr & configuration
+) {
+    try {
+        if (configuration && configuration->HasParameter(kCorridorToleranceParameter)) {
+            const double tolerance = configuration->GetParameter(kCorridorToleranceParameter).as_double();
+            if (std::isfinite(tolerance) && tolerance > 0.0) {
+                return tolerance;
+            }
+        }
+    } catch (const std::exception &) {
+        // Not readable: the conservative default applies.
+    }
+    return kDefaultCorridorToleranceRad;
+}
+
+void GetGripperAlignmentYawConditionNode::holdWithoutCableYaw(const std::string & reason) {
+    iii_drone::mission::CameraDirectionState::Process().NoteHold(reason);
+    RCLCPP_WARN_THROTTLE(
+        node_->get_logger(), *node_->get_clock(), 2000,
+        "GetGripperAlignmentYawConditionNode::onTick(): %s",
+        reason.c_str()
+    );
+    resetSettlingState();
+}
 
 PortsList GetGripperAlignmentYawConditionNode::providedPorts() {
 
@@ -55,6 +90,7 @@ PortsList GetGripperAlignmentYawConditionNode::providedPorts() {
         InputPort<double>("settling_window_s", 1.5, "Required duration of stable live cable-axis samples."),
         InputPort<double>("settling_max_yaw_deviation_rad", 0.08, "Maximum cable-axis deviation from the live sample mean."),
         InputPort<int>("settling_min_samples", 6, "Minimum number of distinct live perception samples."),
+        InputPort<double>("corridor_axis_yaw", "World yaw of the known corridor axis (PowerlineWaypointProvider). A live cable axis further than /behavior/gripper_alignment_corridor_tolerance_rad from it is never taken."),
         OutputPort<float>("target_yaw")
     });
 
@@ -66,6 +102,30 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
 
     if (!last_msg) {
         RCLCPP_DEBUG(node_->get_logger(), "GetGripperAlignmentYawConditionNode::onTick(): No powerline message received.");
+        return NodeStatus::FAILURE;
+    }
+
+    // Fault injection (fault-* missions only; nothing is armed otherwise):
+    // the live cable yaw does not settle.
+    auto & injector = iii_drone::mission::FaultInjector::Instance();
+    if (injector.AnyArmed()) {
+        if (injector.Take(iii_drone::mission::FaultKind::CableYawUnsettled)) {
+            RCLCPP_WARN_THROTTLE(
+                node_->get_logger(), *node_->get_clock(), 2000,
+                "FAULT INJECTION cable_yaw_unsettled: the live cable yaw is reported as not settled"
+            );
+            resetSettlingState();
+            return NodeStatus::FAILURE;
+        }
+    }
+
+    // Low light or no cable in view: the camera gives no usable direction.
+    // Hold (the tree hovers and re-detects, then fails into Hold) and never
+    // take a cable yaw.
+    if (const auto unavailable = iii_drone::mission::CameraDirectionState::Process().Unavailable()) {
+        holdWithoutCableYaw(
+            "camera direction unavailable (" + *unavailable + "); holding the yaw, no cable alignment"
+        );
         return NodeStatus::FAILURE;
     }
 
@@ -109,8 +169,8 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
             target_line = powerline_adapter.single_line_adapters().front();
         }
     } catch (std::runtime_error & ex) {
-        RCLCPP_ERROR(
-            node_->get_logger(),
+        RCLCPP_ERROR_THROTTLE(
+            node_->get_logger(), LogThrottleClock(), 2000,
             "GetGripperAlignmentYawConditionNode::onTick(): Could not select target line: %s",
             ex.what()
         );
@@ -129,8 +189,8 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
             "cable_gripper"
         );
     } catch (tf2::TransformException & ex) {
-        RCLCPP_ERROR(
-            node_->get_logger(),
+        RCLCPP_ERROR_THROTTLE(
+            node_->get_logger(), LogThrottleClock(), 2000,
             "GetGripperAlignmentYawConditionNode::onTick(): Could not transform cable quaternion to gripper frame: %s",
             ex.what()
         );
@@ -145,16 +205,58 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
             tf2::TimePointZero
         );
     } catch (tf2::TransformException & ex) {
-        RCLCPP_ERROR(
-            node_->get_logger(),
+        RCLCPP_ERROR_THROTTLE(
+            node_->get_logger(), LogThrottleClock(), 2000,
             "GetGripperAlignmentYawConditionNode::onTick(): Could not transform drone to world frame: %s",
             ex.what()
         );
         return NodeStatus::FAILURE;
     }
 
+    // The live cable axis must agree with the corridor axis known from the
+    // stored overview (12-08 15-30-16Z: an 83 deg turn on a direction that
+    // had wandered by about 90 deg).
+    double corridor_axis_yaw = 0.0;
+    if (getInput("corridor_axis_yaw", corridor_axis_yaw) && std::isfinite(corridor_axis_yaw)) {
+        std::optional<double> line_axis_yaw;
+        try {
+            // At the latest world <- drone transform, as current_yaw below:
+            // that transform is stamped in PX4 time, not in the perception
+            // clock of the line's stamp, so a lookup at that stamp fails
+            // (in SIM on every tick: no landing attempt could start).
+            geometry_msgs::msg::QuaternionStamped latest_q_cable_msg = source_q_cable_msg;
+            latest_q_cable_msg.header.stamp = builtin_interfaces::msg::Time();
+            const auto world_q_cable_msg = tf_buffer_->transform(latest_q_cable_msg, "world");
+            line_axis_yaw = powerline_geometry::CableAxisWorldYaw(
+                quaternionFromQuaternionMsg(world_q_cable_msg.quaternion));
+        } catch (tf2::TransformException & ex) {
+            RCLCPP_ERROR_THROTTLE(
+                node_->get_logger(), LogThrottleClock(), 2000,
+                "GetGripperAlignmentYawConditionNode::onTick(): Could not transform cable quaternion to world frame: %s",
+                ex.what()
+            );
+            return NodeStatus::FAILURE;
+        }
+        const double tolerance = CorridorToleranceRad(configuration_);
+        if (!line_axis_yaw ||
+            !powerline_geometry::CableAxisWithinCorridor(*line_axis_yaw, corridor_axis_yaw, tolerance))
+        {
+            char reason[256];
+            std::snprintf(
+                reason, sizeof(reason),
+                "live cable axis %.1f deg is %.1f deg off the corridor axis %.1f deg (tolerance %.1f deg); holding the yaw, no cable alignment",
+                line_axis_yaw ? *line_axis_yaw * 180.0 / M_PI : NAN,
+                line_axis_yaw ? std::abs(WrapCableAxisYawError(*line_axis_yaw - corridor_axis_yaw)) * 180.0 / M_PI : NAN,
+                corridor_axis_yaw * 180.0 / M_PI,
+                tolerance * 180.0 / M_PI
+            );
+            holdWithoutCableYaw(reason);
+            return NodeStatus::FAILURE;
+        }
+    }
+
     const double raw_yaw_error = quatToEul(quaternionFromQuaternionMsg(gripper_q_cable_msg.quaternion))[2];
-    const double yaw_error = wrapCableAxisYawError(raw_yaw_error);
+    const double yaw_error = WrapCableAxisYawError(raw_yaw_error);
     const double current_yaw = quatToEul(quaternionFromTransformMsg(world_T_drone_msg.transform))[2];
     const double live_target_yaw = current_yaw + yaw_error;
 
@@ -171,8 +273,10 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
     getInput("settling_max_yaw_deviation_rad", settling_max_yaw_deviation_rad);
     getInput("settling_min_samples", settling_min_samples);
 
-    const auto now = std::chrono::steady_clock::now();
-    const double live_axis_yaw = wrapCableAxisYawError(live_target_yaw);
+    // Perception samples of the (simulated) world: the settling window is in
+    // vehicle time (simulation time under use_sim_time).
+    const auto now = iii_drone::utils::VehicleNow(node_->get_clock());
+    const double live_axis_yaw = WrapCableAxisYawError(live_target_yaw);
 
     const auto settled_axis_yaw = yaw_settler_.addSample(
         live_axis_yaw,
@@ -199,7 +303,7 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
         return NodeStatus::FAILURE;
     }
 
-    const double target_yaw = current_yaw + wrapCableAxisYawError(*settled_axis_yaw - current_yaw);
+    const double target_yaw = current_yaw + WrapCableAxisYawError(*settled_axis_yaw - current_yaw);
 
     setOutput("target_yaw", static_cast<float>(target_yaw));
 
@@ -213,8 +317,8 @@ NodeStatus GetGripperAlignmentYawConditionNode::onTick(const std::shared_ptr<iii
         target_line.frame_id().c_str()
     );
 
-    RCLCPP_INFO(
-        node_->get_logger(),
+    RCLCPP_INFO_THROTTLE(
+        node_->get_logger(), LogThrottleClock(), 1000,
         "GetGripperAlignmentYawConditionNode::onTick(): Target line id=%d frame=%s orientation_source=settled_live_perception samples=%zu span_s=%.2f max_deviation_rad=%.3f current_yaw=%f raw_gripper_yaw_error=%f yaw_error=%f target_yaw=%f",
         target_line.id(),
         target_line.frame_id().c_str(),
@@ -256,7 +360,7 @@ std::optional<double> CableAxisYawSettler::addSample(
     for (const auto & sample : samples_) {
         max_deviation_rad_ = std::max(
             max_deviation_rad_,
-            std::abs(wrapCableAxisYawError(sample.axis_yaw - mean_axis_yaw))
+            std::abs(WrapCableAxisYawError(sample.axis_yaw - mean_axis_yaw))
         );
     }
 

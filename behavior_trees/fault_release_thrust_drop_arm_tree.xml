@@ -1,0 +1,27 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultReleaseThrustDropArm">
+    <!-- Fault Thrust Drop (mission fault-release-thrust-drop, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to reach_cable, which runs the production tree unchanged.
+
+         Reach Cable lands, Cable Charging leaves on the injected Leave after 20 s,
+         Leave Cable arms, pushes, passes the release gate and opens the gripper; the
+         release guard then reports PX4's thrust below 0.8x hover (injected) before
+         CableTakeoff is accepted. The take-off attempts are halted, the gripper is
+         re-closed (armed; it latches again while pressed against the conductor) and
+         Leave Cable fails into Hold. Nothing disarms. Recover with Land in QGC (PX4
+         lands on the cable and disarms) or open the gripper from the GUI and fly
+         away manually.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultReleaseThrustDropArm">
+        <Sequence name="fault_release_thrust_drop_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Thrust Drop: arming the fault-injection exercise fault-release-thrust-drop" log_level="2"/>
+            <InjectFault name="operator_leave_cable" fault="operator_intent" mode="cable_charging" delay_s="20" duration_s="900" intent_flag="charging.interrupt_requested"/>
+            <InjectFault name="release_thrust_drop" fault="release_thrust_drop" mode="leave_cable" duration_s="900" count="1"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

@@ -1,0 +1,24 @@
+# Powerline approach without contact (real, sim, hil; experimental): stage
+# P2 of the field test. Needs perception and overview, not the charger/gripper
+# (payload): it sends no gripper command and no cable landing.
+#
+# Powerline Approach: from a steady hover at the inspection start, after the
+# operator's manual overview and pylon captures, fly the overview route to
+# the sensing position below the lines, start the PL mapper, confirm the live
+# lines against the overview, settle the live cable yaw (with the perception
+# recoveries of Reach Cable), then FlyToObject and HoverByObject to 1.5 m
+# (/behavior/target_cable_distance) below the target conductor, and end in
+# /mission/mission_done_select_mode (PX4 Hold) there; the pilot takes over.
+# The same sequence and checks as Reach Cable up to that hover. Any failure
+# ends it in Hold where it is.
+required_capabilities:
+  - "perception"
+  - "overview"
+
+executor_owned_mode: "powerline_approach"
+
+entries:
+  - key: "powerline_approach"
+    mode_name: "Powerline Approach"
+    behavior_tree_xml_file: "behavior_trees/powerline_approach_tree.xml"
+    allow_activate_when_disarmed: false

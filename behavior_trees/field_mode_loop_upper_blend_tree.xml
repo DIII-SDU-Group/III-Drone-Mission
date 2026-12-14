@@ -1,0 +1,38 @@
+<root BTCPP_format="4" main_tree_to_execute="FieldModeLoopUpperBlend">
+    <!-- Field Upper Blended (mission field-mode-loop).
+
+         One blended lap around the rectangle at 4 m above the take-off
+         point: a waypoint path through B, C and D that blends at those
+         corners and stops back at A; then a 1 s hover at A. Next mode:
+         Field Lower Stop-and-Go. -->
+    <BehaviorTree ID="FieldModeLoopUpperBlend">
+        <Sequence name="FieldModeLoopUpperBlend_sequence">
+
+            <!-- Geometry: rectangle corners A (forward-left), B (back-left),
+                 C (back-right), D (forward-right) of a 3 m x 4 m rectangle
+                 centred on the mission origin, as forward,left,up offsets in
+                 metres at this mode's height above the take-off point; the
+                 heading stays at the start heading. Every mode tree of this
+                 mission carries the same corners. -->
+            <Action ID="OffsetFromOrigin" name="compute_corner_a" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="1.5,2,4" position="{corner_a}" yaw="{heading}"/>
+            <Action ID="OffsetFromOrigin" name="compute_corner_b" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="-1.5,2,4" position="{corner_b}"/>
+            <Action ID="OffsetFromOrigin" name="compute_corner_c" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="-1.5,-2,4" position="{corner_c}"/>
+            <Action ID="OffsetFromOrigin" name="compute_corner_d" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offset="1.5,-2,4" position="{corner_d}"/>
+
+            <!-- The previous mode ends in a hover at A: one waypoint path
+                 B, C, D, A, blended at B, C and D and stopping at A. -->
+            <Action ID="OffsetPathFromOrigin" name="compute_lap_waypoints" origin="{@field_origin}" origin_yaw="{@field_origin_yaw}" offsets="-1.5,2,4; -1.5,-2,4; 1.5,-2,4; 1.5,2,4" waypoints="{lap_waypoints}"/>
+            <Action
+                ID="FollowWaypointPath"
+                name="blended_lap"
+                frame_id="world"
+                waypoints="{lap_waypoints}"
+                repeat="false"
+                target_yaw="{heading}"
+                blend_radius_m="0.5"
+            />
+            <Action ID="Hover" name="hover_at_corner_a" duration_s="1" sustain_action="true"/>
+
+        </Sequence>
+    </BehaviorTree>
+</root>

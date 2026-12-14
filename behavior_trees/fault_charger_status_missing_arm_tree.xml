@@ -1,0 +1,25 @@
+<root BTCPP_format="4" main_tree_to_execute="FaultChargerStatusMissingArm">
+    <!-- Fault Charger Status (mission fault-charger-status-missing, executor-owned mode): arms
+         this exercise's faults, holds the handover position for 3 s, then hands
+         over to inspection_demo, which runs the production tree unchanged.
+
+         As fault-battery-low-recharge up to the cable. On the cable Cable Charging
+         has no charger status: after the 10 s minimum stay it logs 'Waiting for
+         charger status' every 5 s and stays on the cable (no timeout) until the
+         injected Leave after 60 s; Leave Cable takes off and the inspection resumes.
+         End it with Hold.
+
+         Every fault is software only, applies only in the mode it names, and
+         is cleared when the run ends (completion, Hold or any other mode
+         change, failure, executor deactivation); see
+         include/iii_drone_mission/mission/fault_injector.hpp. -->
+    <BehaviorTree ID="FaultChargerStatusMissingArm">
+        <Sequence name="fault_charger_status_missing_arm_sequence">
+            <Action ID="LogMessage" name="log_fault_exercise" message="Fault Charger Status: arming the fault-injection exercise fault-charger-status-missing" log_level="2"/>
+            <InjectFault name="report_battery_low" fault="battery_voltage_low" mode="inspection_demo" delay_s="60" duration_s="900" value="10.0"/>
+            <InjectFault name="withhold_charger_status" fault="charger_status_missing" mode="cable_charging" duration_s="900"/>
+            <InjectFault name="operator_leave_cable" fault="operator_intent" mode="cable_charging" delay_s="60" duration_s="900" intent_flag="charging.interrupt_requested"/>
+            <Action ID="Hover" name="hold_handover_position" duration_s="3" sustain_action="true"/>
+        </Sequence>
+    </BehaviorTree>
+</root>

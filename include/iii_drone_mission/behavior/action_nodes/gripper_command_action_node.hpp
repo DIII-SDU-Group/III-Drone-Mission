@@ -17,7 +17,7 @@
 /*****************************************************************************/
 // III-Drone-Interfaces:
 
-#include <iii_drone_interfaces/srv/gripper_command.hpp>
+#include <magnetic_charger_gripper_interfaces/srv/gripper_command.hpp>
 
 /*****************************************************************************/
 // BT.CPP:
@@ -32,7 +32,7 @@
 namespace iii_drone {
 namespace behavior {
 
-    class GripperCommandActionNode : public BT::RosServiceNode<iii_drone_interfaces::srv::GripperCommand> {
+    class GripperCommandActionNode : public BT::RosServiceNode<magnetic_charger_gripper_interfaces::srv::GripperCommand> {
     public:
         GripperCommandActionNode(
             const std::string & name, 
@@ -42,12 +42,16 @@ namespace behavior {
 
         static BT::PortsList providedPorts();
 
+        /** Mission Exit guard: no command leaves an exited mission's tree. */
+        BT::NodeStatus tick() override;
+
         bool setRequest(Request::SharedPtr & request) override;
 
         BT::NodeStatus onResponseReceived(const Response::SharedPtr & response) override;
 
     private:
         rclcpp::Node::SharedPtr node_ptr_;
+        std::string service_endpoint_;
 
     };
 
