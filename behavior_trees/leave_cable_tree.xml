@@ -88,14 +88,15 @@
                         duration_s="10."
                         stop_maneuver_after_timeout_ms="20000"
                     />
-                    <!-- Field 2026-12-14: held against the conductor PX4's
-                         land detector reports maybe_landed / ground_contact
-                         for ~5 s after takeoff; the established push, PX4's
-                         takeoff (not landed) and the thrust gate the open. -->
+                    <!-- Field 2026-12-14: PX4 reports airborne (no landed,
+                         maybe_landed, ground_contact) as soon as the push
+                         lifts the vehicle off its rest (flight
+                         2026-12-14_10-37-31Z); the wait was the post-takeoff
+                         floor, now 1 s after PX4's takeoff. -->
                     <Action ID="CableReleaseGate" name="release_gate_before_gripper_open"
                         hold_ms="1000"
                         timeout_ms="10000"
-                        require_airborne="false"
+                        require_airborne="true"
                         min_time_since_takeoff_s="1.0"
                     />
                     <Action 
@@ -131,7 +132,7 @@
             <Fallback name="take_off_under_release_guard_or_reclose">
                 <Decorator ID="GuardCableRelease" name="guard_release_until_takeoff_accepted"
                     takeoff_state="{takeoff_terminal_state}"
-                    require_airborne="false"
+                    require_airborne="true"
                 >
                     <Sequence name="cable_takeoff_after_release_sequence">
                         <Action
