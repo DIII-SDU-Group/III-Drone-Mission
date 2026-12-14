@@ -211,7 +211,9 @@ TEST(PowerlineReturnRoute, RotatedCorridorPreservesStartStationAndKeepsVerticalC
     span << -0.8, 0.6, 0.0;
     const point_t middle = Point(2.0, -1.0, 0.0);
     const double station = 6.5;
-    const auto at = [&](double lateral, double z) {
+    // An explicit return type: an Eigen expression returned by value would
+    // keep a reference to the temporary vector_t below (undefined at -O2).
+    const auto at = [&](double lateral, double z) -> point_t {
         return middle + station * span + lateral * cross + iii_drone::types::vector_t(0.0, 0.0, z);
     };
     const point_t start = at(-2.7, 7.0);
