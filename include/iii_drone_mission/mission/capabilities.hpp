@@ -154,6 +154,10 @@ public:
     static constexpr std::chrono::seconds kPollPeriod{2};
     static constexpr std::chrono::seconds kAnswerTimeout{5};
     static constexpr std::chrono::seconds kMaxAnswerAge{6};
+    /// Before a node ever answered, this many consecutive unanswered get_state
+    /// requests (each retried at once) before a WARN: one lost reply at stack
+    /// start under boot load is not a fault (field 2026-12-14 11:08, mmwave).
+    static constexpr int kMissesBeforeWarn{3};
 
     template<typename NodeT>
     static SharedPtr Create(
@@ -193,6 +197,10 @@ public:
 
     const std::map<std::string, std::vector<std::string>> & providers() const { return providers_; }
 
+    /// How long a get_state request may stay unanswered (kAnswerTimeout;
+    /// tests shorten it).
+    void SetAnswerTimeout(std::chrono::steady_clock::duration timeout);
+
 private:
     struct Watched
     {
@@ -207,6 +215,10 @@ private:
         bool seen = false;
         // "has not started" was reported (once, after kStartGrace).
         bool unseen_reported = false;
+        // It answered get_state at least once: a later miss is worth a WARN.
+        bool answered_once = false;
+        // Unanswered get_state requests since its last answer.
+        int consecutive_misses = 0;
     };
 
     // Before a node was ever seen, "not running" is DEBUG for this long.
@@ -222,6 +234,7 @@ private:
     std::map<std::string, std::vector<std::string>> providers_;
     mutable std::mutex mutex_;
     std::map<std::string, Watched> watched_;
+    std::chrono::steady_clock::duration answer_timeout_{kAnswerTimeout};
     std::map<std::string, LifecycleNodeObservation> observations_;
     std::map<std::string, std::vector<std::string>> supervision_entities_;
     SupervisionHealthSample health_;

@@ -248,16 +248,26 @@ void CapabilityMonitor::Poll()
     for (auto & [node, watched] : watched_) {
         auto & observation = observations_[node];
         if (watched.pending) {
-            if (now - watched.requested_at < kAnswerTimeout) {
+            if (now - watched.requested_at < answer_timeout_) {
                 continue;
             }
             watched.client->remove_pending_request(watched.pending_id);
             watched.pending = false;
-            if (observation.problem != "no answer to get_state") {  // log: edge problem
-                RCLCPP_WARN(
-                    logger_, "capability %s: %s did not answer get_state within %lld s",
-                    watched.capabilities.c_str(), node.c_str(),
-                    static_cast<long long>(kAnswerTimeout.count()));
+            ++watched.consecutive_misses;
+            // The request is retried at once below. A node that never answered
+            // yet may lose a reply while the stack starts (discovery, boot
+            // load): WARN only after kMissesBeforeWarn consecutive misses. A
+            // node that answered before and stops answering: WARN at once.
+            const double timeout_s = std::chrono::duration<double>(answer_timeout_).count();
+            if (watched.consecutive_misses == (watched.answered_once ? 1 : kMissesBeforeWarn)) {
+                RCLCPP_WARN(  // log: edge consecutive_misses
+                    logger_, "capability %s: %s did not answer get_state within %.1f s (%d consecutive %s)",
+                    watched.capabilities.c_str(), node.c_str(), timeout_s, watched.consecutive_misses,
+                    watched.consecutive_misses == 1 ? "miss" : "misses");
+            } else {
+                RCLCPP_DEBUG(
+                    logger_, "capability %s: %s did not answer get_state within %.1f s (miss %d), retrying",
+                    watched.capabilities.c_str(), node.c_str(), timeout_s, watched.consecutive_misses);
             }
             observation.answered = false;
             observation.problem = "no answer to get_state";
@@ -318,6 +328,12 @@ void CapabilityMonitor::Poll()
     }
 }
 
+void CapabilityMonitor::SetAnswerTimeout(std::chrono::steady_clock::duration timeout)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    answer_timeout_ = timeout;
+}
+
 void CapabilityMonitor::onAnswer(const std::string & node, const lifecycle_msgs::msg::State & state)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -332,6 +348,8 @@ void CapabilityMonitor::onAnswer(const std::string & node, const lifecycle_msgs:
     const auto watched = watched_.find(node);
     if (watched != watched_.end()) {
         watched->second.pending = false;
+        watched->second.answered_once = true;
+        watched->second.consecutive_misses = 0;
     }
     const bool active = state.id == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE;
     const std::string capabilities = watched != watched_.end() ? watched->second.capabilities : "?";

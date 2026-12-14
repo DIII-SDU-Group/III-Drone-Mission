@@ -20,6 +20,11 @@
 #include <atomic>
 #include <lifecycle_msgs/srv/get_state.hpp>
 #include <vector>
+#include <rcutils/logging.h>
+#include <cstdarg>
+#include <cstdio>
+#include <functional>
+#include <mutex>
 #include "ros_test_isolation.hpp"
 
 namespace mission = iii_drone::mission;
@@ -495,4 +500,147 @@ TEST(MissionCapabilitiesTest, AnUnansweredQueryIsNotActiveAndPollingIsRateBounde
         EXPECT_EQ(missing[0].detail, "cable_camera_manager: no answer to get_state");
     }
     rclcpp::shutdown();
+}
+
+namespace
+{
+
+// WARN lines of the capability monitor about unanswered get_state requests.
+class GetStateWarnCapture
+{
+public:
+    GetStateWarnCapture() : previous_(rcutils_logging_get_output_handler())
+    {
+        count() = 0;
+        rcutils_logging_set_output_handler(&GetStateWarnCapture::handler);
+    }
+    ~GetStateWarnCapture() { rcutils_logging_set_output_handler(previous_); }
+    int warnings() const { return count().load(); }
+
+private:
+    static void handler(const rcutils_log_location_t *, int severity, const char *,
+                        rcutils_time_point_value_t, const char * format, va_list * args)
+    {
+        va_list copy;
+        va_copy(copy, *args);
+        char buffer[2048];
+        std::vsnprintf(buffer, sizeof(buffer), format, copy);
+        va_end(copy);
+        if (severity >= RCUTILS_LOG_SEVERITY_WARN &&
+            std::string(buffer).find("did not answer get_state") != std::string::npos) {
+            ++count();
+        }
+    }
+    static std::atomic<int> & count() { static std::atomic<int> value{0}; return value; }
+    rcutils_logging_output_handler_t previous_;
+};
+
+struct GetStateRun
+{
+    int warnings = 0;
+    int requests = 0;
+    bool active_at_end = false;
+};
+
+// One capability node whose get_state answers request n (1-based) only when
+// `answers(n)`; the monitor polls at 20 Hz with a 300 ms answer timeout for
+// `window` after the first request.
+GetStateRun RunWithDroppedReplies(const std::function<bool(int)> & answers, std::chrono::milliseconds window)
+{
+    using GetState = lifecycle_msgs::srv::GetState;
+    GetStateRun run;
+    iii_drone_test::IsolatedInit();
+    {
+        GetStateWarnCapture capture;
+        auto provider = std::make_shared<rclcpp::Node>("mmwave", "/sensor/mmwave");
+        std::atomic<int> requests{0};
+        std::shared_ptr<rclcpp::Service<GetState>> service;
+        std::mutex service_mutex;
+        service = provider->create_service<GetState>(
+            "/sensor/mmwave/mmwave/get_state",
+            [&](std::shared_ptr<rmw_request_id_t> header, std::shared_ptr<GetState::Request>) {
+                const int number = ++requests;
+                if (!answers(number)) {
+                    return;  // the reply is lost
+                }
+                GetState::Response response;
+                response.current_state.id = State::PRIMARY_STATE_ACTIVE;
+                response.current_state.label = "active";
+                std::lock_guard<std::mutex> lock(service_mutex);
+                service->send_response(*header, response);
+            }
+        );
+
+        auto executor_node = std::make_shared<rclcpp::Node>("capability_retry_test");
+        auto monitor = mission::CapabilityMonitor::Create(
+            *executor_node, mission::ParseCapabilityLifecycleNodes({"perception=/sensor/mmwave/mmwave"}));
+        monitor->SetAnswerTimeout(std::chrono::milliseconds(300));
+
+        rclcpp::executors::MultiThreadedExecutor executor;
+        executor.add_node(provider);
+        executor.add_node(executor_node);
+        std::thread spinner([&executor]() { executor.spin(); });
+
+        // Discovery first: no request is sent before the service is ready.
+        const auto discovered = Clock::now() + std::chrono::seconds(10);
+        while (requests.load() == 0 && Clock::now() < discovered) {
+            monitor->Poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        const auto end = Clock::now() + window;
+        while (Clock::now() < end) {
+            monitor->Poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        run.active_at_end = monitor->Missing({"perception"}).empty();
+        executor.cancel();
+        spinner.join();
+        run.warnings = capture.warnings();
+        run.requests = requests.load();
+    }
+    rclcpp::shutdown();
+    return run;
+}
+
+}  // namespace
+
+// Field 2026-12-14 11:08: mmwave did not answer one get_state at stack start.
+// A lost reply before the node ever answered is retried at once and is no
+// WARN.
+TEST(MissionCapabilitiesTest, OneLostReplyAtStartIsRetriedWithoutAWarning)
+{
+    const auto run = RunWithDroppedReplies([](int number) { return number > 1; }, std::chrono::milliseconds(1500));
+    EXPECT_GE(run.requests, 2);
+    EXPECT_EQ(run.warnings, 0);
+    EXPECT_TRUE(run.active_at_end);
+}
+
+// Two misses before the first answer are no WARN either.
+TEST(MissionCapabilitiesTest, TwoMissesAtStartAreNoWarning)
+{
+    const auto run = RunWithDroppedReplies([](int number) { return number > 2; }, std::chrono::milliseconds(1500));
+    EXPECT_GE(run.requests, 3);
+    EXPECT_EQ(run.warnings, 0);
+    EXPECT_TRUE(run.active_at_end);
+}
+
+// A node that never answers: one WARN after three consecutive misses, not one
+// per miss.
+TEST(MissionCapabilitiesTest, ThreeConsecutiveMissesWarnOnce)
+{
+    const auto run = RunWithDroppedReplies([](int) { return false; }, std::chrono::milliseconds(2500));
+    EXPECT_GE(run.requests, 5);
+    EXPECT_EQ(run.warnings, 1);
+    EXPECT_FALSE(run.active_at_end);
+}
+
+// A node that answered before and then stops answering: WARN at the first
+// miss. Request 1 answers; request 2 follows a poll period (2 s) later and is
+// lost; its miss (0.3 s later) warns.
+TEST(MissionCapabilitiesTest, AMissAfterTheNodeAnsweredWarnsAtOnce)
+{
+    const auto run = RunWithDroppedReplies([](int number) { return number <= 1; }, std::chrono::milliseconds(2900));
+    EXPECT_GE(run.requests, 2);
+    EXPECT_EQ(run.warnings, 1);
+    EXPECT_FALSE(run.active_at_end);
 }
