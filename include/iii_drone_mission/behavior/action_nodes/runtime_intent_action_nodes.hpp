@@ -7,6 +7,7 @@
 /*****************************************************************************/
 // Std:
 
+#include <iii_drone_configuration/configuration.hpp>
 #include <memory>
 #include <string>
 
@@ -109,6 +110,26 @@ namespace behavior {
 
     private:
         BT::Blackboard::Ptr global_blackboard_;
+    };
+
+    /**
+     * @brief SUCCESS when the bool configuration parameter `parameter` is
+     * true, read at every tick (runtime-editable in the field).
+     */
+    class ConfigurationBoolConditionNode : public BT::SyncActionNode {
+    public:
+        ConfigurationBoolConditionNode(
+            const std::string & name,
+            const BT::NodeConfig & config,
+            iii_drone::configuration::Configuration::SharedPtr configuration
+        );
+
+        static BT::PortsList providedPorts();
+
+        BT::NodeStatus tick() override;
+
+    private:
+        iii_drone::configuration::Configuration::SharedPtr configuration_;
     };
 
     class SetBlackboardStringActionNode : public BT::SyncActionNode {

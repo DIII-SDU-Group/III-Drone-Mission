@@ -318,6 +318,32 @@ TEST(CableReleaseGate, OpensOnlyArmedAirborneWithThrustPastLockdown)
     EXPECT_NE(safety::ReleaseGateRefusal(none, T(100.0)), "");
 }
 
+// Field 2026-12-14: on the conductor PX4 reports maybe_landed /
+// ground_contact for seconds after takeoff; without require_airborne only
+// landed and freefall refuse, and the takeoff floor is configurable.
+TEST(CableReleaseGate, WithoutRequireAirborneOnlyLandedRefuses)
+{
+    auto contact = Flying();
+    contact.land->message = Land(false, true);
+    EXPECT_NE(safety::ReleaseGateRefusal(contact, T(100.0)), "");
+    EXPECT_EQ(safety::ReleaseGateRefusal(contact, T(100.0), safety::kReleaseHoverThrustFraction,
+        safety::kMinTimeSinceTakeoffS, false), "");
+    contact.land->message = Land(false, false, true);
+    EXPECT_EQ(safety::ReleaseGateRefusal(contact, T(100.0), safety::kReleaseHoverThrustFraction,
+        safety::kMinTimeSinceTakeoffS, false), "");
+    EXPECT_EQ(safety::ReleaseGuardViolation(contact, T(100.0), safety::kReleaseHoverThrustFraction, false), "");
+    auto landed = Flying();
+    landed.land->message = Land(true);
+    EXPECT_NE(safety::ReleaseGateRefusal(landed, T(100.0), safety::kReleaseHoverThrustFraction,
+        safety::kMinTimeSinceTakeoffS, false), "");
+    EXPECT_NE(safety::ReleaseGuardViolation(landed, T(100.0), safety::kReleaseHoverThrustFraction, false), "");
+
+    auto fresh_takeoff = Flying();
+    fresh_takeoff.status->message = Status(true, 4.5);
+    EXPECT_NE(safety::ReleaseGateRefusal(fresh_takeoff, T(100.0)), "");
+    EXPECT_EQ(safety::ReleaseGateRefusal(fresh_takeoff, T(100.0), safety::kReleaseHoverThrustFraction, 1.0, false), "");
+}
+
 TEST(CableReleaseGuard, ViolatedByLandedDisarmedOrAThrustDrop)
 {
     EXPECT_EQ(safety::ReleaseGuardViolation(Flying(), T(100.0)), "");
@@ -1407,14 +1433,14 @@ TEST(GripperBoardHistory, OpenAndReleaseCountOnlyFramesAfterSince)
     EXPECT_FALSE(history.ReleaseConfirmedSince(T(10.2), T(10.5)));
     history.OnFrame(false, T(11.0));
     EXPECT_TRUE(history.OpenFrameSince(T(10.2), T(11.0)));
-    EXPECT_FALSE(history.ReleaseConfirmedSince(T(10.2), T(11.0))) << "one frame after since";
+    EXPECT_TRUE(history.ReleaseConfirmedSince(T(10.2), T(11.0))) << "one frame after since (field 2026-12-14)";
     history.OnFrame(false, T(12.0));
     EXPECT_TRUE(history.ReleaseConfirmedSince(T(10.2), T(12.0)));
     history.OnFrame(true, T(13.0));
     EXPECT_FALSE(history.OpenFrameSince(T(10.2), T(13.0)));
     EXPECT_FALSE(history.ReleaseConfirmedSince(T(10.2), T(13.0)));
     history.OnFrame(false, T(14.0));
-    EXPECT_FALSE(history.ReleaseConfirmedSince(T(10.2), T(14.0))) << "the CLOSED frame starts the run over";
+    EXPECT_TRUE(history.ReleaseConfirmedSince(T(10.2), T(14.0))) << "the first OPEN frame after the CLOSED one";
     for (double t = 15.0; t < 26.0; t += 1.0) history.OnFrame(false, T(t));
     EXPECT_TRUE(history.ReleaseConfirmedSince(T(10.2), T(25.0))) << "beyond the frames kept: still counted";
     EXPECT_FALSE(history.OpenFrameSince(T(10.2), T(28.0))) << "stale";
@@ -1505,17 +1531,14 @@ TEST_F(TreeSafety, WaitGripperReleaseConfirmedNeedsCoresConfirmationHeld)
     board.Frame(100.0, true);
     EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "latched";
     board.Frame(101.0, false);
-    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "one OPEN frame";
-    board.Frame(101.5, false);
-    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "two OPEN frames over 0.5 s";
-    board.Frame(102.0, true);
+    EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "one OPEN frame: confirmed, not yet held";
+    board.Frame(101.1, true);
     EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "CLOSED again";
     board.Frame(103.0, false);
-    board.Frame(104.0, false);
     EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING) << "confirmed, not yet held";
-    board.Set(104.1);
+    board.Set(103.1);
     EXPECT_EQ(wait.executeTick(), BT::NodeStatus::RUNNING);
-    board.Set(104.25);
+    board.Set(103.25);
     EXPECT_EQ(wait.executeTick(), BT::NodeStatus::SUCCESS);
 }
 
@@ -1738,10 +1761,8 @@ TEST_F(TreeSafety, CableLandingReleaseConfirmedByFreshOpenFrames)
     fixture.board.Frame(100.0, true);
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "CLOSED";
     fixture.board.Frame(101.0, false);
-    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "one OPEN frame";
-    fixture.board.Frame(102.0, false);
-    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "confirmed, not yet held";
-    fixture.board.Set(102.25);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "one OPEN frame: confirmed, not yet held";
+    fixture.board.Set(101.25);
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::SUCCESS);
 }
 
@@ -1759,10 +1780,8 @@ TEST_F(TreeSafety, CableLandingReleaseIsNotConfirmedByOpenFramesFromBeforeTheCom
     fixture.board.Set(100.3);
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "not even held: never confirmed";
     fixture.board.Frame(100.5, false);
-    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "one OPEN frame after the command";
-    fixture.board.Frame(101.5, false);
-    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "confirmed, not yet held";
-    fixture.board.Set(101.75);
+    EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::RUNNING) << "one OPEN frame after the command: confirmed, not yet held";
+    fixture.board.Set(100.75);
     EXPECT_EQ(fixture.wait.executeTick(), BT::NodeStatus::SUCCESS);
 }
 

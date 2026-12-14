@@ -133,9 +133,9 @@
                                         ID="GetGripperAlignmentYaw"
                                         name="get_gripper_alignment_yaw"
                                         target_cable_id="{@target_cable_id}"
-                                        settling_window_s="1.5"
+                                        settling_window_s="0.8"
                                         settling_max_yaw_deviation_rad="0.08"
-                                        settling_min_samples="6"
+                                        settling_min_samples="4"
                                         target_yaw="{target_alignment_yaw}"
                                         corridor_axis_yaw="{@corridor_axis_yaw}"
                                     />

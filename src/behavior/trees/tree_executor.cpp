@@ -790,6 +790,10 @@ void TreeExecutor::registerNodes() {
             node,
             configurator_->GetConfiguration("cable_landing_release_decision_action_node")
         );
+        factory_.registerNodeType<ConfigurationBoolConditionNode>(
+            "ConfigurationBool",
+            configurator_->GetConfiguration("configuration_bool_condition_node")
+        );
         factory_.registerNodeType<CableLandingAttemptsDecorator>(
             "CableLandingAttempts",
             node,

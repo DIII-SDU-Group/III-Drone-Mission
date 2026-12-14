@@ -117,7 +117,13 @@ PortsList CableReleaseGateActionNode::providedPorts() {
         InputPort<int>("timeout_ms", 10000, "Fail when the conditions do not hold within this time"),
         InputPort<double>(
             "hover_thrust_fraction", kReleaseHoverThrustFraction,
-            "Minimum PX4 thrust as a fraction of the hover thrust (measured, else PX4's assumed)")
+            "Minimum PX4 thrust as a fraction of the hover thrust (measured, else PX4's assumed)"),
+        InputPort<double>(
+            "min_time_since_takeoff_s", kMinTimeSinceTakeoffS,
+            "Seconds since PX4 armed and took off before the gripper may open"),
+        InputPort<bool>(
+            "require_airborne", true,
+            "Also require PX4's maybe_landed and ground_contact clear (landed always refuses)")
     };
 }
 
@@ -127,6 +133,11 @@ NodeStatus CableReleaseGateActionNode::onStart() {
     getInput("hold_ms", hold_ms);
     getInput("timeout_ms", timeout_ms);
     getInput("hover_thrust_fraction", hover_thrust_fraction_);
+    min_time_since_takeoff_s_ = kMinTimeSinceTakeoffS;
+    require_airborne_ = true;
+    getInput("min_time_since_takeoff_s", min_time_since_takeoff_s_);
+    getInput("require_airborne", require_airborne_);
+    if (!(min_time_since_takeoff_s_ >= 0.0)) min_time_since_takeoff_s_ = kMinTimeSinceTakeoffS;
     if (hold_ms < 0 || timeout_ms <= hold_ms || !(hover_thrust_fraction_ >= kReleaseHoverThrustFraction)) {
         RCLCPP_ERROR(
             node_->get_logger(),
@@ -159,14 +170,14 @@ NodeStatus CableReleaseGateActionNode::onRunning() {
     const rclcpp::Time now = node_->get_clock()->now();
     const auto evidence = px4_.snapshot();
     const std::string refusal = ReleaseGateRefusal(
-        evidence, now, hover_thrust_fraction_, kMinTimeSinceTakeoffS);
+        evidence, now, hover_thrust_fraction_, min_time_since_takeoff_s_, require_airborne_);
 
     if (refusal.empty()) {
         if (!ready_since_) ready_since_ = now;
         if ((now - *ready_since_).seconds() >= hold_s_) {
             RCLCPP_INFO(  // log: once-per-goal (returns SUCCESS)
                 node_->get_logger(),
-                "CableReleaseGateActionNode::onRunning(): %s: release permitted: PX4 armed and airborne for "
+                "CableReleaseGateActionNode::onRunning(): %s: release permitted: PX4 armed and in flight for "
                 "%.2f s, thrust %.3f >= %.3f (%.2f x hover %.3f), %.1f s since takeoff.",
                 name().c_str(), (now - *ready_since_).seconds(),
                 ThrustUp(evidence.setpoint->message), MinReleaseThrust(evidence, hover_thrust_fraction_),
@@ -215,7 +226,10 @@ PortsList GuardCableReleaseDecorator::providedPorts() {
             "Minimum PX4 thrust as a fraction of the hover thrust until the take-off is accepted"),
         InputPort<int>(
             "violation_hold_ms", 250,
-            "How long a violation must persist before the guard re-closes (filters single samples)")
+            "How long a violation must persist before the guard re-closes (filters single samples)"),
+        InputPort<bool>(
+            "require_airborne", true,
+            "Also count PX4's maybe_landed and ground_contact as violations (landed always is)")
     };
 }
 
@@ -252,6 +266,8 @@ NodeStatus GuardCableReleaseDecorator::tick() {
         int hold_ms = 250;
         getInput("hover_thrust_fraction", fraction);
         getInput("violation_hold_ms", hold_ms);
+        bool require_airborne = true;
+        getInput("require_airborne", require_airborne);
         const rclcpp::Time now = node_->get_clock()->now();
 
         std::string violation;
@@ -263,7 +279,7 @@ NodeStatus GuardCableReleaseDecorator::tick() {
             RCLCPP_WARN(node_->get_logger(), "%s: %s", name().c_str(), violation.c_str());  // log: once (the injected fault is spent)
             hold_ms = 0;
         } else {
-            violation = ReleaseGuardViolation(px4_.snapshot(), now, fraction);
+            violation = ReleaseGuardViolation(px4_.snapshot(), now, fraction, require_airborne);
         }
 
         if (violation.empty()) {

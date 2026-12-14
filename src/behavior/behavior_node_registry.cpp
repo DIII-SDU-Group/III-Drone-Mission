@@ -102,6 +102,7 @@ std::vector<BT::TreeNodeManifest> CustomBehaviorNodeManifests()
         Manifest<ServeRuntimeIntentActionNode>("ServeRuntimeIntent"),
         Manifest<SetBlackboardBoolActionNode>("SetBlackboardBool"),
         Manifest<BlackboardBoolConditionNode>("BlackboardBool"),
+        Manifest<ConfigurationBoolConditionNode>("ConfigurationBool"),
         Manifest<SetBlackboardStringActionNode>("SetBlackboardString"),
         Manifest<BlackboardStringEqualsConditionNode>("BlackboardStringEquals"),
         Manifest<InitializeInspectionWaypointsActionNode>("InitializeInspectionWaypoints"),

@@ -242,6 +242,39 @@ NodeStatus BlackboardBoolConditionNode::tick() {
 }
 
 /*****************************************************************************/
+// ConfigurationBoolConditionNode
+/*****************************************************************************/
+
+ConfigurationBoolConditionNode::ConfigurationBoolConditionNode(
+    const std::string & name,
+    const NodeConfig & config,
+    iii_drone::configuration::Configuration::SharedPtr configuration
+) : SyncActionNode(name, config),
+    configuration_(std::move(configuration)) { }
+
+PortsList ConfigurationBoolConditionNode::providedPorts() {
+    return {
+        InputPort<std::string>("parameter", "A bool configuration parameter, read at every tick")
+    };
+}
+
+NodeStatus ConfigurationBoolConditionNode::tick() {
+    std::string parameter;
+    if (!getInput("parameter", parameter) || parameter.empty() || !configuration_) {
+        return NodeStatus::FAILURE;
+    }
+    try {
+        return configuration_->GetParameter(parameter).as_bool() ? NodeStatus::SUCCESS : NodeStatus::FAILURE;
+    } catch (const std::exception & e) {
+        RCLCPP_ERROR(
+            rclcpp::get_logger("behavior_tree"),
+            "ConfigurationBoolConditionNode::tick(): %s: cannot read %s: %s",
+            name().c_str(), parameter.c_str(), e.what());
+        return NodeStatus::FAILURE;
+    }
+}
+
+/*****************************************************************************/
 // SetBlackboardStringActionNode
 /*****************************************************************************/
 

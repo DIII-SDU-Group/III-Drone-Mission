@@ -129,6 +129,24 @@
                  of a separate yaw maneuver. A corner whose blend would cut
                  into the corridor stops instead (depart_stop_indices). The
                  path flies at the configured interpolation limits. -->
+            <!-- Field 2026-12-14: the mapper starts on the departure leg, so
+                 it has the lines when the vehicle arrives under them. -->
+            <Fallback name="optional_pl_mapper_start_on_departure">
+                <Sequence name="pl_mapper_start_on_departure_sequence">
+                    <Action
+                        ID="ConfigurationBool"
+                        name="pl_mapper_start_on_departure_enabled"
+                        parameter="/behavior/pl_mapper_start_on_departure"
+                    />
+                    <Action
+                        ID="PLMapperCommand"
+                        name="pl_mapper_command_start_on_departure"
+                        pl_mapper_command="0"
+                        reset="true"
+                    />
+                </Sequence>
+                <AlwaysSuccess name="pl_mapper_starts_at_staging"/>
+            </Fallback>
             <Action
                 ID="FollowWaypointPath"
                 name="follow_departure_route_to_sensing_position"
@@ -158,12 +176,27 @@
                         current_position="{init_position}"
                     />
 
-                    <Action 
-                        ID="PLMapperCommand" 
-                        name="pl_mapper_command_start" 
-                        pl_mapper_command="0" 
-                        reset="true"
-                    />
+                    <!-- Started on the departure (pl_mapper_start_on_departure):
+                         keep its map; otherwise start it here with a reset. -->
+                    <IfThenElse name="pl_mapper_start_at_staging">
+                        <Action
+                            ID="ConfigurationBool"
+                            name="pl_mapper_started_on_departure"
+                            parameter="/behavior/pl_mapper_start_on_departure"
+                        />
+                        <Action 
+                            ID="PLMapperCommand" 
+                            name="pl_mapper_command_start" 
+                            pl_mapper_command="0" 
+                            reset="false"
+                        />
+                        <Action 
+                            ID="PLMapperCommand" 
+                            name="pl_mapper_command_start_with_reset" 
+                            pl_mapper_command="0" 
+                            reset="true"
+                        />
+                    </IfThenElse>
                     <Action 
                         ID="Hover" 
                         name="hover_while_waiting_for_powerline" 
@@ -246,9 +279,9 @@
                                                                 ID="GetGripperAlignmentYaw"
                                                                 name="get_gripper_alignment_yaw"
                                                                 target_cable_id="{@target_cable_id}"
-                                                                settling_window_s="1.5"
+                                                                settling_window_s="0.8"
                                                                 settling_max_yaw_deviation_rad="0.08"
-                                                                settling_min_samples="6"
+                                                                settling_min_samples="4"
                                                                 target_yaw="{target_alignment_yaw}"
                                                                 corridor_axis_yaw="{@corridor_axis_yaw}"
                                                             />
@@ -293,13 +326,25 @@
                                             </Fallback>
                                         </RetryUntilSuccessful>
 
-                                        <Action
-                                            ID="FlyToPosition"
-                                            name="fly_to_position"
-                                            target_position="{init_position}"
-                                            target_yaw="{target_alignment_yaw}"
-                                            frame_id="world"
-                                        />
+                                        <!-- Field 2026-12-14: no alignment fly-to when the
+                                             vehicle already holds the staging pose. -->
+                                        <Fallback name="align_unless_already_aligned">
+                                            <Condition
+                                                ID="StoreCurrentState"
+                                                name="already_aligned_at_staging"
+                                                within_position="{init_position}"
+                                                within_yaw="{target_alignment_yaw}"
+                                                within_position_m="0.10"
+                                                within_yaw_rad="0.05"
+                                            />
+                                            <Action
+                                                ID="FlyToPosition"
+                                                name="fly_to_position"
+                                                target_position="{init_position}"
+                                                target_yaw="{target_alignment_yaw}"
+                                                frame_id="world"
+                                            />
+                                        </Fallback>
 
                                         <Condition
                                             ID="TargetProvider"

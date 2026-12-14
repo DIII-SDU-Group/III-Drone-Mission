@@ -85,6 +85,8 @@ namespace behavior {
         double hold_s_ = 1.0;
         double timeout_s_ = 10.0;
         double hover_thrust_fraction_ = gripper_safety::kReleaseHoverThrustFraction;
+        double min_time_since_takeoff_s_ = gripper_safety::kMinTimeSinceTakeoffS;
+        bool require_airborne_ = true;
         std::string last_refusal_;
     };
 

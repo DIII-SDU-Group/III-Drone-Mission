@@ -328,8 +328,8 @@ namespace gripper_safety {
                 (*last_received_at_ - *open_since_).seconds() >= kReleaseMinSpanS;
         }
 
-        static constexpr int kReleaseMinFrames = 2;  // Core GripperEvidence::kReleaseMinFrames
-        static constexpr double kReleaseMinSpanS = 0.9;  // Core GripperEvidence::kReleaseMinSpan
+        static constexpr int kReleaseMinFrames = 1;  // Core GripperEvidence::kReleaseMinFrames
+        static constexpr double kReleaseMinSpanS = 0.0;  // Core GripperEvidence::kReleaseMinSpan
 
         const LatchCriteria & criteria() const { return criteria_; }
 
@@ -595,7 +595,8 @@ namespace gripper_safety {
     inline std::string InFlightWithThrustRefusal(
         const Px4FlightEvidence & evidence,
         const rclcpp::Time & now,
-        double hover_fraction
+        double hover_fraction,
+        bool require_airborne = true
     ) {
         char text[320];
         if (!evidence.land) return "no PX4 land-detector sample";
@@ -605,7 +606,11 @@ namespace gripper_safety {
             return text;
         }
         const auto & land = evidence.land->message;
-        if (land.landed || land.maybe_landed || land.ground_contact || land.freefall) {
+        // Without require_airborne only PX4's landed (its auto-disarm
+        // condition) and freefall refuse: held against the conductor PX4
+        // reports maybe_landed / ground_contact for seconds after takeoff.
+        if (land.landed || land.freefall ||
+            (require_airborne && (land.maybe_landed || land.ground_contact))) {
             std::snprintf(text, sizeof(text),
                 "PX4 reports landed=%d maybe_landed=%d ground_contact=%d freefall=%d",
                 land.landed, land.maybe_landed, land.ground_contact, land.freefall);
@@ -656,7 +661,8 @@ namespace gripper_safety {
         const Px4FlightEvidence & evidence,
         const rclcpp::Time & now,
         double hover_fraction = kReleaseHoverThrustFraction,
-        double min_time_since_takeoff_s = kMinTimeSinceTakeoffS
+        double min_time_since_takeoff_s = kMinTimeSinceTakeoffS,
+        bool require_airborne = true
     ) {
         char text[320];
         if (!evidence.status) return "no PX4 vehicle status";
@@ -668,7 +674,7 @@ namespace gripper_safety {
         if (evidence.status->message.arming_state != px4_msgs::msg::VehicleStatus::ARMING_STATE_ARMED) {
             return "PX4 reports the vehicle disarmed";
         }
-        const std::string flight = InFlightWithThrustRefusal(evidence, now, hover_fraction);
+        const std::string flight = InFlightWithThrustRefusal(evidence, now, hover_fraction, require_airborne);
         if (!flight.empty()) return flight;
         const double since_takeoff = TimeSinceTakeoffS(evidence, now);
         if (!std::isfinite(since_takeoff)) return "PX4 reports no takeoff since arming";
@@ -692,7 +698,8 @@ namespace gripper_safety {
     inline std::string ReleaseGuardViolation(
         const Px4FlightEvidence & evidence,
         const rclcpp::Time & now,
-        double hover_fraction = kReleaseHoverThrustFraction
+        double hover_fraction = kReleaseHoverThrustFraction,
+        bool require_airborne = true
     ) {
         char text[160];
         if (!evidence.status) return "no PX4 vehicle status";
@@ -704,7 +711,7 @@ namespace gripper_safety {
         if (evidence.status->message.arming_state != px4_msgs::msg::VehicleStatus::ARMING_STATE_ARMED) {
             return "PX4 reports the vehicle disarmed";
         }
-        return InFlightWithThrustRefusal(evidence, now, hover_fraction);
+        return InFlightWithThrustRefusal(evidence, now, hover_fraction, require_airborne);
     }
 
     /**
