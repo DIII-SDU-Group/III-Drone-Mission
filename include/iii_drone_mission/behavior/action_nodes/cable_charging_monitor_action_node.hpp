@@ -28,6 +28,7 @@
 // III-Drone-Mission:
 
 #include <iii_drone_mission/behavior/latest_message_subscription.hpp>
+#include <std_msgs/msg/float32.hpp>
 
 /*****************************************************************************/
 // BT.CPP:
@@ -63,6 +64,8 @@ namespace behavior {
         iii_drone::configuration::Configuration::SharedPtr configuration_;
         BT::Blackboard::Ptr global_blackboard_;
         LatestMessageSubscription<magnetic_charger_gripper_interfaces::msg::ChargerStatus> charger_status_;
+        LatestMessageSubscription<std_msgs::msg::Float32> battery_voltage_;
+        bool stop_voltage_logged_ = false;
         rclcpp::Time start_time_;
 
         double parameterOr(const std::string & name, double fallback) const;

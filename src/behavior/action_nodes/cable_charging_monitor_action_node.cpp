@@ -28,6 +28,11 @@ CableChargingMonitorActionNode::CableChargingMonitorActionNode(
         "/payload/charger_gripper/charger_status",
         rclcpp::QoS(rclcpp::KeepLast(1)).best_effort()
     ),
+    battery_voltage_(
+        *node_,
+        "/payload/charger_gripper/battery_voltage",
+        rclcpp::QoS(rclcpp::KeepLast(1)).best_effort()
+    ),
     start_time_(0, 0, node_->get_clock()->get_clock_type())
 {
 }
@@ -78,6 +83,7 @@ bool CableChargingMonitorActionNode::blackboardBool(
 
 NodeStatus CableChargingMonitorActionNode::onStart() {
     start_time_ = node_->get_clock()->now();
+    stop_voltage_logged_ = false;
     return evaluateChargingState();
 }
 
@@ -142,6 +148,25 @@ NodeStatus CableChargingMonitorActionNode::evaluateChargingState() {
         return NodeStatus::RUNNING;
     }
 
+    // Field 2026-12-16: charging may end at a chosen battery voltage before
+    // the board's own full (25.20 V); 0 disables it. A fresh reading only.
+    const double stop_voltage_v = parameterOr("/cable_charging/stop_battery_voltage_v", 0.0);
+    if (stop_voltage_v > 0.0) {
+        const auto voltage = battery_voltage_.latest();
+        const double max_age_s = parameterOr("/inspection_demo/battery_topic_timeout_s", 3.5);
+        if (voltage && (now - voltage->receive_time).seconds() <= max_age_s &&
+            static_cast<double>(voltage->message.data) >= stop_voltage_v) {
+            if (!stop_voltage_logged_) {
+                stop_voltage_logged_ = true;
+                RCLCPP_INFO(  // log: edge stop_voltage_logged_
+                    node_->get_logger(),
+                    "CableChargingMonitorActionNode::evaluateChargingState(): battery %.2f V reached the charging "
+                    "stop voltage %.2f V after %.2f s.",
+                    static_cast<double>(voltage->message.data), stop_voltage_v, dwell_s);
+            }
+            return NodeStatus::SUCCESS;
+        }
+    }
     if (charger_status->message.charger_status == magnetic_charger_gripper_interfaces::msg::ChargerStatus::CHARGER_STATUS_FULLY_CHARGED) {
         RCLCPP_INFO(  // log: once-per-goal
             node_->get_logger(),

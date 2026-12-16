@@ -62,6 +62,7 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
     configurator.DeclareParameter("/inspection_demo/battery_voltage_threshold_v", double_t);
     configurator.DeclareParameter("/inspection_demo/battery_voltage_debounce_s", double_t);
     configurator.DeclareParameter("/cable_charging/minimum_stay_on_cable_s", double_t);
+    configurator.DeclareParameter("/cable_charging/stop_battery_voltage_v", double_t);
 
     configurator.CreateConfiguration("target_provider", {
         ConfigurationEntry("/behavior/target_cable_distance", double_t),
@@ -131,6 +132,8 @@ void DeclareManagedParameters(NodeConfigurator & configurator)
     configurator.CreateConfiguration("cable_charging_monitor_action_node", {
         ConfigurationEntry("/mission/bypass_battery_checks", bool_t),
         ConfigurationEntry("/cable_charging/minimum_stay_on_cable_s", double_t),
+        ConfigurationEntry("/cable_charging/stop_battery_voltage_v", double_t),
+        ConfigurationEntry("/inspection_demo/battery_topic_timeout_s", double_t),
     });
 }
 
