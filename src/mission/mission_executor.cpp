@@ -234,6 +234,7 @@ void MissionExecutor::Start(
     executor_.add_node(mode_provider_->mode_node());
 
     is_started_ = true;
+    ++start_count_;
 
     auto started = iii_drone::diagnostics::HilTrace::event("mission_executor_started");
     started.number("executor_address", reinterpret_cast<uintptr_t>(this));
@@ -301,6 +302,9 @@ void MissionExecutor::registerMissionSwitchMode() {
         mission_specification_->catalog_id()
     );
 
+    // The mode executor's registration checked the FMU and the messages.
+    mission_switch_mode_->SkipRegistrationChecks();
+
     // The switch is a convenience next to the GUI's start: without it the
     // mission still runs, so a refused registration (e.g. another replacer of
     // PX4's Mission mode) is reported, not fatal.
@@ -321,6 +325,73 @@ void MissionExecutor::registerMissionSwitchMode() {
         "MissionExecutor::Start(): PX4's Mission mode (the RC switch) starts this mission's owned mode '%s'.",
         owned_key.c_str()
     );
+
+}
+
+std::vector<iii_drone::px4::ModeRegistrationWatchdog::RegisteredMode> MissionExecutor::RegisteredPx4Modes() const {
+
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+
+    std::vector<iii_drone::px4::ModeRegistrationWatchdog::RegisteredMode> modes;
+    if (!is_started_ || mode_provider_ == nullptr) {
+        return modes;
+    }
+    for (const auto & key : mode_provider_->registered_mode_keys()) {
+        const auto mode = mode_provider_->GetMode(key);
+        if (mode != nullptr && mode->id() != px4_ros2::ModeBase::kModeIDInvalid) {
+            modes.push_back({key, static_cast<uint8_t>(mode->id())});
+        }
+    }
+    if (mission_switch_mode_ != nullptr && mission_switch_mode_->id() != px4_ros2::ModeBase::kModeIDInvalid) {
+        modes.push_back({iii_drone::px4::MissionSwitchMode::kName, static_cast<uint8_t>(mission_switch_mode_->id())});
+    }
+    return modes;
+
+}
+
+bool MissionExecutor::OwnedModeRefused() const {
+
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    return mission_switch_mode_ != nullptr && mission_switch_mode_->OwnedModeRefused();
+
+}
+
+uint64_t MissionExecutor::start_count() const {
+
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    return start_count_;
+
+}
+
+bool MissionExecutor::ReRegisterModes(
+    iii_drone::configuration::Configurator<rclcpp_lifecycle::LifecycleNode>::SharedPtr configurator,
+    std::string & message
+) {
+
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+
+    if (!is_started_) {
+        message = "the mission executor is not started";
+        return false;
+    }
+    if (mission_active()) {
+        message = "a mission is active";
+        return false;
+    }
+
+    // As a mission selection does: unregister everything, register anew.
+    try {
+        Stop();
+        Start(configurator, lifecycle_activation_generation_);
+    } catch (const std::exception & exception) {
+        message = exception.what();
+        return false;
+    } catch (...) {
+        message = "unknown failure";
+        return false;
+    }
+    message = "modes registered anew";
+    return true;
 
 }
 

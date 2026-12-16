@@ -338,6 +338,12 @@ MissionExecutorNode::MissionExecutorNode(
             publishMissionModeStatus();
         }
     );
+    mode_registration_timer_ = create_wall_timer(
+        std::chrono::seconds(1),
+        [this]() {
+            checkModeRegistrations();
+        }
+    );
 
     // Not added to the node's executor: startOdometryIngress() spins it.
     odometry_sub_callback_group_ = create_callback_group(
@@ -969,6 +975,125 @@ void MissionExecutorNode::selectMissionCatalogEntryService(
         response->message.c_str(),
         heap_release.c_str()
     );
+}
+
+void MissionExecutorNode::checkModeRegistrations() {
+
+    using iii_drone::px4::ModeRegistrationWatchdog;
+
+    if (get_current_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE ||
+        mission_executor_ == nullptr || configurator_ == nullptr || mission_executor_->stopped()) {
+        return;
+    }
+
+    // A start by lifecycle or selection registered everything anew.
+    const uint64_t start_count = mission_executor_->start_count();
+    if (start_count != mode_registration_seen_start_count_) {
+        mode_registration_seen_start_count_ = start_count;
+        mode_registration_watchdog_.Reset();
+    }
+
+    if (mission_executor_->mission_active()) {
+        return;
+    }
+
+    SelectionVehicleEvidence vehicle;
+    {
+        std::lock_guard<std::mutex> lock(selection_vehicle_mutex_);
+        vehicle = selection_vehicle_;
+    }
+    const rclcpp::Time now = selection_steady_clock_.now();
+
+    ModeRegistrationWatchdog::Observation observation;
+    observation.now = ModeRegistrationWatchdog::Clock::now();
+    observation.status_fresh = vehicle.status.has_value() &&
+        (now - vehicle.status_received).seconds() <= kSelectionVehicleSampleMaxAgeS;
+    if (observation.status_fresh) {
+        observation.armed = vehicle.status->arming_state == px4_msgs::msg::VehicleStatus::ARMING_STATE_ARMED;
+        observation.valid_nav_states_mask = vehicle.status->valid_nav_states_mask;
+    }
+    observation.registered_modes = mission_executor_->RegisteredPx4Modes();
+    observation.owned_mode_refused = mission_executor_->OwnedModeRefused();
+
+    const auto decision = mode_registration_watchdog_.Evaluate(observation);
+    switch (decision.action) {
+        case ModeRegistrationWatchdog::Action::None:
+            return;
+        case ModeRegistrationWatchdog::Action::Deferred:
+            RCLCPP_WARN(
+                get_logger(),
+                "Mode re-registration: %s; armed, so the modes are registered anew once disarmed "
+                "(the mission cannot start from III Mission until then).",
+                decision.reason.c_str()
+            );
+            return;
+        case ModeRegistrationWatchdog::Action::GaveUp:
+            RCLCPP_ERROR(
+                get_logger(),
+                "Mode re-registration: %s; %d re-registrations did not restore them. "
+                "Restart the stack ('iii system stop' / 'iii system start') before flying a mission.",
+                decision.reason.c_str(),
+                ModeRegistrationWatchdog::kMaxAttempts
+            );
+            return;
+        case ModeRegistrationWatchdog::Action::ReRegister:
+            break;
+    }
+
+    const int attempt = mode_registration_watchdog_.attempts();
+    const std::string mission_id = mission_executor_->mission_specification()->catalog_id();
+
+    // On the ground only, with arming held, as a mission selection.
+    if (const auto refusal = SelectionVehicleRefusal(vehicle, now, active_profile_); !refusal.empty()) {
+        RCLCPP_WARN(
+            get_logger(),
+            "Mode re-registration: %s; attempt %d/%d skipped: %s.",
+            decision.reason.c_str(), attempt, ModeRegistrationWatchdog::kMaxAttempts, refusal.c_str()
+        );
+        return;
+    }
+    std::optional<iii_drone::arming::ArmingHoldClient::Scoped> arming_hold;
+    if (arming_hold_client_ != nullptr) {
+        arming_hold.emplace(
+            *arming_hold_client_,
+            kModeReregistrationHoldName,
+            "PX4 modes being registered anew: " + mission_id,
+            kSelectionHoldTimeout
+        );
+        const std::string hold_refusal =
+            iii_drone::arming::ArmingHoldClient::RequiredHoldRefusal(arming_hold->placement());
+        if (!hold_refusal.empty()) {
+            RCLCPP_WARN(
+                get_logger(),
+                "Mode re-registration: %s; attempt %d/%d skipped: arming cannot be held (%s).",
+                decision.reason.c_str(), attempt, ModeRegistrationWatchdog::kMaxAttempts, hold_refusal.c_str()
+            );
+            return;
+        }
+    }
+
+    RCLCPP_WARN(
+        get_logger(),
+        "Mode re-registration: %s; registering the modes of %s anew (attempt %d/%d).",
+        decision.reason.c_str(), mission_id.c_str(), attempt, ModeRegistrationWatchdog::kMaxAttempts
+    );
+    std::string message;
+    const bool success = mission_executor_->ReRegisterModes(configurator_, message);
+    mode_registration_seen_start_count_ = mission_executor_->start_count();
+    if (!success) {
+        RCLCPP_ERROR(
+            get_logger(),
+            "Mode re-registration of %s failed: %s. Restart the stack before flying a mission.",
+            mission_id.c_str(), message.c_str()
+        );
+        return;
+    }
+    RCLCPP_INFO(
+        get_logger(),
+        "Mode re-registration: the modes of %s are registered anew (attempt %d/%d).",
+        mission_id.c_str(), attempt, ModeRegistrationWatchdog::kMaxAttempts
+    );
+
 }
 
 void MissionExecutorNode::cleanup() {

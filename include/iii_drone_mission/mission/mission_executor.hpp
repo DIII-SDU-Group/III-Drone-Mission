@@ -48,6 +48,7 @@
 #include <iii_drone_mission/px4/modes/mode_provider.hpp>
 #include <iii_drone_mission/px4/mode_executors/generic_mode_executor.hpp>
 #include <iii_drone_mission/px4/modes/mission_switch_mode.hpp>
+#include <iii_drone_mission/px4/mode_registration_watchdog.hpp>
 
 /*****************************************************************************/
 // PX4:
@@ -105,6 +106,25 @@ namespace mission {
             rclcpp::CallbackGroup::SharedPtr get_reference_cb_group,
             std::string & message
         );
+
+        /**
+         * Re-register the PX4 modes (unregister all, register anew, as a
+         * mission selection does) when PX4 no longer offers them. Refused
+         * while stopped or while a mission is active.
+         */
+        bool ReRegisterModes(
+            iii_drone::configuration::Configurator<rclcpp_lifecycle::LifecycleNode>::SharedPtr configurator,
+            std::string & message
+        );
+
+        /// The registered PX4 modes (maneuver modes and III Mission) and their nav_states.
+        std::vector<iii_drone::px4::ModeRegistrationWatchdog::RegisteredMode> RegisteredPx4Modes() const;
+
+        /// III Mission's owned-mode requests went unanswered by PX4.
+        bool OwnedModeRefused() const;
+
+        /// Completed starts (lifecycle, selection, re-registration).
+        uint64_t start_count() const;
 
         const BT::BehaviorTreeFactory & factory() const {
             return tree_provider_->factory();
@@ -173,6 +193,7 @@ namespace mission {
         bool is_started_ = false;
         bool is_configured_ = false;
         uint64_t lifecycle_activation_generation_ = 0;
+        uint64_t start_count_ = 0;
         mutable std::mutex lifecycle_mutex_;
 
         std::shared_ptr<RuntimeIntentBuffer> runtime_intent_buffer_;

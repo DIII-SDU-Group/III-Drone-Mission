@@ -706,6 +706,9 @@ if(BUILD_TESTING)
     test/executor_activation_test.cpp
   )
 
+  iii_drone_mission_add_isolated_gtest(iii_drone_mode_registration_watchdog_test
+    test/mode_registration_watchdog_test.cpp
+  )
   iii_drone_mission_add_isolated_gtest(iii_drone_mission_switch_mode_test
     test/mission_switch_mode_test.cpp
   )

@@ -115,6 +115,12 @@ void ModeProvider::Register() {
             }
         };
 
+        // The mode executor's registration ran px4_ros2's FMU wait and
+        // message check on this node just before (MissionExecutor::Start()).
+        // Repeated per mode they took about 0.5 s each while nothing answered
+        // PX4's arming checks of the modes already registered; PX4 then
+        // flagged and removed them (field 2026-12-16).
+        mode->SkipRegistrationChecks();
         mode->Register(
             tree_provider_->GetTreeExecutor(it->first),
             maneuver_reference_client_,

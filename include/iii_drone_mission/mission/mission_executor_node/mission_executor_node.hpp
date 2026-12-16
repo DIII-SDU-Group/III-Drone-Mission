@@ -56,6 +56,7 @@
 #include <px4_msgs/msg/vehicle_status.hpp>
 
 #include <iii_drone_mission/px4/modes/maneuver_mode.hpp>
+#include <iii_drone_mission/px4/mode_registration_watchdog.hpp>
 
 /*****************************************************************************/
 // BehaviorTree.CPP:
@@ -111,6 +112,14 @@ namespace mission {
         rclcpp::Service<iii_drone_interfaces::srv::SelectMissionCatalogEntry>::SharedPtr select_mission_catalog_entry_service_;
         rclcpp_lifecycle::LifecyclePublisher<iii_drone_interfaces::msg::MissionModeStatus>::SharedPtr mission_status_publisher_;
         rclcpp::TimerBase::SharedPtr mission_status_timer_;
+
+        // Re-registers the PX4 modes when PX4 no longer offers them. On the
+        // default callback group: serialized with mission selection.
+        rclcpp::TimerBase::SharedPtr mode_registration_timer_;
+        iii_drone::px4::ModeRegistrationWatchdog mode_registration_watchdog_;
+        uint64_t mode_registration_seen_start_count_ = 0;
+        static constexpr const char * kModeReregistrationHoldName = "mission_executor/mode_reregistration";
+        void checkModeRegistrations();
         rclcpp::Client<iii_drone_interfaces::srv::GetPowerlineOverview>::SharedPtr powerline_overview_client_;
         rclcpp::Client<iii_drone_interfaces::srv::GetPylonOverview>::SharedPtr pylon_overview_client_;
         iii_drone_interfaces::srv::GetPowerlineOverview::Response::SharedPtr powerline_overview_response_;

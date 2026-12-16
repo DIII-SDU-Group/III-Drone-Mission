@@ -17,6 +17,7 @@
 
 #include <Eigen/Core>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -148,6 +149,16 @@ namespace px4 {
          */
         void GuardControlMode();
 
+        /**
+         * Before doRegister(): skip px4_ros2's FMU wait and message
+         * compatibility check, which the mission's mode executor ran just
+         * before on the same node (MissionExecutor::Start()).
+         */
+        void SkipRegistrationChecks() { setSkipMessageCompatibilityCheck(); }
+
+        /// All owned-mode requests of an activation went out and PX4 did not switch.
+        bool OwnedModeRefused() const { return owned_mode_refused_.load(); }
+
     private:
         void requestOwnedMode();
         void onVehicleStatus(const px4_msgs::msg::VehicleStatus & status);
@@ -162,6 +173,7 @@ namespace px4 {
         std::optional<float> hold_heading_;
         double since_activation_s_{0.0};
         int requests_sent_{0};
+        std::atomic<bool> owned_mode_refused_{false};
         // The selected mission was refused for a missing capability during
         // this activation; hold until the pilot leaves the Mission position.
         bool capability_refused_{false};

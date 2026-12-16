@@ -89,6 +89,15 @@ namespace px4 {
         );
         void Unregister(bool force = false);
 
+        /**
+         * Before Register(): skip px4_ros2's FMU wait and message
+         * compatibility check (new endpoints and a request per message type,
+         * about 0.5 s a mode on the Pi). The mode executor ran them on the
+         * same node just before; repeating them per mode kept the first
+         * registered modes unanswered for seconds (ModeProvider::Register()).
+         */
+        void SkipRegistrationChecks() { setSkipMessageCompatibilityCheck(); }
+
         void onActivate() override;
 
         void onDeactivate() override;

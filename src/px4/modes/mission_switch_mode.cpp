@@ -198,6 +198,7 @@ void MissionSwitchMode::requestOwnedMode() {
         RCLCPP_INFO(node().get_logger(), "MissionSwitchMode: requesting the mission's owned mode %u.",
                     static_cast<unsigned>(owned));
     } else if (requests_sent_ == kMaxRequests) {
+        owned_mode_refused_ = true;  // the mission executor re-registers its modes once disarmed
         RCLCPP_ERROR(
             node().get_logger(),
             "MissionSwitchMode: PX4 did not switch to the mission's owned mode %u after %d requests; "
